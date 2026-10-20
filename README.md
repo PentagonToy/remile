@@ -1,36 +1,70 @@
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="others/banners/deerstalker_banner_dark.svg">
-  <img src="others/banners/deerstalker_banner_light.svg" alt="Deerstalker" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="others/banners/remile_banner_dark.svg">
+  <img src="others/banners/remile_banner_light.svg" alt="remile." width="960">
 </picture>
 
-# Deerstalker
+# remile.
 
-A local document workspace for reading, creating and searching PDFs, with a Markdown reader and editor.
+> Across time, a few words find you here.
 
-Home prioritises opening documents and recent reading, with **Convert**, **Compress** and **Combine** as supporting tools and library **Search** in the sidebar. Convert accepts mixed images, supported Word documents and rendered Markdown, with per-file previews and separate PDF outputs. Compress offers Color/Grayscale and three image-quality presets, actual size comparison and previews. Open a document, drop it outside the tool cards or return to a recent file. Drop supported files onto Convert, one PDF onto Compress, or multiple PDFs onto Combine to prepare that operation. See [Home and local search](docs/home-and-search.md) for the current source implementation and limits.
+A quiet, local document workspace to organise your thoughts through writing and leave a record you can return to.
 
-## Goals
+## Read, write and find
 
-- Read PDFs smoothly with substantially lower memory use than Adobe Acrobat. Verify this goal by comparing the same documents under comparable conditions.
-- Select and copy PDF text normally, with no external application required for reading or copying.
-- Open Markdown documents in a rendered reading view by default. Offer an editing mode and a split view with the Markdown source and rendered preview side by side.
-- Make PDF annotations and comments intuitive, taking inspiration from the clarity of Apple Messages: make it easy to see what a comment refers to, read its conversation and reply.
+- **Markdown** — Write in Edit, read the rendered document, or keep both together in Split.
+- **PDF** — Read, annotate and search across your local PDF library, with matching passages beside the page.
+- **LaTeX** — Edit multi-file projects, navigate their outline, compile and preview the PDF.
+- **Overleaf** — Work on a local copy and review changes before synchronising with your online project.
+- **AI** — Use Apple Intelligence on your Mac or connect ChatGPT for document questions, word alternatives, grammar suggestions and reviewed LaTeX repairs.
 
-The project has a locally installed macOS prototype; these goals describe intended behaviour, not completed features. See [architecture and current limits](docs/architecture.md) and [follow-up work](docs/TODO.md).
+Convert, compress, combine and export documents when you need to. Suggested source changes stay reviewable and undoable.
 
-## Reading controls
+[Install & updates](docs/distribution.md) · [Features](docs/features.md) · [AI & writing](docs/assistant.md) · [CLI](docs/cli.md) · [Brand](docs/brand.md)
 
-PDF and Markdown views, including search previews, provide visible zoom-out, percentage, zoom-in and Fit controls. Visible buttons change zoom by ten percentage points; Command-plus/minus adjusts by two percentage points. The percentage menu offers actual size and width/page fitting where applicable. Settings group appearance and default Markdown zoom under General, with response detail and conversation retention under Ask.
+## Begin with a document
 
-PDF and Markdown open inside the main window. Home navigation and native window close protect unsaved changes; Command-S saves and Shift-Command-S saves a copy. Markdown defaults to Read, with Edit and a resizable source/preview Split view.
+Open a Markdown file or PDF, return to a recent document, or bring a LaTeX project into the workspace. Add a folder to Library when you want to find passages across your documents. Your files stay on your Mac. You choose when to connect AI or synchronise with Overleaf.
 
-Deerstalker no longer connects to Baker. Normal copy uses the document's text; the application has no equation-copy adapter or Baker settings.
+## Install
 
-## Search direction
+### Homebrew
 
-The source now provides a persistent local folder index with ranked page results, exact phrases and page navigation. Use Search → Library → Add to Library to choose the folders indexed in advance. Update Index updates changed files and removes deleted files from the index; Stop preserves committed documents for a later refresh. OCR, automatic file watching and dense semantic retrieval remain pending. On-device Explore query expansion is implemented; no separate embedding model is required for it. See [search design and verified model notes](docs/search-models.md); semantic indexing, model downloads and inference are not implemented yet.
+With [Homebrew](https://brew.sh) installed:
 
-The supplied light/dark branding lives under `others/`. The application packaging script uses the supplied light icon for the macOS app bundle; run a build only when explicitly requested.
+```sh
+brew install --cask PentagonToy/tap/remile
+```
 
+Update with `brew upgrade --cask remile`. The cask installs the app and the `remile` CLI.
 
-Library Search opens in the main window with document covers, compact PDF-page/Markdown-section rows, filtering and highlighted original previews. Ask opens the same on-device Apple Intelligence conversation panel in Search and the PDF reader, with message bubbles, collapsed source lists, source-page navigation and transient passage highlights. Settings offers Low/Mid/High response detail (default Mid). Reader questions use selected and relevant extracted PDF passages; cautious general context is labelled separately. Search also supports saved PDF text highlights with the fixed Okabe–Ito palette and one-step Undo. Explore expands indirect wording into related indexed concepts, while no-hit keyword searches can offer spelling corrections. Folder indexing and retrieval stay local; relevance order is not a probability. See [Home and local search](docs/home-and-search.md) for workflow, validation and current limits.
+### Download
+
+Download [remile. 0.1.0 for Apple Silicon](https://github.com/PentagonToy/remile/releases/download/v0.1.0/remile-0.1.0-arm64.dmg), open the DMG and drag **remile.app** into **Applications**. Checksums are included with the [release](https://github.com/PentagonToy/remile/releases/tag/v0.1.0).
+
+### Requirements
+
+| Component | Requirement |
+| --- | --- |
+| Mac | Apple Silicon, M1 or later. This release contains an arm64 build. |
+| macOS | Targets macOS 14 Sonoma and later. Release validation used macOS 27 on an M1 Pro. |
+| Reading, writing and local search | No AI account or TeX installation required. |
+| LaTeX, optional | A local TeX installation with `latexmk`, such as MacTeX or TeX Live. |
+| Overleaf, optional | Internet, Git and Git access to your Overleaf project. |
+| Apple Intelligence, optional | macOS 26 or later on an eligible Mac, with Apple Intelligence enabled. |
+| ChatGPT, optional | Internet and an eligible connected ChatGPT account. Account limits apply. |
+| Package trust | Version 0.1.0 uses an ad hoc signature and is not Apple-notarised. macOS may block its first launch. |
+| Licence | [MIT](LICENSE). Platform components, external tools and connected services retain their own terms. |
+
+If macOS blocks the first launch, read [Apple’s guidance for opening downloaded apps](https://support.apple.com/en-au/102445). The app never disables macOS security checks. See [installation and updates](docs/distribution.md) for package details and the optional CLI setup after a DMG install.
+
+## Development
+
+remile. is a native Swift application for macOS 14 and later. The Swift package has no external package dependencies. AI features depend on supported system capabilities or a connected ChatGPT account. Local LaTeX compilation uses your installed TeX tools, and Overleaf synchronisation requires Git access to the project.
+
+Sources live in `Sources/Remile`. `tools/prepare_app.sh` builds and packages `remile.app`. Set `REMILE_BUILD_DIRECTORY` to an external output directory. Focused checks live in `Tests` and `tools/check_*.sh`.
+
+## Licence and acknowledgements
+
+remile. source code is available under the [MIT licence](LICENSE).
+
+The ChatGPT icon path is reused from [OpenCode](https://github.com/anomalyco/opencode) under MIT, with its original notice retained. See [third-party notices](THIRD_PARTY_NOTICES.md) for this asset, platform components, external tools and the distinction between incorporated material and development references. Apple, OpenAI and Overleaf names and marks remain their owners’ property. remile. is an independent project.
