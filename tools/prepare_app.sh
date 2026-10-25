@@ -14,7 +14,7 @@ binary_directory="$(swift build --build-system native --scratch-path "$output_di
 application="$output_directory/remile.app"
 mkdir -p "$application/Contents/MacOS" "$application/Contents/Resources"
 mkdir -p "$application/Contents/Resources/Brand"
-artwork=(others/brand/{icons,banners,wordmarks}/*.svg others/motion/{airplane,lighthouse}/*.svg others/symbols/{providers,integrations}/*.svg)
+artwork=(others/brand/{icons,banners,wordmarks,scenes}/*.svg others/motion/airplane/*.svg others/symbols/{providers,integrations,reference}/*.svg)
 cp "${artwork[@]}" "$application/Contents/Resources/Brand/"
 mkdir -p "$application/Contents/Resources/Templates/Help"
 cp others/templates/help/bubble.json "$application/Contents/Resources/Templates/Help/"
@@ -53,10 +53,10 @@ cat > "$application/Contents/Info.plist" <<PLIST
 <key>UTTypeConformsTo</key><array><string>public.data</string></array>
 </dict></array>
 <key>CFBundleDocumentTypes</key><array><dict>
-<key>CFBundleTypeName</key><string>PDF and Markdown documents</string>
+<key>CFBundleTypeName</key><string>PDF, Markdown and Word documents</string>
 <key>CFBundleTypeRole</key><string>Editor</string>
 <key>LSHandlerRank</key><string>Alternate</string>
-<key>LSItemContentTypes</key><array><string>com.adobe.pdf</string><string>net.daringfireball.markdown</string><string>public.plain-text</string></array>
+<key>LSItemContentTypes</key><array><string>com.adobe.pdf</string><string>net.daringfireball.markdown</string><string>public.plain-text</string><string>org.openxmlformats.wordprocessingml.document</string></array>
 </dict></array>
 </dict></plist>
 PLIST

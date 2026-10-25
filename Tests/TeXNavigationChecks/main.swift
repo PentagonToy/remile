@@ -35,19 +35,29 @@ Task { @MainActor in
     let bounds = selected.bounds(for: page)
     let point = view.convert(CGPoint(x: bounds.midX, y: bounds.midY), from: page)
     let location = view.convert(point, to: nil)
-    func event(_ point: CGPoint, count: Int = 2, number: Int? = nil) -> NSEvent {
-        NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [], timestamp: 0, windowNumber: number ?? window.windowNumber, context: nil, eventNumber: 0, clickCount: count, pressure: 1)!
+    func event(_ point: CGPoint, count: Int = 2, number: Int? = nil, type: NSEvent.EventType = .leftMouseDown) -> NSEvent {
+        NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0, windowNumber: number ?? window.windowNumber, context: nil, eventNumber: 0, clickCount: count, pressure: 1)!
     }
     var jumps = [TeXSync.PDFLocation]()
     navigation.reverse = { jumps.append($0) }
     expect(navigation.handleDoubleClick(event(location)), "A double-click inside the PDF is received without competing with selection")
     expect(jumps.count == 1 && jumps[0].page == 2 && abs(jumps[0].x - bounds.midX) < 1, "Double-clicking selected text uses that selection on its actual page")
+    expect(jumps[0].hint?.text.contains("Mapping") == true, "PDF double-click carries a bounded text hint")
     expect(view.currentSelection?.string == "Mapping", "Source navigation preserves the native PDF selection")
     expect(!navigation.handleDoubleClick(event(location, count: 1)), "Single clicks remain native PDF interactions")
     expect(!navigation.handleDoubleClick(event(.zero)), "Clicks outside the PDF do not navigate")
     let other = NSWindow(contentRect: media, styleMask: [.titled], backing: .buffered, defer: false)
     other.isReleasedWhenClosed = false; other.orderBack(nil)
     expect(!navigation.handleDoubleClick(event(location, number: other.windowNumber)), "A different window cannot trigger source navigation")
+    let previousJumps = jumps.count
+    navigation.observeSelectionGesture(event(location))
+    expect(jumps.count == previousJumps, "Word selection finishes before source navigation starts")
+    navigation.observeSelectionGesture(event(location, type: .leftMouseUp))
+    expect(jumps.count == previousJumps + 1, "A completed double-click navigates once")
+    navigation.observeSelectionGesture(event(location))
+    navigation.observeSelectionGesture(event(location, type: .leftMouseDragged))
+    navigation.observeSelectionGesture(event(location, type: .leftMouseUp))
+    expect(jumps.count == previousJumps + 1, "Dragging selected words never triggers source navigation")
     navigation.detach()
     expect(!navigation.handleDoubleClick(event(location)), "Dismantling the preview removes its navigation target")
     other.close(); window.close()

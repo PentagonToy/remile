@@ -4,12 +4,17 @@ import UniformTypeIdentifiers
 
 @MainActor final class TeXProject: ObservableObject {
     let identity = UUID()
+    lazy var citations = ReferenceCitationSession(context: root.path)
     lazy var review = ManuscriptReviewStore.shared(for: root)
+    @Published private(set) var isDraft = false
+    private var draftDirectory: URL?
+    private var draftBaseline: [String: String] = [:]
+    var savedDraft: ((URL) -> Void)?
     @Published private(set) var root: URL
     @Published private var connectedName: String?
     @Published private(set) var renamingProject = false
     var renameConnectedProject: ((String) async throws -> Void)?
-    var displayName: String { connectedName ?? root.lastPathComponent }
+    var displayName: String { connectedName ?? (isDraft ? "Untitled" : root.lastPathComponent) }
     var connected: Bool { !historyEnabled }
     @Published private(set) var files: [String]
     @Published private(set) var treeFiles: [String]
@@ -91,7 +96,7 @@ import UniformTypeIdentifiers
     private var diagnosticSource: URL?
     @Published var syncing = false
     struct PDFJump { let id = UUID(); let location: TeXSync.PDFLocation }
-    struct SourceJump { let id = UUID(); let location: TeXSync.SourceLocation }
+    struct SourceJump { let id = UUID(); let location: TeXSync.SourceLocation; var marksLine = true }
     private(set) var build: TeXBuild?
     private var compileID = UUID()
     private var syncTask: Task<Void, Never>?
@@ -107,8 +112,8 @@ import UniformTypeIdentifiers
     private var job: TeXCompileJob?
     private var task: Task<Void, Never>?
     private let historyEnabled: Bool
-    init(_ root: URL, historyEnabled: Bool = true, displayName: String? = nil) throws {
-        self.historyEnabled = historyEnabled; connectedName = displayName
+    init(_ root: URL, historyEnabled: Bool = true, displayName: String? = nil, draft: Bool = false) throws {
+        self.historyEnabled = historyEnabled; connectedName = displayName; isDraft = draft; draftDirectory = draft ? root : nil
         self.root = root.standardizedFileURL
         guard let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey], options: [.skipsHiddenFiles]) else { throw CocoaError(.fileReadUnknown) }
         var sources: [String: String] = [:], paths: [String] = []
@@ -124,17 +129,17 @@ import UniformTypeIdentifiers
             guard data.count <= 4_000_000, sources.count < 2000, let text = String(data: data, encoding: .utf8) else { throw CocoaError(.fileReadTooLarge) }
             sources[relative] = text
         }
-        let candidates = sources.keys.filter { $0.hasSuffix(".tex") && sources[$0]!.contains("\\documentclass") }.sorted()
-        guard let chosen = candidates.contains("main.tex") ? "main.tex" : candidates.first else { throw CocoaError(.fileReadCorruptFile) }
         let saved = (UserDefaults.standard.dictionary(forKey: "latex.mainDocuments") as? [String: String])?[root.standardizedFileURL.path]
-        let initial = saved.flatMap { sources[$0] != nil && $0.hasSuffix(".tex") ? $0 : nil } ?? chosen
+        guard let initial = TeXMainDocument.choose(sources: sources, saved: saved) else { throw TeXFileSystem.Failure(errorDescription: "Add a .tex file to open this project.") }
+        draftBaseline = draft ? sources : [:]
         treeFiles = paths.sorted(); files = sources.keys.sorted(); buffers = sources; original = sources; main = initial; selected = initial
         treeFolders = try TeXFileSystem.folders(self.root)
         collections = TeXCollections.read(self.root)
         revisions = historyEnabled ? TeXHistory.read(self.root) : []; outline = TeXOutlineItem.project(sources, main: initial); captureHistory(file: initial)
     }
-    deinit { task?.cancel(); job?.stop(); outlineTask?.cancel(); historyTask?.cancel(); syncTask?.cancel(); TeXCache.discard(cachedBuild) }
-    var dirty: Bool { buffers != original }
+    deinit { task?.cancel(); job?.stop(); outlineTask?.cancel(); historyTask?.cancel(); syncTask?.cancel(); TeXCache.discard(cachedBuild); if let draftDirectory { try? FileManager.default.removeItem(at: draftDirectory) } }
+    var draftChanged: Bool { isDraft && (buffers != draftBaseline || Set(treeFiles) != Set(draftBaseline.keys) || connectedName != nil) }
+    var dirty: Bool { buffers != original || draftChanged }
     /// Live updates touch one known source, with buffer and disk compare-and-swap checks.
     func installLiveSource(_ file: String, expected: String, text: String, expectedDisk: String) throws {
         guard buffers[file] == expected, files.contains(file), treeFiles.contains(file) else { throw OverleafLive.Failure.staleDraft }
@@ -149,24 +154,94 @@ import UniformTypeIdentifiers
         if expected != text { buffers[file] = text }
         original[file] = text
     }
+    /// Install only reconciled file changes, preserving edits made while a request was pending.
+    func installLiveFiles(expected: [String: Data], result: [String: Data], paths: Set<String>) throws {
+        guard !compiling, try OverleafLiveFiles.scan(root, buffers: buffers) == expected else { throw OverleafLiveFiles.Failure.stale }
+        for path in paths {
+            guard OverleafLiveFiles.validPath(path) else { throw OverleafLiveFiles.Failure.invalid }
+            if let bytes = result[path], OverleafLiveFiles.source(path) {
+                guard bytes.count <= OverleafLive.textLimit, String(data: bytes, encoding: .utf8) != nil else { throw OverleafLiveFiles.Failure.invalid }
+            }
+            _ = try TeXFileSystem.url(path, root: root)
+        }
+        var installed: [String] = []
+        do {
+            for path in paths.sorted() {
+                let url = try TeXFileSystem.url(path, root: root)
+                if let bytes = result[path] {
+                    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try bytes.write(to: url, options: .atomic)
+                } else if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+                installed.append(path)
+            }
+        } catch {
+            for path in installed {
+                let url = root.appendingPathComponent(path)
+                if let bytes = expected[path] { try? bytes.write(to: url, options: .atomic) }
+                else { try? FileManager.default.removeItem(at: url) }
+            }
+            throw error
+        }
+        for path in paths {
+            if OverleafLiveFiles.source(path), let bytes = result[path], let text = String(data: bytes, encoding: .utf8) { buffers[path] = text; original[path] = text }
+            else { buffers[path] = nil; original[path] = nil; externalEdits[path] = nil; provenance[path] = nil; pendingHistory.remove(path) }
+        }
+        treeFiles = try TeXFileSystem.paths(root); treeFolders = try TeXFileSystem.folders(root)
+        for path in buffers.keys where !treeFiles.contains(path) { buffers[path] = nil; original[path] = nil }
+        for path in treeFiles where buffers[path] == nil && OverleafLiveFiles.source(path) {
+            if let bytes = result[path], let text = String(data: bytes, encoding: .utf8), bytes.count <= OverleafLive.textLimit { buffers[path] = text; original[path] = text }
+        }
+        files = buffers.keys.sorted()
+        if buffers[main] == nil, let replacement = TeXMainDocument.choose(sources: buffers, saved: nil) { main = replacement }
+        if !treeFiles.contains(selected) { selected = main }
+        build = nil; outputCurrent = false; fileRevision += 1
+    }
     var source: Binding<String> { Binding(get: { self.buffers[self.selected] ?? "" }, set: { if self.buffers[self.selected] != nil { self.buffers[self.selected] = $0 } }) }
     @discardableResult func save() -> Bool {
+        guard isDraft else { return saveWorkingCopy() }
+        let panel = NSSavePanel(); panel.title = "Save LaTeX project"; panel.prompt = "Save"
+        panel.nameFieldStringValue = displayName; panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let destination = panel.url else { return false }
+        return saveDraft(to: destination)
+    }
+    @discardableResult func saveDraft(to destination: URL) -> Bool {
+        guard isDraft, !compiling, !destination.standardizedFileURL.path.hasPrefix(root.path + "/"), saveWorkingCopy() else { return false }
+        let old = root
+        do {
+            try FileManager.default.copyItem(at: old, to: destination)
+            do { try review.relocate(to: destination) }
+            catch { try? FileManager.default.removeItem(at: destination); throw error }
+            citations.release(); citations = ReferenceCitationSession(context: destination.path)
+            root = destination.standardizedFileURL; isDraft = false; draftDirectory = nil; draftBaseline = [:]; connectedName = nil
+            try? FileManager.default.removeItem(at: old)
+            savedDraft?(root); message = nil; return true
+        } catch { message = "Save failed: " + error.localizedDescription; return false }
+    }
+    @discardableResult private func saveWorkingCopy() -> Bool {
         do {
             let changed = files.filter { buffers[$0] != original[$0] }
+            let staged = try changed.map { file -> (String, String) in
+                guard let source = buffers[file] else { throw CocoaError(.fileNoSuchFile) }
+                return (file, source)
+            }
             for file in changed { captureHistory(file: file) }
             for file in changed { guard try String(contentsOf: root.appendingPathComponent(file), encoding: .utf8) == original[file] else { throw CocoaError(.fileWriteFileExists) } }
-            for file in changed { try buffers[file]!.write(to: root.appendingPathComponent(file), atomically: true, encoding: .utf8); original[file] = buffers[file] }
+            for (file, source) in staged { try source.write(to: root.appendingPathComponent(file), atomically: true, encoding: .utf8); original[file] = source }
             message = nil; return true
         } catch { message = "Save failed: " + error.localizedDescription; return false }
     }
     func confirmLeaving() -> Bool {
         for file in pendingHistory { captureHistory(file: file) }; historyTask?.cancel()
-        guard dirty else { syncTask?.cancel(); stop(); return true }
+        guard dirty else { syncTask?.cancel(); stop(); discardDraft(); return true }
         let alert = NSAlert(); alert.messageText = "Save LaTeX project changes?"; alert.addButton(withTitle: "Save"); alert.addButton(withTitle: "Cancel"); alert.addButton(withTitle: "Don’t Save")
         let response = alert.runModal()
         if response == .alertSecondButtonReturn { return false }
         if response == .alertFirstButtonReturn && !save() { return false }
-        syncTask?.cancel(); stop(); return true
+        syncTask?.cancel(); stop(); discardDraft(); return true
+    }
+    private func discardDraft() {
+        guard let draftDirectory else { return }
+        try? FileManager.default.removeItem(at: draftDirectory); self.draftDirectory = nil
     }
     func compile(output: URL? = nil, scratch: Bool = false, submissionCheck: Bool = false) {
         guard !compiling else { return }
@@ -192,7 +267,7 @@ import UniformTypeIdentifiers
             defer { if managed && !retained { TeXCache.discard(destination) } }
             do {
                 let result = try await Task.detached { try job.run(root: root, main: main, buffers: buffers, configuration: configuration, output: destination, scratch: scratch, submissionCheck: submissionCheck) }.value
-                guard let self, self.compileID == id else { return }; self.outputCurrent = false; self.log = result.log; self.diagnostics = TeXDiagnostics.parse(result.log)
+                guard let self, self.compileID == id else { return }; self.outputCurrent = false; self.log = result.log; self.diagnostics = TeXDiagnostics.assessed(TeXDiagnostics.parse(result.log), main: main, source: buffers[main] ?? "")
                 if let data = result.pdf, let document = PDFDocument(data: data) {
                     self.outputCurrent = self.buffers == buffers && self.main == main
                     self.pdf = document; self.message = self.outputCurrent ? nil : "Edited · recompile"
@@ -211,7 +286,7 @@ import UniformTypeIdentifiers
                     self.message = error is CancellationError ? "Compilation stopped" : error.localizedDescription
                     let captured = (try? String(contentsOf: destination.appendingPathComponent("compiler.log"), encoding: .utf8)) ?? ""
                     self.log = String((captured + "\n" + (self.message ?? "Compilation failed")).suffix(150000))
-                    self.diagnostics = TeXDiagnostics.parse(self.log)
+                    self.diagnostics = TeXDiagnostics.assessed(TeXDiagnostics.parse(self.log), main: main, source: buffers[main] ?? "")
                     if !(error is CancellationError) { self.showsLog = true; self.setupIssue = TeXSetupIssue.detect(self.log); self.setupNeeded = false; self.showsHistory = false; self.compileFailed = true }
                 }
             }
@@ -222,6 +297,14 @@ import UniformTypeIdentifiers
         guard !compiling else { return }
         showsSubmission = true; compiling = true
         submission.start(root: root, main: main, buffers: buffers) { [weak self] in self?.compiling = false }
+    }
+    /// Closing a workspace must release previews even if a presentation temporarily retains its model.
+    func releaseWorkspaceResources() {
+        compileID = UUID(); task?.cancel(); job?.stop(); submission.stop()
+        outlineTask?.cancel(); historyTask?.cancel(); syncTask?.cancel()
+        citations.release(); pdf = nil; build = nil; diagnosticSource = nil
+        TeXCache.discard(cachedBuild); cachedBuild = nil
+        editSource = nil; compiling = false; syncing = false
     }
     func stop() { job?.stop(); submission.stop() }
     func visit(file: String, line: Int = 0) {
@@ -244,11 +327,11 @@ import UniformTypeIdentifiers
         }
     }
     private func scheduleHistory() {
-        if !historyEnabled {
+        if !historyEnabled || isDraft {
             historyTask?.cancel()
             historyTask = Task { @MainActor [weak self] in
                 do { try await Task.sleep(for: .milliseconds(1000)); try Task.checkCancellation() } catch { return }
-                guard let self, self.dirty else { return }; _ = self.save()
+                guard let self, self.dirty else { return }; _ = self.isDraft ? self.saveWorkingCopy() : self.save()
             }
             return
         }
@@ -261,7 +344,7 @@ import UniformTypeIdentifiers
         }
     }
     func captureHistory(file: String, marker: String? = nil, automatic: Bool = false) {
-        guard historyEnabled else { pendingHistory.remove(file); return }
+        guard historyEnabled, !isDraft else { pendingHistory.remove(file); return }
         guard let source = buffers[file] else { return }
         if automatic, let last = revisions.first(where: { $0.file == file }), !TeXHistory.substantial(last.source, source), Date().timeIntervalSince(last.date) < 900 { return }
         pendingHistory.remove(file)
@@ -425,6 +508,7 @@ import UniformTypeIdentifiers
             return true
         }
         guard !name.contains("/"), name != ".", name != ".." else { return false }
+        if isDraft { connectedName = name; return true }
         if name == root.lastPathComponent { return true }
         let old = root, target = root.deletingLastPathComponent().appendingPathComponent(name)
         do {
@@ -446,6 +530,26 @@ import UniformTypeIdentifiers
         if feedback, UserDefaults.standard.object(forKey: "editor.toolSounds") as? Bool ?? true, let sound = NSSound(named: "Tink") { sound.volume = 0.16; sound.play() }
         return true
     }
+    /// Additive only. Existing keys and bibliography configuration remain untouched.
+    func addReference(_ record: ReferenceRecord, bibliography path: String) throws {
+        guard !compiling else { throw ReferenceFailure("Wait for compilation to finish.") }
+        guard path.lowercased().hasSuffix(".bib"), buffers[path] != nil || (path == "remile-references.bib" && !treeFiles.contains(where: { $0.lowercased().hasSuffix(".bib") })) else { throw ReferenceFailure("Choose an existing bibliography.") }
+        if let before = buffers[path] {
+            let after = try ReferenceCitation.appending(record, to: before)
+            guard after != before else { return }
+            captureHistory(file: path, marker: "Before · Add reference")
+            buffers[path] = after
+            captureHistory(file: path, marker: "After · Add reference")
+        } else {
+            guard files.count < 2000, treeFiles.count < 10000 else { throw ReferenceFailure("The project has too many files.") }
+            let url = try TeXFileSystem.url(path, root: root)
+            let source = try ReferenceCitation.appending(record, to: "")
+            try Data(source.utf8).write(to: url, options: .withoutOverwriting)
+            original[path] = source; buffers[path] = source
+            files.append(path); files.sort(); treeFiles.append(path); treeFiles.sort(); fileRevision += 1
+        }
+        message = "Reference added to " + path
+    }
     func exportSource() {
         let panel = NSSavePanel(); panel.allowedContentTypes = [.zip]; panel.nameFieldStringValue = displayName + ".zip"
         guard panel.runModal() == .OK, let output = panel.url, !FileManager.default.fileExists(atPath: output.path) else { return }
@@ -461,13 +565,14 @@ import UniformTypeIdentifiers
         guard build.buffers == buffers, build.main == main else { message = "Recompile to match source and PDF."; return nil }
         return build
     }
-    func syncToPDF(line: Int) {
+    func syncToPDF(line: Int, hint: TeXSync.TextHint? = nil) {
         guard let build = currentBuild(), !syncing else { return }
         let file = selected; syncing = true
         syncTask = Task { @MainActor [weak self] in
             defer { self?.syncing = false }
             do {
-                let location = try await Task.detached { try TeXSync.forward(build, file: file, line: line) }.value
+                var location = try await Task.detached { try TeXSync.forward(build, file: file, line: line) }.value
+                location.hint = hint
                 guard let self, !Task.isCancelled, !self.compiling, self.build?.pdf == build.pdf else { return }
                 guard self.buffers == build.buffers, self.main == build.main else { self.message = "Recompile to match source and PDF."; return }
                 self.message = nil; self.showsLog = false; self.showsHistory = false; self.pdfJump = PDFJump(location: location)
@@ -480,10 +585,10 @@ import UniformTypeIdentifiers
         syncTask = Task { @MainActor [weak self] in
             defer { self?.syncing = false }
             do {
-                let target = try await Task.detached { try TeXSync.reverse(build, location: location) }.value
+                let target = try await Task.detached { let near = try TeXSync.reverse(build, location: location); return TeXSync.refine(near, source: build.buffers[near.file] ?? "", hint: location.hint) }.value
                 guard let self, !Task.isCancelled, !self.compiling, self.build?.pdf == build.pdf else { return }
                 guard self.buffers == build.buffers, self.main == build.main else { self.message = "Recompile to match source and PDF."; return }
-                self.message = nil; self.selected = target.file; self.sourceJump = SourceJump(location: target)
+                self.message = nil; self.selected = target.file; self.sourceJump = SourceJump(location: target, marksLine: false)
             } catch { self?.message = error.localizedDescription }
         }
     }

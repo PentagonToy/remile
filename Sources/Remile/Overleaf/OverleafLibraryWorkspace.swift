@@ -9,21 +9,25 @@ struct OverleafLibraryWorkspace: View {
     private final class Presentation: ObservableObject {
         @Published var query = ""
         @Published var selectedTag = "all"
+        @Published var accountID: UUID?
         @Published var refreshing = false
+        @Published var managingAccounts = false
         @Published var signIn = false
         @Published var removing: OverleafConnection?
     }
     @AppStorage("overleaf.library.sort") private var sort = "Manual"
 
+    private var accountProjects: [OverleafConnection] { library.projects.filter { state.accountID == nil || $0.profileID == state.accountID } }
+    private func untagged(_ project: OverleafConnection) -> Bool { library.tags[project.id]?.isEmpty == true && !library.unavailableTags.contains(project.id) }
     private var tags: [OverleafWebClient.Tag] {
         var unique: [String: OverleafWebClient.Tag] = [:]
-        for project in library.projects { for tag in library.tags[project.id] ?? [] { unique[tag.id] = tag } }
+        for project in accountProjects { for tag in library.tags[project.id] ?? [] { unique[tag.id] = tag } }
         return unique.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
     private var projects: [OverleafConnection] {
-        let result = library.projects.filter { project in
+        let result = accountProjects.filter { project in
             let labels = library.tags[project.id] ?? []
-            let matchesTag = state.selectedTag == "all" || (state.selectedTag == "untagged" ? labels.isEmpty : labels.contains { $0.id == state.selectedTag })
+            let matchesTag = state.selectedTag == "all" || (state.selectedTag == "untagged" ? untagged(project) : (state.selectedTag == "unknown" ? library.tags[project.id] == nil || library.unavailableTags.contains(project.id) : labels.contains { $0.id == state.selectedTag }))
             return matchesTag && (state.query.isEmpty || ([project.name, project.account] + labels.map(\.name)).contains { $0.localizedCaseInsensitiveContains(state.query) })
         }
         if sort == "Name" { return result.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending } }
@@ -35,16 +39,19 @@ struct OverleafLibraryWorkspace: View {
             ViewThatFits(in: .horizontal) {
                 header(compact: false)
                 header(compact: true)
-            }.padding(16)
+            }.padding(.horizontal, 16).padding(.vertical, 6)
             Divider()
             ReaderSplit(sizing: .sidebar, minimum: ReaderSidebar.minimum, maximum: ReaderSidebar.maximum, minimumContent: 320, label: "Overleaf tags", pane: { tagList }, content: { projectList })
-        }.frame(maxWidth: .infinity, maxHeight: .infinity).background(RemileStyle.background)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity).font(RemileType.control).background(RemileStyle.background)
             .navigationTitle("Overleaf library")
+            .sheet(isPresented: $state.managingAccounts) { OverleafAccountManager(library: library, selected: state.accountID, prepareRemoval: prepareRemoval) { state.managingAccounts = false } }
+            .onChange(of: library.accounts.map(\.id)) { if !library.accounts.contains(where: { $0.id == state.accountID }) { state.accountID = nil } }
             .sheet(isPresented: $state.signIn, onDismiss: { Task { await refresh() } }) {
                 if let profile = library.tagSignInProfile { OverleafSignIn(profile: profile) { state.signIn = false } }
             }
             .task { if !library.offlineMode && !NetworkAccess.offline && library.hasNetwork { await refresh() } }
-            .onChange(of: tags.map(\.id)) { if state.selectedTag != "all" && state.selectedTag != "untagged" && !tags.contains(where: { $0.id == state.selectedTag }) { state.selectedTag = "all" } }
+            .onChange(of: state.accountID) { state.selectedTag = "all" }
+            .onChange(of: tags.map(\.id)) { if state.selectedTag != "all" && state.selectedTag != "untagged" && state.selectedTag != "unknown" && !tags.contains(where: { $0.id == state.selectedTag }) { state.selectedTag = "all" } }
             .confirmationDialog("Remove from local library?", isPresented: Binding(get: { state.removing != nil }, set: { if !$0 { state.removing = nil } }), titleVisibility: .visible) {
                 Button("Move local copy to Trash", role: .destructive) {
                     if let project = state.removing, prepareRemoval(library.root(project)) { library.remove(project) }
@@ -70,13 +77,23 @@ struct OverleafLibraryWorkspace: View {
         VStack(spacing: 0) {
             ScrollView {
               VStack(alignment: .leading, spacing: 6) {
-                tagButton("All projects", id: "all", count: library.projects.count)
+                Menu {
+                        Button("All accounts") { state.accountID = nil }
+                        ForEach(library.accounts) { account in Button(account.name) { state.accountID = account.id } }
+                        Divider()
+                        Button("Manage accounts…") { state.managingAccounts = true }
+                    } label: { Text(library.accounts.first(where: { $0.id == state.accountID })?.name ?? "Accounts").lineLimit(1) }
+                    .menuStyle(.borderlessButton).font(RemileType.small).fixedSize()
+                    .padding(.horizontal, 10).padding(.bottom, 10).accessibilityLabel("Account filter and management")
+                tagButton("All projects", id: "all", count: accountProjects.count)
                 Text("Tags").font(RemileType.caption.weight(.semibold)).foregroundStyle(RemileStyle.secondaryInk).padding(.top, 18).padding(.horizontal, 10)
                 ForEach(tags) { tag in
-                    tagButton(tag.name, id: tag.id, count: library.projects.filter { library.tags[$0.id]?.contains(where: { $0.id == tag.id }) == true }.count, color: OverleafTagMark.tint(tag.color))
+                    tagButton(tag.name, id: tag.id, count: accountProjects.filter { library.tags[$0.id]?.contains(where: { $0.id == tag.id }) == true }.count, color: OverleafTagMark.tint(tag.color))
                 }
-                tagButton("Untagged", id: "untagged", count: library.projects.filter { library.tags[$0.id, default: []].isEmpty }.count)
-              }.padding(12)
+                tagButton("Untagged", id: "untagged", count: accountProjects.filter(untagged).count)
+                let unknown = accountProjects.filter { library.tags[$0.id] == nil || library.unavailableTags.contains($0.id) }.count
+                if unknown > 0 { tagButton("Tags unavailable", id: "unknown", count: unknown) }
+              }.padding(12).scrollContentGutter()
             }
             Divider()
             EditorSidebarBrand(compact: false).padding(12).fixedSize(horizontal: false, vertical: true)
@@ -99,7 +116,8 @@ struct OverleafLibraryWorkspace: View {
             VStack(alignment: .leading, spacing: 16) {
                 HStack {
                     TextField("Find a project", text: $state.query).textFieldStyle(.roundedBorder)
-                    Picker("Sort", selection: $sort) { Text("Manual").tag("Manual"); Text("Name").tag("Name"); Text("Account").tag("Account") }.frame(width: 170)
+                    Text("Sort").fixedSize()
+                    Picker("Sort", selection: $sort) { Text("Manual").tag("Manual"); Text("Name").tag("Name"); Text("Account").tag("Account") }.labelsHidden().frame(width: 108).padding(.trailing, -8)
                 }
                 if let error = library.error ?? library.tagError {
                     HStack {
@@ -109,7 +127,8 @@ struct OverleafLibraryWorkspace: View {
                     }
                 }
                 if visible.isEmpty {
-                    ContentUnavailableView(library.projects.isEmpty ? "No saved projects" : "No matching projects", systemImage: "books.vertical", description: Text(library.projects.isEmpty ? "Use Add projects to bring an Overleaf project here." : "Choose another tag or search term."))
+                    ContentUnavailableView(library.projects.isEmpty ? "No saved projects" : "No matching projects", systemImage: "books.vertical", description: Text(library.projects.isEmpty ? "Use Add projects to bring an Overleaf project here." : "Choose another account, tag or search term."))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollView {
                         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: columns), spacing: 14) {
@@ -122,6 +141,7 @@ struct OverleafLibraryWorkspace: View {
                                     }
                                     .contextMenu {
                                         Button("Open") { openProject(project) }
+                                        OverleafProjectIDButton(project: project)
                                         Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([library.root(project)]) }
                                         Divider()
                                         Button("Move earlier") { sort = "Manual"; _ = library.moveProject(project.id, before: visible[index - 1].id) }.disabled(index == 0)
@@ -130,10 +150,10 @@ struct OverleafLibraryWorkspace: View {
                                         Button("Remove from library…", role: .destructive) { state.removing = project }.disabled(library.busy)
                                     }
                             }
-                        }.padding(.bottom, 12)
+                        }.padding(.bottom, 12).scrollContentGutter()
                     }.smoothScrolling()
                 }
-            }.padding(20)
+            }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(20)
         }
     }
     private func card(_ project: OverleafConnection) -> some View {
