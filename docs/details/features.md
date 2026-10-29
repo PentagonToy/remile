@@ -14,7 +14,7 @@ A skippable tour appears on first launch. Replay it with Take a tour in User gui
 
 Use the page field, single/two-page layout or page overview to navigate. The sidebar contains pages, outline, search, highlights and comments. Scan & OCR recognises text with Apple Vision.
 
-Edit PDF provides notes, highlights, freehand drawing, rectangles, ellipses and page controls. A text highlight uses one annotation per page, including selections across inline maths. In page overview, the contextual toolbar offers PDF addition, paper size and rotation of selected pages. Paper size fits all pages. Drag thumbnails to rearrange pages. Drawing and annotation tools appear in the reading view.
+Edit PDF provides notes, highlights, freehand drawing, rectangles, ellipses and page controls. A text highlight uses one annotation per page, including selections across inline maths. In page overview, the contextual toolbar offers PDF addition, paper size and rotation of selected pages. Paper size applies to all pages. Drag thumbnails to rearrange pages, or right-click to delete selected pages. Undo restores deleted pages. Drawing and annotation tools appear in the reading view.
 
 Save writes edits to the open file. Undo restores edits and deleted highlights or comment threads. Export comments as Markdown or JSON from the Comments heading, including authors and replies. Search previews use the same Save/Discard flow for highlights.
 
@@ -83,7 +83,7 @@ Search recognises scientific spellings such as `H₂` / `H2` and `ε` / `epsilon
 
 Apple Intelligence, ChatGPT and Manual share one provider selector. Ask works with PDFs, Markdown, LaTeX projects and search results. Proofreading and LaTeX suggestions present changes for review and support Undo. The eye control shows AI and CLI edits. See [AI and writing](../assistant.md) for connections, context and privacy, and [CLI](../cli.md) for local automation.
 
-Compilation uses temporary snapshots. Replaced and failed builds are removed. Abandoned build folders are pruned after seven days or above a combined 512 MB, excluding active builds. Text history keeps up to 120 entries and 32 MB per project. Search indexes, project copies and editor drafts remain separate from these disposable caches.
+Compilation uses temporary copies, which are cleared automatically when no longer needed. Editing history, search indexes, project copies and drafts are kept separately.
 
 
 The LaTeX and Overleaf build-log button stays visible in narrow windows. A dot above the terminal is red for errors or a failed build and yellow for warnings alone. Clean builds show the terminal without a dot. During compilation, the dot waits for the new result.
