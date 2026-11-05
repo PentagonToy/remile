@@ -10,6 +10,12 @@ Create libraries and collections from the sidebar context menu. Drop a PDF onto 
 
 Right-click a library or collection and choose **Rename…** to change its name. Return or a click elsewhere saves a valid name. An empty name cancels when you leave the field, and Escape cancels the edit. Renaming keeps its references and collections together and supports Undo.
 
+## Add from a link
+
+In current development builds, choose **Add → Find a paper…**. Paste a public HTTPS link or search by DOI or title. Choose **Add PDF to Library** when a PDF is ready, **Add without PDF** to save the paper’s citation, or **Add Web Page** to cite a website.
+
+To find a PDF for an existing reference, right-click it and choose **Find a paper…**. Choose **Attach PDF** when a match is ready. [PDF and link lookup →](details/reference.md#pdf-access)
+
 ## Connected notes and PDF storage
 
 Connect reMarkable notes to a paper from the reMarkable context menu. Confirmed DOI or arXiv matches can link automatically. Similar metadata requires review. The paper keeps its metadata, key and original PDF, with linked notes following later source updates.
@@ -20,25 +26,21 @@ Opening a shared PDF gives that reference an independent editing path. APFS keep
 
 ## Find and organise
 
-All references searches across Libraries, reMarkable and imported Zotero sources, excluding Trash. Select an individual library to narrow the results. New items added from All references go to My library. Search by the details you remember. Click a column heading to sort, then click again to reverse the order. Drag a heading's edge to adjust its width.
+Libraries contains local libraries, reMarkable and imported Zotero sources, with Trash at the bottom. Collapse Libraries to hide the whole list. All references searches across these sources, excluding Trash. Select an individual library to narrow the results. New items added from All references go to My library. Search by the details you remember. Click a column heading to sort, then click again to reverse the order. Drag a heading's edge to adjust its width.
 
 PDFs are saved locally first. While online, remile uses a detected DOI or arXiv ID to fill missing details without AI. The airplane button pauses these lookups.
 
-Double-click a metadata value or citation key to edit it. Click **Type** to choose a reference type. **Read metadata** reviews details extracted from the PDF. **Look up metadata** fills missing fields and available abstracts online by DOI, arXiv ID or an exact title match. Existing values stay unchanged, and no PDF is uploaded. Available abstracts appear below the dates in a collapsed Abstract section. [Metadata lookup details →](details/reference.md#metadata-lookup)
+Double-click a metadata value or citation key to edit it. Click **Type** to choose a reference type. Right-click and choose **Read metadata…** to review details from the attached PDF, then **Apply selected** to save checked corrections. **Look up metadata** fills missing details and available abstracts online. Available abstracts appear below the dates in a collapsed section. [Metadata lookup details →](details/reference.md#metadata-lookup)
 
 Web pages use a globe, newspaper articles use a newspaper, conference papers use a podium, and reports use a document icon. Imported website, news and report types are recognised alongside standard BibTeX types such as `online` and `techreport`. A URL alone does not change a paper's type.
 
 The interface uses **Thesis** for `mastersthesis` and **Dissertation** for `phdthesis`. BibTeX keeps its original type names. University uses `school`. Explicit degree statements on the first three PDF pages can identify a degree locally. Imported Zotero thesis types retain their degree when supplied.
-
-A verified DOI can also replace a journal masthead mistakenly stored as the paper title. Other edited titles and locked citation keys are preserved.
 
 In **Edit reference**, the **BibTeX** tab shows the current entry. Changes carry between **Details** and **BibTeX**.
 
 Right-click a reference and choose **Lock citation key** to keep its key during regeneration. **Unlock citation key** allows regeneration again. Both actions work on a mixed selection of locked and unlocked references. You can still edit a locked key manually.
 
 Edited books can list editors instead of authors. **Author / Editor** shows their names with `(ed.)` or `(eds.)`. New citation keys use the first editor's surname when no author is recorded. [Names and keys →](details/reference.md#columns-and-keys)
-
-Missing a PDF? Right-click the reference and choose **Find a paper…**. remile checks local files and public sources. For subscription-only papers, download the PDF in your browser and add the local file. remile does not manage publisher sign-ins. [PDF lookup details →](details/reference.md#pdf-access)
 
 Leading A, An and The are skipped when generating title words for citation keys. A Priori and A Posteriori are kept as single terms. The one-word and two-word presets remain available. This title-word rule applies to new or explicitly regenerated keys.
 

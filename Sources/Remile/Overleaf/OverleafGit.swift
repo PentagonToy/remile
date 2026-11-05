@@ -25,7 +25,6 @@ enum OverleafCredential {
     static let service = "local.remile.overleaf.git"
     private static let lock = NSLock()
     private static var tokens: [UUID: String] = [:]
-    private static var denied = Set<UUID>()
     enum Availability { case available, missing, locked }
     static func availability(_ id: UUID) -> Availability {
         lock.lock(); let cached = tokens[id] != nil; lock.unlock()
@@ -35,15 +34,24 @@ enum OverleafCredential {
         if result.status == errSecItemNotFound { return .missing }
         return result.status == errSecSuccess && result.data != nil ? .available : .locked
     }
-    static func locked(_ id: UUID) -> Bool { lock.lock(); defer { lock.unlock() }; return denied.contains(id) }
     static func read(_ id: UUID, interactive: Bool = false) throws -> String {
         lock.lock()
         if let token = tokens[id] { lock.unlock(); return token }
-        if denied.contains(id), !interactive { lock.unlock(); throw OverleafGit.Failure("Unlock this account in the project toolbar.") }
         lock.unlock()
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: id.uuidString, kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
-        guard let data = KeychainAccess.data(matching: query, interactive: interactive), let token = String(data: data, encoding: .utf8) else { lock.lock(); denied.insert(id); lock.unlock(); throw OverleafGit.Failure("Unlock this account in the project toolbar.") }
-        lock.lock(); tokens[id] = token; denied.remove(id); lock.unlock(); return token
+        let result = KeychainAccess.read(matching: query, interactive: interactive)
+        switch result.status {
+        case errSecItemNotFound:
+            throw OverleafGit.Failure("No Git token is saved for this account. Open Git token in Connection options.")
+        case errSecInteractionNotAllowed, errSecAuthFailed, errSecUserCanceled:
+            throw OverleafGit.Failure("Choose Sync now to allow Keychain access to the saved Git token.")
+        default:
+            guard result.status == errSecSuccess, let data = result.data,
+                  let token = String(data: data, encoding: .utf8), !token.isEmpty else {
+                throw OverleafGit.Failure("Could not read the saved Git token from Keychain.")
+            }
+            lock.lock(); tokens[id] = token; lock.unlock(); return token
+        }
     }
     static func store(_ token: String, id: UUID) throws {
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: id.uuidString]
@@ -51,26 +59,45 @@ enum OverleafCredential {
         let status = SecItemAdd(query.merging(attributes, uniquingKeysWith: { _, new in new }) as CFDictionary, nil)
         guard status == errSecSuccess || status == errSecDuplicateItem else { throw OverleafGit.Failure("Unable to save the credential in Keychain.") }
         if status == errSecDuplicateItem, SecItemUpdate(query as CFDictionary, attributes as CFDictionary) != errSecSuccess { throw OverleafGit.Failure("Unable to update the Keychain credential.") }
-        lock.lock(); tokens[id] = token; denied.remove(id); lock.unlock()
+        lock.lock(); tokens[id] = token; lock.unlock()
     }
     static func erase(_ id: UUID) throws {
         let status = SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: id.uuidString] as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw OverleafGit.Failure("The saved Git token could not be removed. Unlock Keychain and try again.") }
-        lock.lock(); tokens.removeValue(forKey: id); denied.remove(id); lock.unlock()
+        lock.lock(); tokens.removeValue(forKey: id); lock.unlock()
     }
     static func remove(_ id: UUID) { try? erase(id) }
 
 }
 
 enum OverleafGit {
+    struct SnapshotChanged: Error {}
+
     static func head(_ root: URL) throws -> String {
         try run(["rev-parse", "HEAD"], at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
     struct Failure: LocalizedError {
         let errorDescription: String?
-        var retryAfter: TimeInterval? = nil
-        init(_ message: String, retryAfter: TimeInterval? = nil) { errorDescription = message; self.retryAfter = retryAfter }
+        let retryAfter: TimeInterval?
+        let httpStatus: Int?
+        init(_ message: String, retryAfter: TimeInterval? = nil, httpStatus: Int? = nil) {
+            errorDescription = message; self.retryAfter = retryAfter; self.httpStatus = httpStatus
+        }
     }
+    struct Transfer: Sendable {
+        enum Phase: String { case fetch, push, confirm }
+        let phase: Phase
+        let milliseconds: Int
+        let succeeded: Bool
+        let httpStatus: Int?
+
+        var status: [String: Any] {
+            var value: [String: Any] = ["phase": phase.rawValue, "milliseconds": milliseconds, "succeeded": succeeded]
+            if let httpStatus { value["httpStatus"] = httpStatus }
+            return value
+        }
+    }
+    typealias RecordTransfer = (Transfer) -> Void
     struct Result { let status: Int32; let data: Data; var text: String { String(decoding: data, as: UTF8.self) } }
     struct Change: Identifiable, Sendable {
         let path: String
@@ -143,13 +170,34 @@ enum OverleafGit {
             if networking, let error = try? FileHandle(forReadingFrom: errors) {
                 defer { try? error.close() }
                 let message = String(decoding: (try? error.read(upToCount: 65536)) ?? Data(), as: UTF8.self).lowercased()
-                if message.contains("error: 429") || message.contains("too many requests") || message.contains("rate limit") {
-                    throw Failure("Overleaf is receiving too many requests. Your work is saved locally. Sync will retry later.", retryAfter: 300)
-                }
+                throw transportFailure(message)
             }
             throw Failure("Could not complete the Git operation. Check the connection, project access and Git token, then retry.")
         }
         return result
+    }
+    static func transportFailure(_ message: String) -> Failure {
+        let status = message.range(of: "returned error: ").flatMap { Int(message[$0.upperBound...].prefix(3)) }
+            .flatMap { (400...599).contains($0) ? $0 : nil }
+        if status == 429 || message.contains("error: 429") || message.contains("too many requests") || message.contains("rate limit") {
+            return Failure("Overleaf is receiving too many requests. Your work is saved locally. Sync will retry later.", retryAfter: 300, httpStatus: status)
+        }
+        if status == 403 { return Failure("Overleaf refused the Git request (HTTP 403). Sync will try again.", retryAfter: 120, httpStatus: status) }
+        return Failure("Could not complete the Git operation. Check the connection, project access and Git token, then retry.", httpStatus: status)
+    }
+    static func transfer(_ phase: Transfer.Phase, _ args: [String], at root: URL, credential: UUID, record: RecordTransfer?) throws {
+        let start = DispatchTime.now().uptimeNanoseconds
+        func emit(_ succeeded: Bool, _ status: Int?) {
+            record?(.init(phase: phase, milliseconds: Int((DispatchTime.now().uptimeNanoseconds - start) / 1_000_000),
+                          succeeded: succeeded, httpStatus: status))
+        }
+        do {
+            _ = try run(args, at: root, credential: credential)
+            emit(true, nil)
+        } catch {
+            emit(false, (error as? Failure)?.httpStatus)
+            throw error
+        }
     }
     static func clone(_ connection: OverleafConnection, root: URL) throws -> String {
         try FileManager.default.createDirectory(at: root.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -180,10 +228,10 @@ enum OverleafGit {
         hash.update(data: try run(["rev-parse", "HEAD"], at: root).data)
         return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
-    static func prepare(_ connection: OverleafConnection, root: URL, reviewRoot: URL, transport: String? = nil, includeContents: Bool = true, stageDirectory: URL? = nil) throws -> Review {
+    static func prepare(_ connection: OverleafConnection, root: URL, reviewRoot: URL, transport: String? = nil, includeContents: Bool = true, stageDirectory: URL? = nil, record: RecordTransfer? = nil) throws -> Review {
         try excludePrivateFiles(root)
         let transport = transport ?? connection.remote
-        _ = try run((transport.hasPrefix("/") ? ["-c", "protocol.file.allow=always"] : []) + ["fetch", "--no-tags", transport, "refs/heads/" + connection.branch], at: root, credential: connection.profileID)
+        try transfer(.fetch, (transport.hasPrefix("/") ? ["-c", "protocol.file.allow=always"] : []) + ["fetch", "--no-tags", transport, "refs/heads/" + connection.branch], at: root, credential: connection.profileID, record: record)
         let remote = try run(["rev-parse", "FETCH_HEAD"], at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)
         let stage = stageDirectory ?? reviewRoot.appendingPathComponent(UUID().uuidString)
         if try run(["rev-parse", "HEAD"], at: root).text.trimmingCharacters(in: .whitespacesAndNewlines) == remote,
@@ -205,6 +253,8 @@ enum OverleafGit {
                 try FileManager.default.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try FileManager.default.copyItem(at: from, to: to)
             }
+            // Automatic sync reconciles later edits against this private copy.
+            if !includeContents, try fingerprint(root) != before { throw SnapshotChanged() }
             _ = try run(["add", "-A"], at: stage)
             let dirty = try run(["diff", "--cached", "--quiet"], at: stage, allowFailure: true).status != 0
             if dirty { _ = try run(["-c", "commit.gpgsign=false", "commit", "-m", "Local writing changes"], at: stage) }
@@ -228,7 +278,9 @@ enum OverleafGit {
                 let text = data.count < 600_000 && !data.contains(0) ? String(data: data, encoding: .utf8) ?? "Binary file" : "Binary file"
                 return Change(path: path, local: try content(localHead, path), remote: try content(remote, path), result: text, conflict: conflicts.contains(path))
             }
-            guard try fingerprint(root) == before else { throw Failure("The local files changed while checking. Check again to review the latest version.") }
+            if includeContents, try fingerprint(root) != before {
+                throw Failure("The local files changed while checking. Check again to review the latest version.")
+            }
             return Review(connection: connection, root: root, stage: stage, fingerprint: before, remoteHead: remote, transport: transport, changes: changes, localChanges: dirty || !localNames.isEmpty, localFiles: localFiles)
         } catch { try? FileManager.default.removeItem(at: stage); throw error }
     }

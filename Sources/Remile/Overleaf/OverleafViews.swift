@@ -12,11 +12,17 @@ struct OverleafBar: View {
     }
     var body: some View {
         HStack(spacing: RemileControl.spacing) {
-            OverleafSyncModePicker(isLive: live.enabled, canStart: true, switching: false, choose: changeMode)
+            RemileSegmentedControl(
+                title: "Sync mode",
+                selection: Binding(get: { live.enabled }, set: changeMode),
+                options: [true, false],
+                label: { $0 ? "Online" : "Local" },
+                hint: { $0 ? "Sync with Overleaf" : "Keep edits on this Mac" }
+            ).frame(width: 168)
             Spacer(minLength: RemileControl.spacing)
             status.lineLimit(1).font(RemileType.caption).layoutPriority(-1)
-            if live.connecting { ProgressView().controlSize(.small) }
-            Button { Task { await live.retry() } } label: { SymbolIcon(systemName: "arrow.triangle.2.circlepath") }
+            if live.connecting && live.lastConfirmedAt == nil { ProgressView().controlSize(.small) }
+            Button { Task { await live.retry(allowKeychainApproval: true) } } label: { SymbolIcon(systemName: "arrow.triangle.2.circlepath") }
                 .disabled(!live.enabled || live.connecting || live.reviewing || NetworkAccess.offline || library.offlineMode)
                 .accessibilityLabel("Sync now").remileHelp("Sync saved changes with Overleaf")
             if live.requiresGitReview {
@@ -30,7 +36,8 @@ struct OverleafBar: View {
             } label: { SymbolIcon(systemName: "ellipsis") }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: RemileControl.toolHit, height: RemileControl.toolHit).accessibilityLabel("Connection options")
         }.buttonStyle(RemileToolStyle()).foregroundStyle(RemileStyle.ink)
-            .padding(.horizontal, RemileControl.spacing * 2).frame(height: 48).background(RemileStyle.editorBar)
+            .padding(.leading, RemileControl.spacing).padding(.trailing, RemileControl.spacing * 2)
+            .frame(height: 48).background(RemileStyle.editorBar)
             .sheet(isPresented: $accounts) { OverleafAccountManager(library: library, selected: connection.profileID, requestGitToken: true, prepareRemoval: { _ in false }) { accounts = false } }
             .onAppear {
                 project.canReviewChanges = live.connected && !live.syncingFiles && !live.reviewing && live.pendingDocumentCount == 0
@@ -56,15 +63,20 @@ struct OverleafBar: View {
             .onChange(of: library.offlineMode || NetworkAccess.offline) { Task { await live.networkChanged() } }
     }
     @ViewBuilder private var status: some View {
-        if project.dirty { Text("Unsaved changes").foregroundStyle(RemileStyle.secondaryInk).help("These changes have not been saved on this Mac.") }
-        else if !live.enabled { Text("Saved on this Mac").foregroundStyle(RemileStyle.secondaryInk) }
+        if project.dirty, let message = project.message, message.hasPrefix("Save failed:") {
+            Text("Couldn’t save").foregroundStyle(RemileStyle.warning).help(message)
+        } else if project.dirty {
+            Text(live.enabled ? "Editing" : "Unsaved changes").foregroundStyle(RemileStyle.secondaryInk)
+                .help("These changes have not been saved on this Mac yet.")
+        } else if !live.enabled { Text("Saved on this Mac").foregroundStyle(RemileStyle.secondaryInk) }
         else if !library.hasNetwork || library.offlineMode || NetworkAccess.offline { Text("Saved locally · offline").foregroundStyle(RemileStyle.secondaryInk) }
-        else if live.connecting { Text("Syncing…") }
         else if live.requiresGitReview { Text("Review needed").foregroundStyle(RemileStyle.warning) }
         else if let issue = live.issue { Text(live.pauseReason).foregroundStyle(RemileStyle.warning).help(issue) }
-        else if live.pendingDocumentCount > 0 { Text("Saved locally · waiting to sync").foregroundStyle(RemileStyle.secondaryInk) }
-        else if let date = live.lastConfirmedAt { Text("Synced " + date.formatted(date: .omitted, time: .standard)).foregroundStyle(RemileStyle.success) }
-        else { Text("Checking changes…").foregroundStyle(RemileStyle.secondaryInk) }
+        else {
+            Text("Saved").foregroundStyle(RemileStyle.secondaryInk)
+                .help(live.lastConfirmedAt.map { "Saved on this Mac. Automatic Git sync. Last remote confirmation " + $0.formatted(date: .omitted, time: .standard) + "." }
+                      ?? "Saved on this Mac. Connecting to Overleaf automatically.")
+        }
     }
     private func changeMode(_ online: Bool) {
         OverleafSyncPreference.choose(online, for: connection.id)
@@ -72,31 +84,6 @@ struct OverleafBar: View {
             if online { await live.start(project: project, library: library, connection: connection) }
             else { await live.stop() }
         }
-    }
-}
-
-struct OverleafSyncModePicker: View {
-    let isLive: Bool
-    let canStart: Bool
-    let switching: Bool
-    var allowsGit = true
-    var localOnly = false
-    let choose: (Bool) -> Void
-    var body: some View {
-        HStack(spacing: 2) {
-            mode("Online", online: true)
-            mode("On-device", online: false)
-        }.padding(3).background(RemileStyle.ink.opacity(0.05), in: RoundedRectangle(cornerRadius: RemileRadius.control))
-            .fixedSize().accessibilityElement(children: .contain).accessibilityLabel("Sync mode")
-    }
-    private func mode(_ title: String, online: Bool) -> some View {
-        Button { choose(online) } label: {
-            Text(title).font(RemileType.caption.weight(isLive == online ? .semibold : .regular))
-                .foregroundStyle(isLive == online ? RemileStyle.ink : RemileStyle.secondaryInk)
-                .frame(width: 80, height: RemileControl.toolHit).contentShape(Rectangle())
-                .background(isLive == online ? RemileStyle.ink.opacity(0.11) : .clear, in: RoundedRectangle(cornerRadius: RemileRadius.control))
-        }.buttonStyle(.plain).accessibilityAddTraits(isLive == online ? .isSelected : [])
-            .remileHelp(online ? "Sync through Git when connected" : "Keep working locally without syncing")
     }
 }
 
@@ -125,7 +112,7 @@ struct OverleafComparison: View {
                     VStack(alignment: .leading, spacing: 10) {
                     Text("Files · \(review.changes.count)").font(RemileType.caption).foregroundStyle(.secondary)
                     ScrollView { VStack(alignment: .leading, spacing: 6) { ForEach(review.changes) { change in
-                        Button { state.path = change.path } label: { HStack { Text(change.path).lineLimit(2); Spacer(); if change.conflict { SymbolIcon(systemName: state.choices[change.path] == nil ? "exclamationmark.circle" : "checkmark.circle").foregroundStyle(.red) } }.padding(7).frame(maxWidth: .infinity, alignment: .leading).background(selected?.path == change.path ? RemileStyle.accent.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 6)) }.buttonStyle(.plain)
+                        Button { state.path = change.path } label: { HStack { Text(change.path).lineLimit(2); Spacer(); if change.conflict { SymbolIcon(systemName: state.choices[change.path] == nil ? "exclamationmark.circle" : "checkmark.circle").foregroundStyle(.red) } }.padding(7).frame(maxWidth: .infinity, alignment: .leading).background(selected?.path == change.path ? RemileStyle.accent.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 6)).contentShape(Rectangle()) }.buttonStyle(.plain)
                     } } }
                     }.padding(.trailing, 8)
                 }, content: {

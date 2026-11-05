@@ -2,6 +2,8 @@
 
 Keep the local editor connected to an Overleaf project through Git. Comments and suggestions have a separate review connection.
 
+The [LaTeX editor](latex.md#find-and-complete) is shared with local projects. File paths, project commands, and known commands from declared packages complete from the local copy. Drop folders into Files to add nested sources and assets. Online mode sends supported files through the usual Git sync. Empty folders stay on this Mac until they contain a file.
+
 ## Connect a project
 
 1. Open Overleaf from Home and choose Add project.
@@ -12,23 +14,19 @@ Create a token in **Overleaf → Account settings → Git integration**. Eligibl
 
 ## Choose a mode
 
-**Online** saves locally and synchronises through Git while the project is open. It is the default for new connections. Independent remote edits merge automatically. Overlapping edits wait for review. If a collaborator uploads during your sync, remile fetches the new history and tries one fresh merge. It never force-pushes. Sync now checks the saved work immediately.
+**Online** saves on this Mac and syncs through Git while the project is open. New connections start Online. **Local** pauses sync and keeps editing, compilation and source navigation available. Choose **Online** to resume.
 
-After returning to the project or syncing changes, remile checks for remote edits every fifteen seconds for two minutes. Quiet projects then slow to one to five minutes between checks. Rapid window changes do not trigger repeated requests, and connection errors keep their retry delay.
+**Saved** means the current source is on this Mac. Hover over it to see the last remote confirmation. [Connection states and retry timing](../overleaf-realtime.md) explain how local saves and remote checks relate.
 
-**On-device** stops automatic synchronisation. Editing, local compilation and source navigation remain available. Choose Online when you want to reconnect.
+remile merges independent text edits and unambiguous source moves. Changes found while confirming an upload can be applied in the same attempt, together with later local typing. Overlapping edits or a changed local Git branch can require review. Choose **Sync now** for an immediate check.
 
-An interrupted Online connection keeps the selected mode and saves work locally. It retries when the connection returns. Repeated failures back off without opening repeated dialogs. A quick return within 45 seconds can reuse the last project and PDF. Its hidden synchronisation timer is stopped.
+### Recovery copies
 
-Interrupted Git sync reuses one pending recovery copy per project, including after restarting remile. It checks the server before repeating an uncertain upload and preserves edits made since the interruption. Changed Git history or overlapping remote work can still require review.
-
-Recovery receipts contain Git object IDs, not copies of document text. Completed sync removes its temporary copy and keeps three managed recovery references. Before staging, remile checks a 256 MiB recovery budget with room for the current project. When space is insufficient, it pauses new preparation and keeps pending work. Existing Git history and older, unlabelled recovery copies are outside automatic expiry. Recovery references do not impose a hard size limit on Git's object database.
-
-Identical attachments are read once per recovery attempt and share memory. This does not create a persistent content cache. File and project size limits still count every path, including duplicate attachments.
+remile keeps one pending recovery copy per project and checks Overleaf before repeating an uncertain upload. A successful sync clears the pending copy and retains up to three managed recovery references. Before staging, remile checks a 256 MiB budget for recovery storage and the current project. It pauses new preparation when space is insufficient and keeps pending work. Existing Git history and older unlabelled recovery copies have their own lifetimes.
 
 ## Read review notes
 
-Choose Review beside Files for comments and tracked suggestions. Review connects separately and can request sign-in without interrupting Git editing. It uses private web requests, not a collaboration socket. Refresh updates the snapshot. Exports and source-location navigation remain available.
+Choose **Review** beside Files, then **Enable review** to fetch comments and tracked suggestions. Review uses a separate web session and may ask you to sign in. Refresh updates the snapshot. The choice applies to CLI review requests too. Use the Review export menu to disable access.
 
 Cards show the author when supplied, the date and the file path. Select the path to visit its source location. Editor line numbers are controlled in **Settings → LaTeX → Line numbers**. Opened project files use the bottom tab bar, with the same behaviour as local LaTeX projects.
 
@@ -46,12 +44,10 @@ Right-click a saved project and choose Copy project ID. The [CLI](../cli.md#over
 
 | Button | What it does |
 | --- | --- |
-| Online / On-device | Choose whether this project synchronises. |
-| Sync now | Check and reconcile saved source through Git. |
+| Online / Local | Choose whether this project synchronises. |
+| Sync now | Check and reconcile saved source through Git. Approve Keychain access if macOS asks. |
 | Review changes | Compare overlapping source changes. |
 | Connection options | Open projects, edit the Git token or reveal recovery copies. |
 | Review | Read comments and suggestions through the separate review connection. |
 
 [Sync details](../overleaf-realtime.md) · [Workspace overview](../workspace-layout.md)
-
-From 0.2.4, open Review and choose **Enable review** before fetching comments or suggestions. This optional unofficial web connection is separate from Git. Use the Review export menu to disable it again. The choice also applies to CLI review requests. Disabling it keeps Git sync and imported local files available.
