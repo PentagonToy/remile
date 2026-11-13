@@ -6,27 +6,26 @@ Reference keeps citations and PDFs together. Open it from Home. Libraries and co
 
 Use Add to import PDF or BibTeX files, enter details or find a paper. Drop files into Harbour to import them into the selected library. Drop a PDF on a record or its preview to attach it to that record. Imports copy PDFs into managed storage and retain the originals.
 
-remile reads PDF metadata and first-page text locally. If the title is missing or remile recognises it as a journal masthead or publisher production code, it checks the embedded XMP title and then the first page. The imported PDF appears before background lookup finishes. Cancelling lookup or a failed request keeps the saved PDF and local record.
+On import, remile reads the ordered author list from the PDF's XMP metadata when available. If the document title is missing or looks like a journal masthead or publisher production code, remile checks the XMP title and then the first page. The PDF is saved locally before background lookup begins.
+
+For an existing entry with one author, **Update metadata…** can recover the rest of the list when the attachment matches the reference and its first author matches the stored name.
 
 ### Metadata lookup
 
 | Action | Source | How changes are applied |
 | --- | --- | --- |
 | **Automatic PDF import lookup** | A detected DOI or arXiv ID for an attached PDF that needs metadata. | Fill missing fields and replace recognised placeholder titles after an identifier match. Keep the PDF and citation key. |
-| **Look up metadata** | A DOI, arXiv ID or one exact title candidate. | Fill missing fields even when authors and year already exist. Keep user edits and citation keys. |
-| **Read metadata…** | Metadata and text from the attached PDF. | Review proposed corrections before applying them. |
+| **Update metadata…** | Attached PDFs, then online lookup by DOI, arXiv ID or one exact title match. | Review the changes for one or more selected references, then apply the checked rows together. |
 
-Manual lookup remains available for a usable identifier or a full title. Work offline, an ongoing catalogue operation, or insufficient identifying information can disable it. A disabled action does not mean the metadata is complete. A successful lookup may find nothing additional to fill.
+With **Work offline** on, **Update metadata…** reads attached PDFs. Online, remile sends the identifier or title to the lookup service to fill missing fields and abstracts. PDF files stay on this Mac.
 
-Title lookup sends the title to the bibliographic service. Automatic lookup sends identifiers. Neither uploads the PDF. Ambiguous title matches ask for a DOI or arXiv ID. Unknown fields remain unknown, and scanned PDFs may need manual details.
-
-Lookups follow Work offline, cancel active requests and reuse results within a batch. arXiv uses the original submission date for the preprint year and retains the requested version ID. Published journal or conference details are not replaced with a preprint's publication fields.
+arXiv uses the original submission date for the preprint year and retains the requested version ID. Published journal or conference details are not replaced with a preprint's publication fields.
 
 Crossref and arXiv abstracts are saved with the reference. When Crossref has none, remile can try an identifier-matched OpenAlex record and reconstruct its abstract from the [word-position index](https://help.openalex.org/data/works/attributes/#abstract_inverted_index). The response and reconstructed text have fixed size limits. An unavailable abstract keeps the other recognised fields. Existing abstracts are preserved. No PDF text is uploaded.
 
 **Include abstract** in Reference settings controls BibTeX copying, export and insertion. Turning it off keeps the library's abstract available to local suggestions without adding it to the manuscript bibliography.
 
-To find a PDF for an existing record, right-click it and choose **Find a paper…**. remile checks PDFs already open or attached, then looks for a public copy. **Attach PDF** keeps the confirmed file with the existing record and citation key.
+To find a PDF for an existing record, right-click it and choose **PDF → Find a paper…**. remile checks PDFs already open or attached, then looks for a public copy. **Attach PDF** keeps the confirmed file with the existing record and citation key.
 
 | Available details | Where remile looks |
 | --- | --- |
@@ -74,8 +73,6 @@ Clean up reviews local metadata proposals and duplicate candidates. Merge select
 
 Undo and Redo retain up to 30 session changes within an 8 MB metadata limit. PDF bytes are not copied into Undo. External catalogue changes clear incompatible history. Empty Trash clears Undo.
 
-Reference metadata uses local parsing and verified bibliographic responses. Look up metadata fills missing fields without guessing unknown facts. Read metadata reviews local PDF evidence. Neither action uses a language model.
-
 ## Complete a library
 
 Clean up library has Metadata and Duplicates views. Opening it makes no online lookup. **Look up missing** checks records with incomplete metadata or a recognised placeholder title, with up to three requests in progress. Provider pacing still applies. Stop cancels pending requests and keeps completed proposals for review. **Apply selected** writes only checked changes with revision checks and Undo.
@@ -84,13 +81,13 @@ Add PDFs through Add PDF or by dropping them onto a reference. Clean up does not
 
 ## Storage and other Macs
 
-Settings → Storage offers one location for Reference and search data. Change → Move storage creates a `remile-storage` folder at the chosen location. The change runs before workspaces open on the next launch. remile copies Reference and search data before switching locations and verifies the copied Reference files. Previous files remain intact.
+In **Settings → Storage → Locations**, **Reference folder** sets the location of the catalogue and managed PDFs. **Move library…** copies the library into a `remile-reference` folder and verifies the copy before switching. The change applies on the next launch. Previous files remain available.
 
-Reference uses `Reference/` and relative attachment paths. Search uses `Search/<Mac identity>/`. Another Mac opens the shared storage through Change → Open storage and keeps a separate search database. Machine identity and storage paths are excluded from presets. Existing customised Reference locations keep working until a storage move is requested.
+Reference keeps attachment paths relative to its library. **Storage folder** controls the search indexes and Overleaf edit marks. A storage move preserves the chosen Reference location. Machine identity and storage paths are excluded from presets.
 
 If copying fails, the active location is unchanged. If the selected drive is missing, reconnect it. Keep cloud files downloaded before opening storage. This uses a local folder or mounted drive, rather than a remote database service.
 
-An opened library starts read only. Catalogue changes, passage saves and saving over managed PDFs are blocked. Copies can be saved outside the library. To edit, turn off Read only on one Mac after folder sync finishes. Wait for changes to finish syncing before editing on another Mac. The local file lock does not coordinate writers on different computers, and remile does not merge cloud conflicts automatically. Keep unresolved conflict files until they have been reviewed.
+An opened library starts read only. Catalogue changes, passage saves and saving over managed PDFs are blocked. Copies can be saved outside the library. To edit, turn off **Reference read only** on one Mac after folder sync finishes. Wait for changes to finish syncing before editing on another Mac. The local file lock does not coordinate writers on different computers, and remile does not merge cloud conflicts automatically. Keep unresolved conflict files until they have been reviewed.
 
 Keep the library downloaded on every Mac that needs offline access. Apple documents [Keep Downloaded](https://support.apple.com/en-gb/guide/mac-help/mchl1a02d711/mac). Dropbox describes [conflicted copies](https://help.dropbox.com/organize/conflicted-copy) caused by concurrent or offline edits. Shared-folder behaviour is tested with local copies at different paths. Two physical Macs and provider conflict recovery require separate validation.
 

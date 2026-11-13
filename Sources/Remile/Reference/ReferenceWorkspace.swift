@@ -5,7 +5,6 @@ import UniformTypeIdentifiers
 struct ReferenceWorkspace: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
-    @ObservedObject private var network = NetworkAccessState.shared
     @ObservedObject var model: ReferenceModel
     let goHome: () -> Void
     var openPDF: (URL, Int) -> Void = { _, _ in }
@@ -18,7 +17,7 @@ struct ReferenceWorkspace: View {
         @Published var paneReset = UUID()
         @Published var editor: Entry?
         @Published var cleanup = false
-        @Published var metadata: ReferenceRecord?
+        @Published var metadata: MetadataSelection?
         @Published var paperSearch = false
         @Published var paperTarget: ReferenceRecord?
         @Published var storageID = UUID()
@@ -52,6 +51,7 @@ struct ReferenceWorkspace: View {
     @AppStorage("reference.zoteroExpanded") private var zoteroExpanded = true
     @AppStorage("reference.harbourExpanded") private var harbourExpanded = true
     private struct Entry: Identifiable { let id = UUID(); var record: ReferenceRecord?; var citation = "" }
+    private struct MetadataSelection: Identifiable { let id = UUID(); let records: [ReferenceRecord] }
     private struct DuplicateGroup: Identifiable { let id = UUID(); let records: [ReferenceRecord] }
     private var toolbar: some View {
         HStack(spacing: RemileControl.spacing) {
@@ -152,7 +152,7 @@ struct ReferenceWorkspace: View {
             .sheet(item: $state.attachments) { record in ReferenceAttachments(model: model, recordID: record.id) }
             .sheet(item: $state.evidence) { record in ReferenceEvidenceView(record: record) }
             .sheet(isPresented: $state.paperSearch) { ReferencePaperSearch(model: model, target: state.paperTarget) }
-            .sheet(item: $state.metadata) { record in ReferenceCleanupReview(model: model, target: record) }
+            .sheet(item: $state.metadata) { selection in ReferenceCleanupReview(model: model, targets: selection.records) }
             .sheet(isPresented: $state.cleanup) { ReferenceCleanupReview(model: model) }
             .sheet(item: $state.editor) { entry in ReferenceEditor(model: model, record: entry.record, citation: entry.citation) }
             .sheet(item: $state.duplicateReview) { group in ReferenceDuplicateReview(model: model, records: group.records) }
@@ -404,47 +404,73 @@ struct ReferenceWorkspace: View {
             Button("Copy BibTeX", systemImage: "doc.on.clipboard") { model.copy(chosen) }
             Button("Export BibTeX…", systemImage: "square.and.arrow.up") { model.export(chosen) }
             Divider()
-            if record.trashed != nil { Button("Restore", systemImage: "arrow.uturn.backward") { if let library = model.libraries.first(where: { ($0.id == record.library || $0.id == record.collectionID) && $0.trashed != nil }) { model.restoreLibrary(library.id) } else { model.trash(record, restore: true) } } }
-            else {
-                Button("Look up metadata", systemImage: "arrow.triangle.2.circlepath") { model.recognise(model.contextRecords(record)) }.disabled(network.offline || model.busy || !model.contextRecords(record).contains(where: ReferenceRecognition.eligible))
-                    .remileHelp(network.offline ? "Turn off Work offline to look up metadata." : "Fill missing fields by DOI, arXiv ID or exact title. Keep existing values.")
-                Button("Read metadata…", systemImage: "doc.text.viewfinder") { state.metadata = record }
-                Button("Find a paper…", systemImage: "doc.text.magnifyingglass") { model.error = nil; state.paperTarget = record; state.paperSearch = true }
-                Button("View source", systemImage: "doc.text.magnifyingglass") { state.evidence = record }.disabled(model.showingTrash)
-                Button("Edit…", systemImage: "square.and.pencil") { model.error = nil; state.editor = Entry(record: record) }
-                Button("Duplicate", systemImage: "plus.square.on.square") { model.duplicate(record) }
-                if model.activeLibraries.count > 1 {
-                    Menu("Add to library") { ForEach(model.activeLibraries.filter { $0.parentID == nil && $0.id != record.library }) { library in Button(library.name) { model.duplicate(record, to: library.id) } } }
-                }
-                if model.activeLibraries.contains(where: { $0.parentID == record.library }) {
-                    Menu("Move to collection") {
-                        Button("Library") { model.move(record, to: nil) }
-                        ForEach(model.activeLibraries.filter { $0.parentID == record.library }) { collection in Button(collection.name) { model.move(record, to: collection.id) } }
+            if model.showingTrash || record.trashed != nil {
+                if chosen.count == 1 {
+                    Button("Restore", systemImage: "arrow.uturn.backward") {
+                        if let library = model.libraries.first(where: { ($0.id == record.library || $0.id == record.collectionID) && $0.trashed != nil }) {
+                            model.restoreLibrary(library.id)
+                        } else {
+                            model.trash(record, restore: true)
+                        }
                     }
                 }
-                if chosen.count > 1 {
-                    Button("Merge selected…", systemImage: "square.stack") {
-                        if let records = model.selectedDuplicates(record) { state.duplicateReview = DuplicateGroup(records: records) }
-                    }.disabled(model.selectedDuplicates(record) == nil)
-                } else if let ids = model.duplicates[record.id] {
-                    Button("Review duplicates…", systemImage: "square.stack") { state.duplicateReview = DuplicateGroup(records: model.records.filter { ids.contains($0.id) }) }
-                }
-                Button("Regenerate citation key", systemImage: "key") { model.regenerate(record) }
-                if chosen.count > 1 {
-                    Button("Lock citation key") { model.setKeyLock(chosen, locked: true) }
-                    Button("Unlock citation key") { model.setKeyLock(chosen, locked: false) }
+            } else {
+                Button("Update metadata…", systemImage: "arrow.triangle.2.circlepath") {
+                    model.error = nil
+                    state.metadata = MetadataSelection(records: chosen)
+                }.remileHelp("Read attached PDFs and find missing details online. Review changes before applying.")
+                if chosen.count == 1 {
+                    singleReferenceActions(record)
                 } else {
-                    Button(record.citationKeyLocked == true ? "Unlock citation key" : "Lock citation key") {
-                        model.setKeyLock([record], locked: record.citationKeyLocked != true)
+                    if let records = model.selectedDuplicates(record) {
+                        Button("Merge selected…", systemImage: "square.stack") { state.duplicateReview = DuplicateGroup(records: records) }
                     }
+                    citationKeyLocks(chosen)
                 }
-                Button("Add files…", systemImage: "paperclip") { model.chooseFiles(target: record) }
-                if !record.attachments.isEmpty { Button(record.attachments.count == 1 ? "Remove attachment" : "Remove attachments…", systemImage: "paperclip.badge.ellipsis") { removeAttachments(record) } }
-                Divider()
-                Button("Delete", systemImage: "trash", role: .destructive) { model.trash(record) }
             }
         }.disabled(model.busy)
             .onDrop(of: [UTType.fileURL.identifier], isTargeted: rowTarget(record.id)) { receive($0, target: record, pdfOnly: true) }
+    }
+    @ViewBuilder private func singleReferenceActions(_ record: ReferenceRecord) -> some View {
+        Button("Edit…", systemImage: "square.and.pencil") { model.error = nil; state.editor = Entry(record: record) }
+        Menu("PDF") {
+            Button("Find a paper…", systemImage: "doc.text.magnifyingglass") { model.error = nil; state.paperTarget = record; state.paperSearch = true }
+            Button("Attach PDF…", systemImage: "paperclip") { model.chooseFiles(target: record) }
+            if !record.attachments.isEmpty {
+                Button(record.attachments.count == 1 ? "Remove attachment" : "Remove attachments…", systemImage: "paperclip.badge.ellipsis") { removeAttachments(record) }
+            }
+        }
+        Button("View source", systemImage: "doc.text.magnifyingglass") { state.evidence = record }
+        Button("Duplicate", systemImage: "plus.square.on.square") { model.duplicate(record) }
+        let libraries = model.activeLibraries
+        let destinations = libraries.filter { $0.parentID == nil && $0.id != record.library }
+        if !destinations.isEmpty {
+            Menu("Add to library") { ForEach(destinations) { library in Button(library.name) { model.duplicate(record, to: library.id) } } }
+        }
+        let collections = libraries.filter { $0.parentID == record.library && $0.id != record.collectionID }
+        if record.collectionID != nil || !collections.isEmpty {
+            Menu("Move to collection") {
+                if record.collectionID != nil { Button("Library") { model.move(record, to: nil) } }
+                ForEach(collections) { collection in Button(collection.name) { model.move(record, to: collection.id) } }
+            }
+        }
+        if let ids = model.duplicates[record.id] {
+            Button("Review duplicates…", systemImage: "square.stack") { state.duplicateReview = DuplicateGroup(records: model.records.filter { ids.contains($0.id) }) }
+        }
+        Menu("Citation key") {
+            Button("Regenerate citation key", systemImage: "key") { model.regenerate(record) }
+            citationKeyLocks([record])
+        }
+        Divider()
+        Button("Move to Trash", systemImage: "trash", role: .destructive) { model.trash(record) }
+    }
+    @ViewBuilder private func citationKeyLocks(_ records: [ReferenceRecord]) -> some View {
+        if records.contains(where: { $0.citationKeyLocked != true }) {
+            Button("Lock citation key") { model.setKeyLock(records, locked: true) }
+        }
+        if records.contains(where: { $0.citationKeyLocked == true }) {
+            Button("Unlock citation key") { model.setKeyLock(records, locked: false) }
+        }
     }
     private func columns(widths: [String: Double]) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) { Color.clear.frame(width: 22, height: 1); columnCells(nil, widths: widths) }

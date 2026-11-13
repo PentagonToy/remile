@@ -14,13 +14,15 @@ A source ZIP opens into a new project folder. The ZIP stays unchanged. Source re
 
 ## Find your way
 
-Files holds the project. Drop files or folders into the list or onto a project folder. Folder imports keep their nested structure. Compiling refreshes the list after changes made outside the app. To list or move files from a terminal, use the [CLI](../cli.md#open-editor).
+Drop files or folders into **Files** or onto a project folder. Folder imports keep their nested structure. Compiling refreshes the list after changes made outside the app. To list or move files from a terminal, use the [CLI](../cli.md#open-editor).
+
+Right-click a file, folder or collection and choose **Rename** to edit its row. For a file such as `figure.svg`, typing replaces the selected name `figure` and keeps `.svg`. Return or a click elsewhere saves a valid name. Escape cancels. EPS, SVG and raster graphics use the image icon. PDFs use the document icon.
 
 Outline follows the project’s sections. Drag the divider to give either the source or PDF more room.
 
-Use **Fit** to match the height or choose **Fit width** in the zoom menu. The same controls apply in Overleaf.
+Use **Fit** to match the page height or choose **Fit width** in the zoom menu. Recompiling keeps your place in the preview. The same behaviour applies in Overleaf.
 
-Opened files appear in the bottom tab bar. Select a tab to switch source, drag it to change its order, or use + to open another project file. Double-click a tab to rename its file. Closing a tab keeps your edits and the file in the project. At least one file stays open. Source tabs stay within their window.
+Opened files appear in the bottom tab bar. Select a tab to switch source, drag it to change its order, or use + to open another project file. Double-click a tab to edit its file name in **Files**. Closing a tab keeps your edits and the file in the project. At least one file stays open. Source tabs stay within their window.
 
 Use **Control-Tab** and **Control-Shift-Tab** to move between source tabs. **Command-W** closes the current tab. When only one source tab remains, it closes the project through the usual save confirmation.
 
@@ -36,6 +38,12 @@ Press `⌘F` to open Find below the source. `⌥⌘F` also opens the replacement
 
 Type a backslash and a letter for local command suggestions. `⌥Escape` opens completion after a bare backslash. Arrow keys choose an item, Return or Tab accepts it, and Escape dismisses the list. Common maths commands show a symbol or a short example beside the command.
 
+While the cursor is inside a supported equation, the preview below the source grows for multiple rows and scales to fit long equations. Use **Settings → LaTeX → Live equation preview** to turn it off. With automatic delimiter pairing enabled, type `_` or `^` to insert braces around a subscript or superscript. At the closing brace, press Tab to leave the argument. In a fraction, Tab moves from the numerator to the denominator, then out of the fraction. An incomplete edit dims the last valid preview of the same equation. Use the PDF build to check equations that use custom commands.
+
+In the completion list, use the arrow keys to see the shape of a fraction, root or other supported maths template. Press Tab or Return to insert the command with empty arguments.
+
+In an `align` environment, the preview highlights the equation row at the cursor. To reuse a formula, select its source and choose **Equation Templates → Save Selection as Template** from the context menu. Choose the template by name from the same menu to insert it.
+
 Completion uses your project files for paths, labels, and commands defined with `\newcommand` or `\DeclareMathOperator`, including definitions in project style and class files. It also recognises selected commands from declared packages, such as `\ce{}` from `mhchem`. Accepting a command adds any required braces when there is no argument group already in place. The cursor moves inside the first argument. Project-defined environments receive a matching end.
 
 Suggestions use a bounded, lazy project index off the UI thread. Very large files or projects may have definitions outside that index. The source remains editable and compilation still uses the complete project.
@@ -46,15 +54,37 @@ Open the speech bubble for source-linked questions using your selected assistant
 
 ## When a build needs attention
 
-Open Errors beside Compile. Start with the highest-priority issue and follow its source link. A green check means the PDF matches the current source.
+Open **Errors** beside **Compile**. Use the **Go to source** button on a diagnostic to open its file or line. **Errors**, **Warnings** and **Info** show separate counts. **Terminal** holds the full build output.
 
-Choose **Submission check** from the Compile menu to compare the current source with a copy that embeds its bibliography. Both variants use pdfLaTeX and check whether references resolve without external bibliography files.
+The preview shows any PDF the compiler produces. If a build produces no PDF, the previous preview stays visible when available. A green check means the PDF matches the current source.
+
+With ChatGPT connected, use **Go to source** on the diagnostic, then choose **Suggest fix**. Review the proposed edit and choose **Apply and compile** to check the result.
+
+<details>
+<summary>Watch ChatGPT correct a misspelled command</summary>
+
+<img src="../assets/latex-repair.webp" alt="A misspelled LaTeX command stops the build. ChatGPT suggests a correction, and applying it recompiles the PDF." width="960" loading="lazy">
+
+</details>
+
+Choose **Submission check** from the Compile menu to build a clean copy with your local TeX engine and the current project files. A supplied `.bbl` is checked without regenerating it. If the check fails, open the source error or build log.
 
 Use **Settings → LaTeX → Check LaTeX Environment** to inspect the local tools. remile provides guidance before any package installation.
 
 Click the source background control beside the text size to switch between **Default** and **Paper**. Default follows the app appearance. Paper stays softly white.
 
 The terminal and PDF share one button. Open logs, then click the PDF icon to return to the previous preview position.
+
+## Writing tools
+
+In **Writing tools**, choose **Embed references**, then **Review changes**. Check the bibliography block before choosing **Apply to editor**. **Restore references** reconnects the original `.bib` files if they are still present and the embedded block is intact. Edits elsewhere in the source stay in place.
+
+<details>
+<summary>Watch how to embed a BibTeX bibliography</summary>
+
+<img src="../assets/latex-writing-tools.webp" alt="Writing tools previews embedding the bibliography in the LaTeX source, then applies the change." width="960" loading="lazy">
+
+</details>
 
 ## Buttons at a glance
 

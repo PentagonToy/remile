@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- See long LaTeX equations fit below the source, with the active `align` row highlighted. Turn the preview off in LaTeX settings.
+- Preview maths completions and reuse saved equations in Markdown and LaTeX. Use Tab to move through LaTeX maths arguments.
+- Edit Markdown tables with Tab, Shift+Tab and Return.
+- Preview BibTeX changes in **Writing tools** and run **Submission check** on a clean project copy.
+- Keep the PDF visible through LaTeX build errors. Jump from diagnostics to the source or open the full log.
+- Choose separate storage and Reference folders. Reopen saved edit marks in Markdown and LaTeX, and share Overleaf edit marks through the same storage folder.
+- Review and apply metadata updates for selected references, including full author lists from PDF metadata.
+- Rename LaTeX and Overleaf files, folders and collections in place.
+- Fit Writer pages and PDFs on opening. Keep the PDF reading position when recompiling.
+
 ## 0.2.5 — 5 November 2026
 
 - Use **Fit** to match the page height. The zoom menu offers **Fit height** and **Fit width**.
