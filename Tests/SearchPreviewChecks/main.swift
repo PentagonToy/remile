@@ -25,6 +25,8 @@ func settle(_ model: SearchPDFModel) async throws {
 }
 @MainActor
 func runChecks() async throws {
+    let savedColour = UserDefaults.standard.object(forKey: HighlightColor.preference)
+    defer { UserDefaults.standard.set(savedColour, forKey: HighlightColor.preference) }
     let url = output.appendingPathComponent("preview-fixture.pdf")
     fixture(url); let original = try Data(contentsOf: url)
     let document = PDFDocument(url: url)!, page = document.page(at: 0)!
@@ -86,8 +88,23 @@ func runChecks() async throws {
     try check(thumbnail.flatMap(NSImage.init(data:)) != nil, "PDF cover is decoded from its real first page")
     let absentCover = try await SearchCoverStore.shared.image(path: missing.path, revision: UUID())
     try check(absentCover == nil, "Unavailable thumbnails retain a safe placeholder")
-    let overlay = HighlightOverlay(pdfView: PDFView(), page: page, query: "alpha")
+    let overlayView = PDFView()
+    let highlights = SearchPDFHighlights()
+    highlights.update(query: "alpha")
+    var firstMatch: PDFSelection?
+    let overlay = highlights.pdfView(overlayView, overlayViewFor: page) as! HighlightOverlay
+    highlights.duringReveal(on: page) {
+        firstMatch = highlights.selections(on: page).first
+        precondition(highlights.selections(on: page).first === firstMatch)
+    }
+    try check(firstMatch != nil && highlights.selections(on: page).first !== firstMatch, "Search reuses native selections only during a single reveal")
+    try check(overlay.rectangles.count == 2, "Overlay draws both matches")
     try check(overlay.hitTest(.zero) == nil, "Highlight overlays never intercept document interaction")
+    highlights.pdfView(overlayView, willEndDisplayingOverlayView: overlay, for: page)
+    highlights.update(query: "gamma")
+    try check(overlay.rectangles.count == 2, "A retired overlay is excluded from query updates")
+    highlights.pdfView(overlayView, willDisplayOverlayView: overlay, for: page)
+    try check(overlay.rectangles.isEmpty, "Returning to a page draws the current query")
     try check(SearchPDFCanvas.selections(on: page, query: "alph").isEmpty, "PDF highlights do not mark partial words")
     try check(SearchMarkdown.searchText("# Heading\n\n**Alpha** beta.").contains("Heading\nAlpha beta."), "Markdown blocks retain word boundaries in the search index")
     let annotationURL = output.appendingPathComponent("annotation-fixture.pdf")
@@ -99,14 +116,15 @@ func runChecks() async throws {
         let saved = try await store.add(url: annotationURL, expected: PDFHighlightStore.digest(last), regions: [region], color: color)
         let data = try Data(contentsOf: annotationURL), reopened = PDFDocument(data: data)!
         let mark = reopened.page(at: 0)!.annotations.last!
-        let actual = mark.color.usingColorSpace(.deviceRGB)!, expected = color.color.usingColorSpace(.deviceRGB)!
+        let actual = mark.color.usingColorSpace(.deviceRGB)!, expected = color.markupColor.usingColorSpace(.deviceRGB)!
         try check(mark.type == "Highlight" && mark.quadrilateralPoints?.count == 4, "\(color.name) saves standard text markup and quadrilaterals")
-        try check(abs(actual.redComponent - expected.redComponent) < 0.005 && abs(actual.greenComponent - expected.greenComponent) < 0.005 && abs(actual.blueComponent - expected.blueComponent) < 0.005, "\(color.name) preserves its Okabe–Ito RGB components")
+        try check(abs(actual.redComponent - expected.redComponent) < 0.005 && abs(actual.greenComponent - expected.greenComponent) < 0.005 && abs(actual.blueComponent - expected.blueComponent) < 0.005, "\(color.name) preserves its saved palette tint")
         try check(reopened.page(at: 0)!.string == page.string && reopened.pageCount == 2, "\(color.name) preserves original PDF text and pages")
         try check(saved.digest == PDFHighlightStore.digest(data), "\(color.name) commits the expected source revision")
         last = data
     }
-    try check(Set(HighlightColor.allCases.map(\.hex)).count == 8, "Only the eight fixed palette colours are exposed")
+    try check(Set(HighlightColor.allCases.map(\.hex)).count == 8, "The fixed base palette retains its eight colours")
+    try check(HighlightColor.markupColors.count == 5, "Highlight controls offer five colours")
     let permissions = try FileManager.default.attributesOfItem(atPath: annotationURL.path)[.posixPermissions] as? Int
     try check(permissions == 0o640, "Highlight saving preserves file permissions")
     let edited = last
@@ -127,9 +145,11 @@ func runChecks() async throws {
     let editView = PDFView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
     editView.document = editor.document; editor.attach(editView)
     editView.setCurrentSelection(editor.document!.page(at: 0)!.selection(for: NSRange(location: 0, length: 5)), animate: false)
-    editor.color = .skyBlue; editor.highlight()
+    HighlightColor.preferred = .blue; editor.highlight()
     for _ in 0..<300 { if !editor.saving { break }; try await Task.sleep(for: .milliseconds(10)) }
     try check(editor.canUndoHighlight && editor.editMessage == nil && editor.document?.page(at: 0)?.annotations.count == 1, "Search preview selection writes a real highlight and enables Undo")
+    let savedHighlight = editor.document?.page(at: 0)?.annotations.first?.color.usingColorSpace(.deviceRGB)
+    try check(abs((savedHighlight?.blueComponent ?? 0) - HighlightColor.blue.markupColor.blueComponent) < 0.005, "Search applies the same saved default colour as the reader")
     try Data(contentsOf: annotationURL).write(to: output.appendingPathComponent("visible-highlight.pdf"))
     editor.undoHighlight()
     for _ in 0..<300 { if !editor.saving { break }; try await Task.sleep(for: .milliseconds(10)) }

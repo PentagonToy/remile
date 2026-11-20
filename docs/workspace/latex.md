@@ -20,7 +20,7 @@ Right-click a file, folder or collection and choose **Rename** to edit its row. 
 
 Outline follows the project’s sections. Drag the divider to give either the source or PDF more room.
 
-Use **Fit** to match the page height or choose **Fit width** in the zoom menu. Recompiling keeps your place in the preview. The same behaviour applies in Overleaf.
+Use **Fit** to show the whole PDF page within the available space. The zoom menu offers **Fit height** and **Fit width**. Recompiling keeps your place in the preview. The same behaviour applies in Overleaf.
 
 Opened files appear in the bottom tab bar. Select a tab to switch source, drag it to change its order, or use + to open another project file. Double-click a tab to edit its file name in **Files**. Closing a tab keeps your edits and the file in the project. At least one file stays open. Source tabs stay within their window.
 
@@ -57,6 +57,8 @@ Open the speech bubble for source-linked questions using your selected assistant
 Open **Errors** beside **Compile**. Use the **Go to source** button on a diagnostic to open its file or line. **Errors**, **Warnings** and **Info** show separate counts. **Terminal** holds the full build output.
 
 The preview shows any PDF the compiler produces. If a build produces no PDF, the previous preview stays visible when available. A green check means the PDF matches the current source.
+
+If a build reports a missing package, open **TeX setup** for installation guidance. If another TeX installation already has the package, select its binaries folder in **Settings → LaTeX → TeX binaries**.
 
 With ChatGPT connected, use **Go to source** on the diagnostic, then choose **Suggest fix**. Review the proposed edit and choose **Apply and compile** to check the result.
 

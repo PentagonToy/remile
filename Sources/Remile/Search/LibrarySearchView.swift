@@ -33,8 +33,8 @@ struct LibrarySearchView: View {
             .onChange(of: model.exploring) { if model.exploring { assistant.cancel() } }
             .onChange(of: model.query) { assistant.cancel(); citationState.focus = nil; citationState.selectedPassages = []; citationState.compactPreview = false }
             .onChange(of: model.libraryRevision) { assistant.cancel(); citationState.focus = nil; citationState.selectedPassages = [] }
-            .onChange(of: model.documentFilter) { assistant.cancel(); citationState.focus = nil }
-            .onChange(of: model.results.map(\.id)) { assistant.cancel(); citationState.focus = nil }
+            .onChange(of: model.documentFilter) { model.filterDocuments(); assistant.cancel(); citationState.focus = nil }
+            .onChange(of: model.resultIDs) { assistant.cancel(); citationState.focus = nil }
             .onChange(of: model.selectedHit?.path) { citationState.selectedPassages = [] }
             .onChange(of: model.selectedHit?.id) { _, id in selectedHitChanged(id) }
             .font(RemileType.control).background(RemileStyle.background).tint(RemileStyle.accent).frame(minWidth: 560, minHeight: 450)
@@ -76,7 +76,7 @@ struct LibrarySearchView: View {
         }
     }
     private var searchAssistant: some View {
-        AssistantPanel(assistant: assistant, passages: citationState.selectedPassages + assistantHits.map(\.assistantPassage).filter { passage in !citationState.selectedPassages.contains { $0.id == passage.id } }, topic: model.query, select: { source in
+        AssistantPanel(assistant: assistant, passages: [], topic: model.query, select: { source in
             if let hit = model.results.first(where: { $0.id == source.location.id }) { model.selectResult(hit) }
             else if let folder = model.summary.folders.first(where: { source.location.path.hasPrefix($0.path + "/") }) {
                 model.selectResult(LibraryHit(path: source.location.path, folderID: folder.id, page: source.location.unit, excerpt: source.text, score: 0, sectionTitle: source.location.label))
@@ -111,7 +111,10 @@ struct LibrarySearchView: View {
                 TextField("Search your library", text: $model.query).textFieldStyle(.plain)
                     .onChange(of: model.query) { model.editSearch() }.onSubmit { model.search(immediate: true) }
                 if model.searching || model.exploring { ProgressView().controlSize(.small) }
-                if !model.query.isEmpty { Button { model.query = ""; model.invalidateSearch() } label: { SymbolIcon(systemName: "xmark.circle.fill") }.buttonStyle(.plain).remileHelp("Clear search") }
+                if !model.query.isEmpty {
+                    Button { model.query = "" } label: { SymbolIcon(systemName: "xmark.circle.fill") }
+                        .buttonStyle(RemileToolStyle()).accessibilityLabel("Clear search").remileHelp("Clear search")
+                }
             }.font(RemileType.control).padding(.horizontal, 10).frame(minWidth: 180, minHeight: 32).background(RemileStyle.surface, in: RoundedRectangle(cornerRadius: 9))
     }
     private var aiActions: some View {
@@ -140,10 +143,10 @@ struct LibrarySearchView: View {
             }.font(RemileType.caption).foregroundStyle(.secondary).padding(.horizontal, 14).padding(.top, 14)
                 .lineLimit(1)
             if model.indexing {
-                if let progress = model.progress, !progress.preparingSearch {
+                if let progress = model.progress, !progress.preparingSearch, progress.total > 0 {
                     ProgressView(value: Double(progress.completed), total: Double(max(1, progress.total))).padding(.horizontal, 14)
                     Text("\(progress.completed) of \(progress.total) · \(progress.name)").font(RemileType.caption).foregroundStyle(.secondary).lineLimit(1).padding(.horizontal, 14)
-                } else { ProgressView(model.progress?.preparingSearch == true ? "Preparing search…" : "Preparing index…").controlSize(.small).padding(.horizontal, 14) }
+                } else { ProgressView(model.progress?.name ?? "Checking for changes…").controlSize(.small).padding(.horizontal, 14) }
             }
             if model.summary.needsOCR > 0 || model.summary.failed > 0 || model.searchDuration != nil {
                 Button { model.libraryPresented = true } label: {
@@ -170,11 +173,7 @@ struct LibrarySearchView: View {
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14)
             }
             if let error = model.queryError { Text(error).font(RemileType.caption).foregroundStyle(.secondary).padding(.horizontal, 14) }
-            if model.summary.folders.isEmpty {
-                ContentUnavailableView { SymbolLabel("Build your library", systemImage: "folder") } actions: {
-                    Button("Add to Library…", action: model.addFolder).buttonStyle(.borderedProminent)
-                }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 ContentUnavailableView("Enter a search", systemImage: "text.magnifyingglass").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if model.searching {
                 ProgressView("Searching…").frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -217,6 +216,7 @@ struct LibrarySearchView: View {
                                         .contentShape(Rectangle()).onTapGesture { selectResult(entry.hit) }.tag(entry.id)
                                         .remileHelp(entry.hit.excerpt).accessibilityElement(children: .ignore)
                                         .accessibilityLabel("Rank \(entry.rank), \(entry.hit.name), \(entry.hit.location)")
+                                        .contextMenu { revealInFinder(entry.hit.path) }
                                 }
                             } else {
                             ForEach(model.resultGroups) { group in
@@ -233,6 +233,7 @@ struct LibrarySearchView: View {
                                             .background(model.selectedHit?.id == hit.id ? RemileStyle.accent.opacity(0.13) : Color.clear, in: RoundedRectangle(cornerRadius: 7))
                                             .contentShape(Rectangle()).onTapGesture { selectResult(hit) }.tag(hit.id)
                                             .remileHelp(hit.excerpt).accessibilityElement(children: .ignore).accessibilityLabel("\(hit.name), \(hit.location), relevance position \(group.rank(for: hit) ?? 0)")
+                                            .contextMenu { revealInFinder(hit.path) }
                                     }
                                 } label: {
                                     Button { selectResult(group.hits.first) } label: {
@@ -249,6 +250,7 @@ struct LibrarySearchView: View {
                                             Spacer(minLength: 0)
                                         }.padding(.vertical, 8).scrollContentGutter().contentShape(Rectangle())
                                     }.buttonStyle(.plain).remileHelp(group.path).accessibilityLabel("\(group.name), best relevance position \(group.bestRank), \(group.hits.count) matches")
+                                        .contextMenu { revealInFinder(group.path) }
                                 }
                             }
                             }
@@ -261,9 +263,13 @@ struct LibrarySearchView: View {
                 }
                 HStack(spacing: 8) {
                     SymbolIcon(systemName: "line.3.horizontal.decrease").foregroundStyle(.secondary)
-                    TextField("Filter documents", text: $model.documentFilter).textFieldStyle(.plain).onChange(of: model.documentFilter) { model.filterDocuments() }
-                    if !model.documentFilter.isEmpty { Button { model.documentFilter = ""; model.filterDocuments() } label: { SymbolIcon(systemName: "xmark.circle.fill") }.buttonStyle(.plain) }
-                }.padding(10).background(RemileStyle.surface, in: RoundedRectangle(cornerRadius: 8)).padding([.horizontal, .bottom], 10)
+                    TextField("Filter documents", text: $model.documentFilter).textFieldStyle(.plain)
+                    if !model.documentFilter.isEmpty {
+                        Button { model.documentFilter = "" } label: { SymbolIcon(systemName: "xmark.circle.fill") }
+                            .buttonStyle(RemileToolStyle()).accessibilityLabel("Clear document filter").remileHelp("Clear document filter")
+                    }
+                }.padding(.horizontal, 10).frame(minHeight: RemileControl.toolHit)
+                    .background(RemileStyle.surface, in: RoundedRectangle(cornerRadius: 8)).padding([.horizontal, .bottom], 10)
 
             }
             Divider()
@@ -289,8 +295,8 @@ struct LibrarySearchView: View {
                 }.padding(.horizontal, 16).padding(.vertical, 8)
                 Divider()
             }
-            if model.selectedHit?.isMarkdown == true {
-                SearchMarkdownPreview(hit: model.selectedHit!, query: model.selectedHit?.matchQuery ?? model.query, revision: model.libraryRevision, open: open, citation: activeCitation)
+            if let hit = model.selectedHit, hit.isMarkdown {
+                SearchMarkdownPreview(hit: hit, query: hit.matchQuery ?? model.query, revision: model.libraryRevision, open: open, citation: activeCitation)
             } else { SearchPDFPreview(hit: model.selectedHit, query: model.selectedHit?.matchQuery ?? model.query, revision: model.libraryRevision, open: open, revealID: model.resultRevealID, citation: activeCitation, askSelection: { context in
                 guard let hit = model.selectedHit else { return }
                 assistant.cancel(); citationState.selectedPassages = context.passages(path: hit.path)
@@ -300,6 +306,9 @@ struct LibrarySearchView: View {
         }.frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    private func revealInFinder(_ path: String) -> some View {
+        Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
+    }
     private func rankBadge(_ rank: Int, best: Bool = false) -> some View {
         Text(best ? "Best #\(rank)" : "#\(rank)")
             .font(.caption2.weight(.medium)).monospacedDigit().fixedSize()

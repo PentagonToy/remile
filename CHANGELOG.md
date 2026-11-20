@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- Reveal original PDF and Markdown files in Finder by right-clicking Search results.
+- Update new and changed files with the folder's update arrow. Keep unchanged indexed text, show progress for files being updated, and index newly added folders separately. Choose **Rebuild Index** from the arrow's right-click menu when needed.
+- Switch between saved reMarkable devices. The connection window remembers your last selection and links to setup help.
+- Paste TeX maths into Markdown. Preview more equations, including boxed expressions, continued fractions and annotated arrows.
+- See which links open in your browser. ChatGPT sign-in can finish after you close Settings.
+- Choose an Overleaf project while its tags load. In the library, click a card’s blank area to open the project or its tag icon to see the tags.
+- Switch panes with one click in narrow windows. PDF zoom presets and fit options are available in the compact toolbar.
+- Use **Fit** to keep the whole page or PDF spread visible in the available space, including on portrait displays. Choose **Fit height** or **Fit width** from the zoom menu to match one dimension.
+- Avoid a PDFKit text-extraction crash when highlighting selected text.
+- Choose a default highlight colour from five swatches, then use **Highlight** to mark selected text. Keep the same default in the reader and Search, with stronger tints that stay consistent after saving.
+- Clear the Search query or document filter from its field. Read long document titles in the Markdown preview.
+- Keep more of the Reference library list visible above Harbour in short windows.
+- Cancel preview and search work when you move on. Reuse PDF thumbnails and avoid rebuilding unchanged Reference lists.
+- Keep editing smoothly while LaTeX updates its outline and Writer paginates.
+
 ## 0.2.6 — 13 November 2026
 
 - Give an agent a copied document or project ID to read its source and file structure with one CLI command.

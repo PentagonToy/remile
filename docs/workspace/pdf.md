@@ -8,7 +8,7 @@ Keep the page in view, and leave a few useful marks for later.
 2. Use the page field, thumbnails or outline to move through it.
 3. Open the sidebar to find text, highlights or comments.
 
-New PDFs open with the whole page or spread visible. **Fit** matches the height. Choose **Fit width** in the zoom menu to fill the available width. Opening a sidebar or resizing the window keeps the chosen zoom.
+New PDFs open with the whole page or spread visible. **Fit** shows the whole page or spread within the available space. Choose **Fit height** or **Fit width** in the zoom menu to match one dimension. Opening a sidebar or resizing the window keeps the chosen zoom.
 
 Use the single-rectangle or split-rectangle button to switch between one and two pages. New reading sessions start with one page.
 
@@ -19,6 +19,8 @@ With the PDF focused, Left and Right move between pages. Up and Down keep normal
 ## Mark what matters
 
 Choose a highlight, note or drawing tool. Save writes changes to the open file. Undo lets you revisit an edit.
+
+Select text, right-click and choose **Highlight** to mark it with your default colour. The colour row offers Yellow, Orange, Blue, Green and Purple. Choosing a colour sets the default without marking text. remile remembers one default across all PDFs in the reader and Search, including after restarting the app. New marks use a stronger tint that stays consistent after saving and reopening.
 
 Use the page overview to reorder, rotate or add pages. Right-click a thumbnail to delete that page or the selected pages. Keep at least one page. Undo restores a deletion. Export comments from the Comments heading when you want your notes as Markdown or JSON.
 

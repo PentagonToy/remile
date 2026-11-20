@@ -74,7 +74,8 @@ enum PDFEditing {
         guard !lines.isEmpty, lines.count <= 200 else { throw Failure.selection }
         let regions = try lines.map { line -> (PDFPage, CGRect, String) in
             guard line.pages.count == 1, let page = line.pages.first, page.document === document,
-                  let text = line.string, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw Failure.selection }
+                  let text = PDFSelectionText.string(for: line, on: page),
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw Failure.selection }
             return (page, line.bounds(for: page), text)
         }
         return try highlights(regions: regions, in: document, color: color)
@@ -100,7 +101,7 @@ enum PDFEditing {
                         NSPoint(x: x, y: y), NSPoint(x: x + rect.width, y: y)].map { NSValue(point: $0) }
             }
             note.contents = pieces.map { $0.1.trimmingCharacters(in: .whitespacesAndNewlines) }.joined(separator: " ")
-            note.color = color.color.withAlphaComponent(0.30)
+            note.color = color.markupColor
             note.userName = "Me"; note.modificationDate = Date()
             return (page, note)
         }
