@@ -3,6 +3,109 @@ import XCTest
 @testable import Remile
 
 final class OverleafProjectCatalogueTests: XCTestCase {
+    @MainActor func testPaletteMapsOverleafColorsAndValidatesColorEditing() throws {
+        typealias Palette = OverleafTagMark.PaletteColor
+        XCTAssertEqual(Palette(overleaf: "#43a7f0"), .sky)
+        XCTAssertEqual(Palette.gold.rawValue, "#E4CA3E")
+        XCTAssertNil(Palette(overleaf: "#123456"))
+        XCTAssertEqual(Set(Palette.allCases.map(\.rawValue)).count, 9)
+
+        let tag = String(repeating: "a", count: 24)
+        let change = OverleafReviewWrite.TagChange.color(name: "Research", value: .sky)
+        let route = try change.route(tagID: tag)
+        XCTAssertEqual(route.path, "/tag/\(tag)/edit")
+        XCTAssertEqual(route.method, "POST")
+        XCTAssertThrowsError(try change.route(tagID: "../tag"))
+        XCTAssertFalse(OverleafReviewWrite.validTagName(String(repeating: "a", count: 51)))
+    }
+
+    @MainActor func testLibraryRestoresLastAccountAndFallsBackAfterDeletion() {
+        let first = OverleafLibrary.Account(id: UUID(), name: "First")
+        let second = OverleafLibrary.Account(id: UUID(), name: "Second")
+        let accounts = [first, second]
+
+        XCTAssertEqual(OverleafLibraryWorkspace.preferredAccount(second.id.uuidString, in: accounts), second)
+        XCTAssertEqual(OverleafLibraryWorkspace.preferredAccount(second.id.uuidString, in: [first]), first)
+        XCTAssertEqual(OverleafLibraryWorkspace.preferredAccount("", in: accounts), first)
+        XCTAssertNil(OverleafLibraryWorkspace.preferredAccount(first.id.uuidString, in: []))
+    }
+
+    @MainActor func testTagOptionsAndFoldersIncludeEmptyTags() async throws {
+        let projectID = String(repeating: "a", count: 24)
+        let folderData = Data("""
+            [{"_id":"active","name":"Active","project_ids":["\(projectID)"]},
+             {"_id":"empty","name":"Empty","project_ids":[]}]
+            """.utf8)
+        let options = try OverleafWebClient.parseTagOptions(folderData, projectID: projectID)
+        XCTAssertEqual(options.map(\.id), ["active", "empty"])
+        XCTAssertEqual(options.map(\.included), [true, false])
+
+        var folders: [OverleafWebClient.Tag] = []
+        let projects = try await OverleafWebClient.projects(UUID(), onTags: { folders = $0 }) { path, _ in
+            if path == "/tag" { return folderData }
+            return Data(#"{"projects":[]}"#.utf8)
+        }
+        XCTAssertTrue(projects.isEmpty)
+        XCTAssertEqual(folders.map(\.id), ["active", "empty"])
+    }
+
+    @MainActor func testTagWritesUseOnlyValidatedTagRoutes() throws {
+        let tagID = String(repeating: "a", count: 24)
+        let projectID = String(repeating: "b", count: 24)
+        typealias Change = OverleafReviewWrite.TagChange
+        let renamed = try Change.rename("Research").route(tagID: tagID)
+        XCTAssertEqual(renamed.path, "/tag/\(tagID)/rename")
+        XCTAssertEqual(renamed.method, "POST")
+
+        let added = try Change.membership(projectID: projectID, included: true).route(tagID: tagID)
+        XCTAssertEqual(added.path, "/tag/\(tagID)/project/\(projectID)")
+        XCTAssertEqual(added.method, "POST")
+        let removed = try Change.membership(projectID: projectID, included: false).route(tagID: tagID)
+        XCTAssertEqual(removed.path, added.path)
+        XCTAssertEqual(removed.method, "DELETE")
+
+        XCTAssertThrowsError(try Change.rename("Research").route(tagID: "../project"))
+        XCTAssertThrowsError(try Change.rename("").route(tagID: tagID))
+        XCTAssertThrowsError(try Change.membership(projectID: "../tag", included: true).route(tagID: tagID))
+    }
+
+    @MainActor func testTagTransferAddsBeforeRemovingAndNeverRemovesAfterARejectedAdd() async throws {
+        let project = String(repeating: "a", count: 24)
+        let source = String(repeating: "b", count: 24)
+        let destination = String(repeating: "c", count: 24)
+        var methods: [String] = []
+        let write: (String, OverleafReviewWrite.TagChange) async throws -> Void = { tag, change in
+            methods.append(try change.route(tagID: tag).method)
+        }
+
+        try await OverleafReviewWrite.applyTagTransfer(projectID: project, destination: destination, removing: source, write: write)
+        XCTAssertEqual(methods, ["POST", "DELETE"])
+        methods = []
+        try await OverleafReviewWrite.applyTagTransfer(projectID: project, destination: destination, removing: nil, write: write)
+        XCTAssertEqual(methods, ["POST"])
+        methods = []
+        try await OverleafReviewWrite.applyTagTransfer(projectID: project, destination: source, removing: source, write: write)
+        XCTAssertTrue(methods.isEmpty)
+        do {
+            try await OverleafReviewWrite.applyTagTransfer(projectID: project, destination: destination, removing: source) { tag, change in
+                try await write(tag, change)
+                throw OverleafWebClient.Failure.permission
+            }
+            XCTFail("The failed addition should be reported")
+        } catch {
+            XCTAssertEqual(methods, ["POST"])
+        }
+    }
+
+    @MainActor func testDuplicateProjectRouteValidatesEveryIdentifier() throws {
+        let project = String(repeating: "a", count: 24)
+        let tag = String(repeating: "b", count: 24)
+        XCTAssertEqual(try OverleafReviewWrite.duplicatePath(projectID: project, name: "Paper (Copy)", tags: [tag]), "/Project/\(project)/clone")
+        XCTAssertThrowsError(try OverleafReviewWrite.duplicatePath(projectID: "../tag", name: "Paper", tags: []))
+        XCTAssertThrowsError(try OverleafReviewWrite.duplicatePath(projectID: project, name: "", tags: []))
+        XCTAssertThrowsError(try OverleafReviewWrite.duplicatePath(projectID: project, name: "Paper", tags: ["../tag"]))
+    }
+
     @MainActor func testPickerPresentationUpdatesForSearchAccountAndConnectedProjects() {
         let first = UUID(), second = UUID()
         let tag = OverleafWebClient.Tag(id: "research", name: "Research", color: nil)
@@ -76,6 +179,64 @@ final class OverleafProjectCatalogueTests: XCTestCase {
         partial.tagsLoaded = false
         try restored.rememberCatalogue([partial], profile: account.id)
         XCTAssertEqual(restored.catalogue[account.id]?.first?.tags, [tag])
+        var legacy = project
+        legacy.localName = "Local title"
+        try JSONEncoder().encode([account.id: [legacy]]).write(to: root.appendingPathComponent("project-catalogue.json"))
+        let withAlias = OverleafLibrary(directory: root)
+        try withAlias.rememberCatalogue([.init(id: project.id, name: "Remote title")], profile: account.id)
+        let refreshed = OverleafLibrary(directory: root)
+        XCTAssertEqual(refreshed.catalogue[account.id]?.first?.name, "Remote title")
+        XCTAssertEqual(refreshed.catalogue[account.id]?.first?.localName, "Local title")
+        XCTAssertTrue(refreshed.projects.isEmpty)
+    }
+
+    @MainActor func testProjectRenameUpdatesBothCachedNamesOnlyAfterOverleafConfirms() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let initial = OverleafLibrary(directory: root)
+        let profile = try XCTUnwrap(initial.saveAccount(name: "Fixture", token: "")).id
+        let projectID = String(repeating: "a", count: 24)
+        let project = OverleafConnection(id: UUID(), profileID: profile, projectID: projectID,
+                                         name: "Legacy name", account: "Fixture", branch: "main")
+        try FileManager.default.createDirectory(at: OverleafLibrary.projectRoot(project, directory: root), withIntermediateDirectories: true)
+        try JSONEncoder().encode([project]).write(to: root.appendingPathComponent("projects.json"))
+        let remote = OverleafWebClient.Project(id: projectID, name: "Old title", localName: "Legacy name")
+        try JSONEncoder().encode([profile: [remote]]).write(to: root.appendingPathComponent("project-catalogue.json"))
+        let library = OverleafLibrary(directory: root)
+
+        do {
+            try await library.renameProject(projectID, profile: profile, to: "Denied") { _, _, _ in
+                throw OverleafProjectRename.Failure.permission
+            }
+            XCTFail("The permission error should be reported")
+        } catch OverleafProjectRename.Failure.permission {}
+        XCTAssertEqual(library.projects.first?.name, "Legacy name")
+        XCTAssertEqual(library.catalogue[profile]?.first, remote)
+        XCTAssertEqual(library.projectNameRevision, 0)
+
+        library.offlineMode = true
+        do {
+            try await library.renameProject(projectID, profile: profile, to: "Offline") { _, _, _ in
+                XCTFail("Offline rename must not send a request")
+            }
+            XCTFail("Offline rename should fail")
+        } catch {}
+        library.offlineMode = false
+
+        try await library.renameProject(projectID, profile: profile, to: "Legacy name") { id, account, name in
+            XCTAssertEqual(id, projectID)
+            XCTAssertEqual(account, profile)
+            XCTAssertEqual(name, "Legacy name")
+            XCTAssertEqual(library.catalogue[profile]?.first, remote)
+        }
+        try await library.renameProject(projectID, profile: profile, to: "New / title") { _, _, _ in
+            XCTAssertEqual(library.projects.first?.name, "Legacy name")
+        }
+        let restored = OverleafLibrary(directory: root)
+        XCTAssertEqual(restored.projects.first?.name, "New / title")
+        XCTAssertEqual(restored.catalogue[profile]?.first?.name, "New / title")
+        XCTAssertNil(restored.catalogue[profile]?.first?.localName)
+        XCTAssertEqual(library.projectNameRevision, 2)
     }
 
     @MainActor func testInterruptedRemovalKeepsTheCloudCardAndItsLocalIdentity() throws {

@@ -185,6 +185,10 @@ import SwiftUI
             return try XCTUnwrap(reply as? [String: Any])
         }
 
+        let denied = try await call(.init(operation: "open", file: source.path))
+        XCTAssertEqual(denied["ok"] as? Bool, false)
+        XCTAssertTrue(home.texProject === project)
+
         let read = try await call(.init(operation: "read", file: "section.tex"))
         let withNote = section + "% TODO author note\n"
         let replaced = try await call(.init(operation: "replace", file: "section.tex", source: withNote,

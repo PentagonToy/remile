@@ -20,17 +20,18 @@ import WebKit
     }
     struct Project: Codable, Identifiable, Equatable, Sendable {
         let id: String
-        let name: String
+        var name: String
         var tags: [Tag] = []
         var tagsLoaded = true
         var downloadID: UUID?
+        var localName: String?
     }
     enum Failure: LocalizedError {
         case signIn, response, verification, permission, rateLimited, unavailable, sessionLocked
         var needsConnection: Bool { self == .signIn || self == .verification || self == .sessionLocked }
         var errorDescription: String? {
             switch self {
-            case .signIn: return "Connect your Overleaf account to list projects and read comments."
+            case .signIn: return "Connect your Overleaf account to continue."
             case .response: return "Overleaf could not return this information. Try again shortly."
             case .verification: return "Overleaf needs browser verification. Open the connection screen to continue."
             case .permission: return "This Overleaf account does not have access to this information."
@@ -124,7 +125,7 @@ import WebKit
               let text = String(data: bytes, encoding: .utf8) else { throw Failure.response }
         return try JSONSerialization.data(withJSONObject: ["text": text, "disposition": response.value(forHTTPHeaderField: "Content-Disposition") ?? ""])
     }
-    static func projects(_ profile: UUID, onList: (([Project]) -> Void)? = nil, request: (String, UUID) async throws -> Data = {
+    static func projects(_ profile: UUID, onList: (([Project]) -> Void)? = nil, onTags: (([Tag]) -> Void)? = nil, request: (String, UUID) async throws -> Data = {
         try await OverleafWebClient.request($0, profile: $1)
     }) async throws -> [Project] {
         let projectData = try await request("/user/projects", profile)
@@ -133,16 +134,20 @@ import WebKit
         try Task.checkCancellation()
         onList?(projects)
         try Task.checkCancellation()
-        guard !projects.isEmpty else { return projects }
+        guard !projects.isEmpty || onTags != nil else { return projects }
         do {
             let tagData = try await request("/tag", profile)
             try Task.checkCancellation()
-            return try await decodeCatalogue {
-                let tags = try parseTags(tagData)
-                return projects.map { project in
-                    Project(id: project.id, name: project.name, tags: tags[project.id] ?? [])
-                }
+            let (listed, labels) = try await decodeCatalogue {
+                let entries = try tagMemberships(tagData)
+                let tags = try indexTags(entries)
+                let listed = projects.map { Project(id: $0.id, name: $0.name, tags: tags[$0.id] ?? []) }
+                var seen = Set<String>()
+                let labels = entries.map(\.tag).filter { seen.insert($0.id).inserted }
+                return (listed, labels)
             }
+            onTags?(labels)
+            return listed
         } catch {
             try Task.checkCancellation()
             return projects
@@ -163,7 +168,7 @@ import WebKit
         try Task.checkCancellation()
         return result
     }
-    nonisolated static func parseTags(_ data: Data) throws -> [String: [Tag]] {
+    private nonisolated static func tagMemberships(_ data: Data) throws -> [TagMembership] {
         guard data.count <= 8_000_000, let rows = try JSONSerialization.jsonObject(with: data) as? [[String: Any]], rows.count <= 10_000 else { throw Failure.response }
         var entries: [TagMembership] = []
         entries.reserveCapacity(rows.count)
@@ -182,12 +187,46 @@ import WebKit
             entries[index].projects = entries[index].projects.filter { repeated[id, default: []].insert($0).inserted }
         }
         entries.sort { $0.tag.name.localizedStandardCompare($1.tag.name) == .orderedAscending }
+        return entries
+    }
+    nonisolated static func parseTags(_ data: Data) throws -> [String: [Tag]] {
+        try indexTags(tagMemberships(data))
+    }
+    private nonisolated static func indexTags(_ entries: [TagMembership]) throws -> [String: [Tag]] {
         var result: [String: [Tag]] = [:]
         for entry in entries {
             try Task.checkCancellation()
             for project in Set(entry.projects) { result[project, default: []].append(entry.tag) }
         }
         return result
+    }
+    static func tag(_ tagID: String, profile: UUID) async throws -> Tag? {
+        let bytes = try await request("/tag", profile: profile)
+        return try await decodeCatalogue { try tagMemberships(bytes).first { $0.tag.id == tagID }?.tag }
+    }
+
+    struct TagOption: Identifiable, Sendable {
+        let tag: Tag
+        var included: Bool
+        var id: String { tag.id }
+    }
+    static func projectTagOptions(_ projectID: String, profile: UUID) async throws -> [TagOption] {
+        let bytes = try await request("/tag", profile: profile)
+        return try await decodeCatalogue { try parseTagOptions(bytes, projectID: projectID) }
+    }
+    nonisolated static func parseTagOptions(_ data: Data, projectID: String) throws -> [TagOption] {
+        var options: [TagOption] = []
+        var indices: [String: Int] = [:]
+        for entry in try tagMemberships(data) {
+            let included = entry.projects.contains(projectID)
+            if let index = indices[entry.tag.id] {
+                if included { options[index] = TagOption(tag: entry.tag, included: true) }
+            } else {
+                indices[entry.tag.id] = options.count
+                options.append(TagOption(tag: entry.tag, included: included))
+            }
+        }
+        return options
     }
     private struct TagMembership {
         let tag: Tag

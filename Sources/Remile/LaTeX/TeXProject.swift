@@ -831,17 +831,7 @@ import UniformTypeIdentifiers
         guard !compiling, !renamingProject else { return false }
         let name = requestedName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return false }
-        if connected {
-            guard name.utf16.count <= 150, name.rangeOfCharacter(from: .controlCharacters) == nil, let renameConnectedProject else { message = "Use an Overleaf project name up to 150 characters."; return false }
-            if name == connectedName { return true }
-            renamingProject = true; message = "Renaming project…"
-            Task { @MainActor [weak self] in
-                do { try await renameConnectedProject(name); self?.connectedName = name; self?.message = nil }
-                catch { self?.message = "Rename failed: " + error.localizedDescription }
-                self?.renamingProject = false
-            }
-            return true
-        }
+        if connected { return startOverleafRename(name) != nil }
         guard !name.contains("/"), name != ".", name != ".." else { return false }
         if isDraft { connectedName = name; return true }
         if name == root.lastPathComponent { return true }
@@ -855,6 +845,41 @@ import UniformTypeIdentifiers
             for file in files { editMarkStore.move(from: old.appendingPathComponent(file), to: target.appendingPathComponent(file)) }
             root = target; main = String(main); renamedRoot?(old, target); return true
         } catch { message = error.localizedDescription; return false }
+    }
+    func renameProjectAndWait(to name: String) async -> Bool {
+        if !connected { return renameProject(to: name) }
+        guard let rename = startOverleafRename(name.trimmingCharacters(in: .whitespacesAndNewlines)) else { return false }
+        return await rename.value
+    }
+
+    private func startOverleafRename(_ name: String) -> Task<Bool, Never>? {
+        guard !compiling, !renamingProject else { return nil }
+        guard OverleafProjectRename.validName(name) else {
+            message = OverleafProjectRename.Failure.invalidName.localizedDescription
+            return nil
+        }
+        guard let renameConnectedProject else {
+            message = OverleafProjectRename.Failure.unavailable.localizedDescription
+            return nil
+        }
+        renamingProject = true
+        message = "Renaming project…"
+        return Task { @MainActor [weak self] in
+            defer { self?.renamingProject = false }
+            do {
+                try await renameConnectedProject(name)
+                self?.connectedName = name
+                self?.message = nil
+                return true
+            } catch {
+                self?.message = "Rename failed: " + error.localizedDescription
+                return false
+            }
+        }
+    }
+
+    func refreshConnectedName(_ name: String) {
+        if connected, !renamingProject, connectedName != name { connectedName = name }
     }
     @discardableResult func applyTool(file: String, before: String, after: String, name: String, feedback: Bool = true, reveal: Bool = true) -> Bool {
         guard !compiling, buffers[file] == before else { message = "The source changed. Prepare this action again."; return false }

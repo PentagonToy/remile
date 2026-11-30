@@ -31,11 +31,14 @@ enum EditorBridge {
         var object: UUID?
         var wrap: Bool?
         var locked: Bool?
+        var show: Bool?
+        var opensWindow: Bool { show == true && (operation == "open" || (operation == "overleaf" && action == "open")) }
     }
     static var directory: URL { FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("local.remile.app/Automation") }
     static func digest(_ source: String) -> String { SourceDigest.sha256(source) }
-    @MainActor static func serve(_ home: HomeModel) async { await serve { home } }
-    @MainActor static func serve(_ currentHome: @escaping @MainActor () -> HomeModel?, directory folder: URL = directory) async {
+    @MainActor static func serve(_ home: HomeModel) async { await serve({ home }) }
+    @MainActor static func serve(_ currentHome: @escaping @MainActor () -> HomeModel?, directory folder: URL = directory,
+                                 showHome: @escaping @MainActor () -> HomeModel? = { nil }) async {
         let manager = FileManager.default
         do { try manager.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]); try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) } catch { return }
         while !Task.isCancelled {
@@ -63,6 +66,9 @@ enum EditorBridge {
                                 home = RemileWindows.shared.models.first { $0.automationTarget == target }
                                 if home == nil, currentHome()?.automationTarget == target { home = currentHome() }
                             } else { home = currentHome() }
+                            if home == nil, request.target == nil, request.opensWindow {
+                                home = showHome()
+                            }
                             for _ in 0..<100 where home == nil && request.target == nil && !["documents", "read-id"].contains(request.operation) {
                                 try await Task.sleep(for: .milliseconds(50)); home = currentHome()
                             }
@@ -166,6 +172,7 @@ enum EditorBridge {
         if request.operation == "diagnostics" { return RuntimeDiagnostics.snapshot(home) }
         if request.operation == "review" { return ManuscriptReviewCommands.handle(request, project: home.texProject) }
         if request.operation == "open" {
+            guard request.opensWindow else { return ["ok": false, "error": "Add --show to open a document in the app."] }
             guard let path = request.file, path.hasPrefix("/"), FileManager.default.fileExists(atPath: path) else { return ["ok": false, "error": "Provide an existing absolute path."] }
             home.open(URL(fileURLWithPath: path)); return ["ok": home.error == nil, "message": home.error ?? "", "opening": home.opening]
         }
@@ -245,7 +252,8 @@ enum EditorBridge {
         case "history": return ["ok": true, "revisions": project.revisions.map { ["id": $0.id.uuidString, "file": $0.file, "date": $0.date.timeIntervalSince1970, "marker": $0.marker ?? ""] }]
         case "rename":
             guard let name = request.name else { return ["ok": false, "error": "Provide --name."] }
-            return ["ok": request.kind == "project" ? project.renameProject(to: name) : project.rename(file, to: name), "message": project.message ?? ""]
+            let renamed = request.kind == "project" ? await project.renameProjectAndWait(to: name) : project.rename(file, to: name)
+            return ["ok": renamed, "message": project.message ?? ""]
         case "files":
             do {
                 try await project.refreshFileTree()

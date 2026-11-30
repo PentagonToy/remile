@@ -90,8 +90,10 @@ final class CLIArgumentTests: XCTestCase {
 
     func testLocalDocumentIDArguments() {
         let id = "local:" + target
-        accepts("open", ["/tmp/project"])
-        accepts("open", ["--id", id])
+        rejects("open", ["/tmp/project"])
+        rejects("open", ["--id", id])
+        accepts("open", ["/tmp/project", "--show"])
+        accepts("open", ["--id", id, "--show"])
         accepts("resolve", ["--id", id])
         accepts("read", ["--id", id])
         accepts("read", ["--id", id, "--file", "contents/methods.tex", "--target", target])
@@ -171,6 +173,8 @@ final class CLIArgumentTests: XCTestCase {
         accepts("overleaf", ["list", "--query", "sample"])
         accepts("overleaf", ["show", "--id", "overleaf:" + overleafID])
         accepts("overleaf", ["open", "--id", overleafID, "--connection", target])
+        accepts("overleaf", ["open", "--id", overleafID, "--show"])
+        rejects("overleaf", ["show", "--id", overleafID, "--show"])
         accepts("overleaf", ["read", "--id", overleafID, "--target", target, "--file", "main.tex"])
         accepts("overleaf", ["review", "--id", overleafID, "--format", "markdown", "--output", "/tmp/review.md"])
         accepts("overleaf", ["review", "--id", overleafID, "--format", "bundle", "--output", "/tmp/review.zip"])

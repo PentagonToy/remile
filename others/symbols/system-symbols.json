@@ -142,6 +142,7 @@
         "Sources/Remile/Extensions/ExtensionsWorkspace.swift",
         "Sources/Remile/LaTeX/TeXAskPanel.swift",
         "Sources/Remile/Overleaf/OverleafAccountManager.swift",
+        "Sources/Remile/Overleaf/OverleafLibraryWorkspace.swift",
         "Sources/Remile/Overleaf/OverleafProjects.swift",
         "Sources/Remile/Overleaf/OverleafReviewPanel.swift",
         "Sources/Remile/Overleaf/OverleafViews.swift",
@@ -379,6 +380,12 @@
       ]
     },
     {
+      "name": "externaldrive.badge.minus",
+      "sources": [
+        "Sources/Remile/Overleaf/OverleafLibraryWorkspace.swift"
+      ]
+    },
+    {
       "name": "eye",
       "sources": [
         "Sources/Remile/LaTeX/TeXWorkspace.swift",
@@ -411,6 +418,12 @@
       "sources": [
         "Sources/Remile/Reference/ReferenceWorkspace.swift",
         "Sources/Remile/Search/LibraryManager.swift"
+      ]
+    },
+    {
+      "name": "folder.fill",
+      "sources": [
+        "Sources/Remile/Overleaf/OverleafLibraryWorkspace.swift"
       ]
     },
     {

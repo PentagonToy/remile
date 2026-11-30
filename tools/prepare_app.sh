@@ -64,6 +64,10 @@ cat > "$application/Contents/Info.plist" <<PLIST
 <key>UTTypeIdentifier</key><string>local.remile.tex-items</string>
 <key>UTTypeDescription</key><string>remile. source file reference</string>
 <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+</dict><dict>
+<key>UTTypeIdentifier</key><string>local.remile.overleaf-clipboard</string>
+<key>UTTypeDescription</key><string>remile. Overleaf project selection</string>
+<key>UTTypeConformsTo</key><array><string>public.data</string></array>
 </dict></array>
 <key>CFBundleDocumentTypes</key><array><dict>
 <key>CFBundleTypeName</key><string>PDF, Markdown and Word documents</string>

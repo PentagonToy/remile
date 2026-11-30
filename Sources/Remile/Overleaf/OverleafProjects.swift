@@ -26,7 +26,7 @@ struct OverleafProjects: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var account: OverleafLibrary.Account? { library.accounts.first { $0.id == accountID } ?? library.accounts.first }
     private var online: Bool { !network.offline && library.hasNetwork }
-    private var loadKey: CatalogueLoad { .init(profile: account?.id, revision: revision, online: online) }
+    private var loadKey: CatalogueLoad { .init(profile: account?.id, revision: revision, online: online, projectNameRevision: library.projectNameRevision) }
     @State private var completedLoad: CatalogueLoad?
     private var visibleCatalogue: [OverleafWebClient.Project] {
         catalogueProfile == account?.id ? catalogue : []
@@ -274,6 +274,7 @@ extension OverleafProjects {
         let profile: UUID?
         let revision: Int
         let online: Bool
+        var projectNameRevision = 0
 
         func shouldFetch(after completed: Self?) -> Bool {
             online && profile != nil && completed != self

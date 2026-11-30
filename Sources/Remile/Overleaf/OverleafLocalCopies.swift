@@ -31,7 +31,7 @@ struct OverleafLocalCopies: View {
             VStack(alignment: .leading, spacing: RemileControl.spacing) {
                 Text("Free Up Space").font(RemileType.heading)
                 Text(failures == nil
-                     ? "Move local copies and their Git recovery history to Trash after checking sync. Your projects stay in Overleaf."
+                     ? "Local copies move to Trash after a sync check."
                      : failures?.count == attempted.count ? "Review the details below and try again."
                      : "Empty Trash to reclaim the space used by the local copies.")
                     .font(RemileType.small).foregroundStyle(RemileStyle.secondaryInk)
@@ -115,7 +115,7 @@ struct OverleafLocalCopies: View {
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             } else {
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(checking != nil)
-                Button("Move to Trash", role: .destructive) { move(selected) }
+                Button("Cloud Only", role: .destructive) { move(selected) }
                     .disabled(selected.isEmpty || checking != nil || !online || library.busy)
             }
         }.padding(.horizontal, 20).padding(.vertical, 12)

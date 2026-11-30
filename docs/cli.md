@@ -20,7 +20,7 @@ Keep an existing command if that name is already in use. Homebrew manages its CL
 ## Open a document
 
 ```sh
-remile open /absolute/document.pdf
+remile open /absolute/document.pdf --show
 remile documents
 remile status --target TARGET_UUID
 ```
@@ -171,7 +171,7 @@ Download the project in remile, then use **Copy project ID** in the Overleaf lib
 remile overleaf list --query "remile-sample-4"
 remile overleaf show --id overleaf:PROJECT_ID
 remile overleaf read --id overleaf:PROJECT_ID --file main.tex
-remile overleaf open --id overleaf:PROJECT_ID
+remile overleaf open --id overleaf:PROJECT_ID --show
 remile overleaf review --id overleaf:PROJECT_ID --format json
 remile overleaf review --id overleaf:PROJECT_ID --format markdown --output /absolute/new-review.md
 remile overleaf review --id overleaf:PROJECT_ID --format bundle --output /absolute/new-review.zip
@@ -193,13 +193,13 @@ A review bundle contains `review.md`, `review.json`, text sources and a hash man
 
 Listing, showing and reading do not fetch remote changes. `remoteFreshness: not-checked` means these results cannot establish the latest Overleaf version. `observedAt` records local observation time. Read again after edits, and retain source hashes with review findings.
 
-`open` reuses a unique open session or opens the local project through the normal editor, which starts compilation. It refuses to replace unsaved work. Use the returned target with `read`, `pdf-read`, `logs` and other live commands. Opening is explicit. Read-only inspection does not open or compile a project. Research folders are supplied separately in the agent request.
+`overleaf open` reuses a unique open session. Add `--show` to open a closed project in the editor and compile its preview. It refuses to replace unsaved work. Use the returned target with `read`, `pdf-read`, `logs` and other live commands. To work on a closed project without switching the workspace, use `read --id` to inspect its saved source or `build` with its local path to compile it. Research folders are supplied separately in the agent request.
 
 ## Open editor
 
-Run `documents` to discover open document sessions, then pass `--target UUID` to a live document command. `status` also returns this identity. An explicit target never falls back to another window, and reopening a document gives it a new session identity. Without a target, commands retain active-window behaviour. Check the target status and buffer fingerprint before applying edits. An open request creates a window when none is open.
+Run `documents` to discover open document sessions, then pass `--target UUID` to a live document command. `status` also returns this identity. An explicit target never falls back to another window, and reopening a document gives it a new session identity. Without a target, commands use the active window. Check the target status and buffer fingerprint before applying edits. Only `open --show` and `overleaf open --show` can create a window.
 
-For a saved local LaTeX project or Markdown file, right-click its recent item and copy its ID. `remile resolve --id local:UUID` returns its path and kind while the app is closed. With remile running, `remile open --id local:UUID` opens it. IDs are stored on this Mac. Copy the ID again before moving or renaming a file that an editor has replaced during saving to refresh its bookmark. For buffer edits, get the current `--target` from `documents` after opening.
+For a saved local LaTeX project or Markdown file, right-click its recent item and copy its ID. `remile resolve --id local:UUID` returns its path and kind while the app is closed. With remile running, `remile open --id local:UUID --show` opens it. IDs are stored on this Mac. Copy the ID again before moving or renaming a file that an editor has replaced during saving to refresh its bookmark. For buffer edits, get the current `--target` from `documents` after opening.
 
 Use `files` to refresh the sidebar and list project-relative paths. Pass one of those paths to `move --file` and specify the new path with `--to`. The destination folder must already exist. Update any affected LaTeX references after the move.
 

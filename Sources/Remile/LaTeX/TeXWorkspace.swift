@@ -142,6 +142,9 @@ struct TeXWorkspace: View {
         .onChange(of: project.compiling) { if !project.compiling { presentation.pane = "Preview" } }
         .onChange(of: project.compileFailed) { if project.compileFailed { presentation.pane = "Preview" } }
         .onChange(of: project.selected) { presentation.renameProject = false; presentation.renameSource = false; presentation.pane = "Source" }
+        .onChange(of: overleafConnection?.name, initial: true) {
+            if let name = overleafConnection?.name { project.refreshConnectedName(name) }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
             project.refreshSharedEditMarks(for: project.selected)
         }
@@ -281,8 +284,7 @@ struct TeXWorkspace: View {
                     }
                 }.remileHelp(showingPanel ? "Show PDF preview" : logLabel)
                     .accessibilityLabel(showingPanel ? "Show PDF" : logLabel)
-                if geometry.size.width >= 1100 { projectName(width: min(280, max(100, geometry.size.width - 850))).frame(maxWidth: .infinity) }
-                else { Spacer(minLength: 0) }
+                projectName(width: min(560, geometry.size.width * 0.48)).frame(maxWidth: .infinity)
                 if let message = project.message, message != "Compilation failed", message != "Edited · recompile" {
                     Button { presentation.notice.toggle() } label: { SymbolIcon(systemName: "info.circle") }.remileHelp(message)
                         .popover(isPresented: $presentation.notice) { Text(message).font(RemileType.control).padding(16).frame(width: 300).background(RemileStyle.background) }
@@ -340,8 +342,13 @@ struct TeXWorkspace: View {
             OverleafTagMark(tags: projectTags)
             InlineName(value: project.displayName, editing: $presentation.renameProject, rename: { project.renameProject(to: $0) }, truncation: .tail)
         }.font(RemileType.heading).multilineTextAlignment(.leading)
-            .padding(.horizontal, 12).frame(width: width, height: 30)
+            .padding(.horizontal, 12).frame(maxWidth: width).frame(height: 30)
             .background(RemileStyle.surface, in: RoundedRectangle(cornerRadius: RemileRadius.control))
+            .contentShape(Rectangle())
+            .contextMenu {
+                Button("Rename…") { presentation.renameProject = true }
+                    .disabled(project.compiling)
+            }
             .disabled(project.renamingProject)
             .accessibilityElement(children: .contain).accessibilityIdentifier("latex.project-title")
             .accessibilityAction(named: "Rename project") { presentation.renameProject = true }

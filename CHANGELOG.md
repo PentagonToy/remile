@@ -2,11 +2,15 @@
 
 ## Unreleased
 
+- Right-click a LaTeX project title or an Overleaf library item to rename it. Overleaf renames update both Overleaf and remile after confirmation. The editor title adapts to the window width.
+- Use `--show` when you want a CLI open command to switch the workspace. Inspection and edits in an existing session do not open new windows.
 - Prefer packages from the selected TeX installation over copies in your personal TeX folder when building a preview. Project files still take priority.
 - Use the project name as the suggested filename when exporting a PDF from LaTeX or Overleaf.
 - Recompile with another installed TeX Live or BasicTeX when it has the files missing from your current installation.
-- Browse your Overleaf account in a grid or list. See which projects are on this Mac and double-click a project to open it, downloading its files when needed.
-- Use **Free Up Space…** to move selected local copies to Trash after a sync check. The projects stay available in Overleaf.
+- Open Overleaf tag folders from the library, or choose **All projects** for the selected account. The library remembers the last account and opens its projects directly when it has no tags. The sidebar gives the full height to account and tag navigation.
+- Right-click a tag to rename it or change its colour in Overleaf. Right-click an empty area to create a tag. Use **Edit Tags…** on a project to change its tags. Project and tag changes require a connected Overleaf account.
+- Select an Overleaf project immediately with one click and open it with two. Copy or cut a project, then paste it into another tag in the same account. Use **Duplicate…** to create a separate Overleaf project.
+- Use the drive icon in the Overleaf library and choose **Cloud Only** to free up space. Selected local copies move to Trash after a sync check, and the projects stay available in Overleaf.
 - Switch layouts and workspaces with shorter transitions. Keep PDF previews steady when opening side panels or reopening documents.
 
 ## 0.2.8 — 28 November 2026

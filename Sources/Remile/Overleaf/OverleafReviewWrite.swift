@@ -1,28 +1,33 @@
 import Foundation
 import WebKit
 
-/// Changes review metadata through the editor's authenticated, CSRF-protected route.
+/// Issues supported writes from the authenticated Overleaf dashboard.
 @MainActor final class OverleafReviewWrite: NSObject, WKNavigationDelegate {
     private let web: WKWebView
-    private let project: String
+    private let project: String?
     private var ready: CheckedContinuation<Void, Error>?
     private var timer: Task<Void, Never>?
     private var loaded = false
-    init(_ connection: OverleafConnection) {
-        project = connection.projectID
-        let config = WKWebViewConfiguration(); config.websiteDataStore = OverleafWebIdentity.dataStore(connection.profileID)
+    convenience init(_ connection: OverleafConnection) {
+        self.init(profile: connection.profileID, project: connection.projectID)
+    }
+    private init(profile: UUID, project: String?) {
+        self.project = project
+        let config = WKWebViewConfiguration(); config.websiteDataStore = OverleafWebIdentity.dataStore(profile)
         config.preferences.inactiveSchedulingPolicy = .none
         web = WKWebView(frame: .zero, configuration: config)
         super.init(); web.navigationDelegate = self
     }
     func open() async throws {
-        try OverleafReviewAccess.requireEnabled()
+        if let project {
+            try OverleafReviewAccess.requireEnabled()
+            guard Self.id(project) else { throw OverleafSourceFiles.Failure.invalid }
+        }
         try NetworkAccess.requireOnline(); try Task.checkCancellation()
-        guard project.range(of: "^[a-f0-9]{24}$", options: .regularExpression) != nil else { throw OverleafSourceFiles.Failure.invalid }
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 ready = continuation
-                timer = Task { [weak self] in do { try await Task.sleep(for: .seconds(20)); self?.finish(OverleafGit.Failure("Overleaf did not confirm the review request. Try again.")) } catch { } }
+                timer = Task { [weak self] in do { try await Task.sleep(for: .seconds(20)); self?.finish(OverleafGit.Failure("Overleaf did not confirm the request. Try again.")) } catch { } }
                 web.load(URLRequest(url: URL(string: "https://www.overleaf.com/project")!))
             }
         } onCancel: { Task { @MainActor [weak self] in self?.close() } }
@@ -33,35 +38,171 @@ import WebKit
         guard let ready else { return }; self.ready = nil
         if let error { ready.resume(throwing: error) } else { loaded = true; ready.resume() }
     }
-    private func request(_ action: String, args: [String: Any]) async throws -> [String: Any] {
-        try OverleafReviewAccess.requireEnabled()
+    @discardableResult
+    private func request(path: String, method: String, body: [String: Any] = [:], resultID: String? = nil) async throws -> String? {
+        if project != nil { try OverleafReviewAccess.requireEnabled() }
         try NetworkAccess.requireOnline(); try Task.checkCancellation()
-        guard loaded else { throw OverleafGit.Failure("Reconnect review notes before trying again.") }
+        guard loaded, dashboard(web.url) else { throw OverleafWebClient.Failure.signIn }
         let lease = try NetworkAccess.gate.watch { [weak self] in Task { @MainActor in self?.close() } }
         defer { NetworkAccess.gate.release(lease) }
-        var args = args; args["action"] = action; args["project"] = project
-        let value = try await web.callAsyncJavaScript(Self.script, arguments: args, in: nil, contentWorld: .page)
+        let value = try await web.callAsyncJavaScript(
+            Self.script, arguments: ["path": path, "method": method, "payload": body, "resultID": resultID as Any? ?? NSNull()], in: nil, contentWorld: .page
+        )
         try NetworkAccess.requireOnline(); try Task.checkCancellation()
         guard let result = value as? [String: Any], let status = result["status"] as? Int else { throw OverleafSourceFiles.Failure.uncertain }
         if status == 401 { throw OverleafWebClient.Failure.signIn }
         if status == 403 { throw OverleafWebClient.Failure.permission }
         if status == 429 { throw OverleafWebClient.Failure.rateLimited }
-        guard (200...299).contains(status), result["success"] as? Bool != false else { throw OverleafSourceFiles.Failure.uncertain }
-        return result
+        guard (200...299).contains(status) else {
+            if resultID == "project_id" { throw OverleafGit.Failure("Overleaf did not confirm the copy. Refresh the project list before trying again.") }
+            if project == nil { throw OverleafGit.Failure("Overleaf did not confirm the change. Try again.") }
+            throw OverleafSourceFiles.Failure.uncertain
+        }
+        return result["projectID"] as? String
     }
     func acceptChange(document: String, change: String) async throws {
-        guard Self.id(document), !change.isEmpty, change.utf8.count <= 256, !change.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { throw OverleafSourceFiles.Failure.invalid }
-        _ = try await request("acceptChange", args: ["entity": document, "change": change])
+        guard let project, Self.id(document), !change.isEmpty, change.utf8.count <= 256, !change.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { throw OverleafSourceFiles.Failure.invalid }
+        try await request(path: "/project/" + project + "/doc/" + document + "/changes/accept", method: "POST", body: ["change_ids": [change]])
     }
-    private static func id(_ value: String) -> Bool { value.range(of: "^[a-f0-9]{24}$", options: .regularExpression) != nil }
-    private static let script = """
+
+    enum TagChange {
+        case rename(String)
+        case color(name: String, value: OverleafTagMark.PaletteColor)
+        case membership(projectID: String, included: Bool)
+
+        func route(tagID: String) throws -> (path: String, method: String) {
+            guard OverleafReviewWrite.id(tagID) else { throw OverleafGit.Failure("Invalid Overleaf tag.") }
+            let base = "/tag/" + tagID
+            switch self {
+            case .rename(let name):
+                guard OverleafReviewWrite.validTagName(name) else { throw OverleafGit.Failure("Invalid tag name.") }
+                return (base + "/rename", "POST")
+            case .color(let name, _):
+                guard OverleafReviewWrite.validTagName(name) else { throw OverleafGit.Failure("Invalid tag name.") }
+                return (base + "/edit", "POST")
+            case .membership(let projectID, let included):
+                guard OverleafReviewWrite.id(projectID) else { throw OverleafGit.Failure("Invalid Overleaf project.") }
+                return (base + "/project/" + projectID, included ? "POST" : "DELETE")
+            }
+        }
+    }
+
+    nonisolated static func validTagName(_ name: String) -> Bool {
+        name.utf16.count <= 50 && OverleafProjectRename.validName(name)
+    }
+
+    static func createTag(profile: UUID, name: String, color: OverleafTagMark.PaletteColor) async throws {
+        guard validTagName(name) else { throw OverleafGit.Failure("Invalid tag name.") }
+        try await withDashboard(profile) { writer in
+            let result = try await writer.request(path: "/tag", method: "POST",
+                body: ["name": name, "color": color.rawValue], resultID: "_id")
+            guard let result, id(result) else { throw OverleafWebClient.Failure.response }
+        }
+    }
+
+    static func recolorTag(_ tagID: String, profile: UUID, color: OverleafTagMark.PaletteColor) async throws {
+        guard id(tagID), let tag = try await OverleafWebClient.tag(tagID, profile: profile) else {
+            throw OverleafGit.Failure("This tag is no longer available.")
+        }
+        try await updateTag(tagID, profile: profile, change: .color(name: tag.name, value: color))
+    }
+
+    static func updateTag(_ tagID: String, profile: UUID, change: TagChange) async throws {
+        try await withDashboard(profile) { writer in
+            try await writer.writeTag(tagID, change: change)
+        }
+    }
+
+    static func transferTags(projectID: String, profile: UUID, destination: String, removing source: String?) async throws {
+        try await withDashboard(profile) { writer in
+            try await applyTagTransfer(projectID: projectID, destination: destination, removing: source) { tagID, change in
+                try await writer.writeTag(tagID, change: change)
+            }
+        }
+    }
+
+    static func applyTagTransfer(
+        projectID: String, destination: String, removing source: String?,
+        write: (String, TagChange) async throws -> Void
+    ) async throws {
+        let add = TagChange.membership(projectID: projectID, included: true)
+        let remove = TagChange.membership(projectID: projectID, included: false)
+        _ = try add.route(tagID: destination)
+        if let source { _ = try remove.route(tagID: source) }
+        guard source != destination else { return }
+        try await write(destination, add)
+        if let source {
+            do { try await write(source, remove) }
+            catch { throw OverleafGit.Failure("The destination tag was added. Overleaf did not confirm removal of the original tag. " + error.localizedDescription) }
+        }
+    }
+
+    static func renameProject(_ projectID: String, profile: UUID, name: String) async throws {
+        let path = try OverleafProjectRename.path(projectID: projectID, name: name)
+        do {
+            try await withDashboard(profile) { writer in
+                try await writer.request(path: path, method: "POST", body: ["newProjectName": name])
+            }
+        } catch OverleafWebClient.Failure.signIn {
+            throw OverleafProjectRename.Failure.signIn
+        } catch OverleafWebClient.Failure.permission {
+            throw OverleafProjectRename.Failure.permission
+        }
+    }
+
+    static func duplicateProject(_ projectID: String, profile: UUID, name: String, tags: [String]) async throws -> String {
+        let path = try duplicatePath(projectID: projectID, name: name, tags: tags)
+        return try await withDashboard(profile) { writer in
+            let result = try await writer.request(path: path, method: "POST",
+                body: ["projectName": name, "tags": tags.map { ["id": $0] }], resultID: "project_id")
+            guard let result, Self.id(result), result != projectID else {
+                throw OverleafGit.Failure("Overleaf did not return a new project. Refresh the project list before trying again.")
+            }
+            return result
+        }
+    }
+
+    static func duplicatePath(projectID: String, name: String, tags: [String]) throws -> String {
+        guard id(projectID), OverleafProjectRename.validName(name), tags.allSatisfy(id) else {
+            throw OverleafGit.Failure("Invalid Overleaf project, name, or tag.")
+        }
+        return "/Project/" + projectID + "/clone"
+    }
+
+    private func writeTag(_ tagID: String, change: TagChange) async throws {
+        let route = try change.route(tagID: tagID)
+        var body: [String: Any] = [:]
+        switch change {
+        case .rename(let name): body["name"] = name
+        case .color(let name, let value): body = ["name": name, "color": value.rawValue]
+        case .membership: break
+        }
+        try await request(path: route.path, method: route.method, body: body)
+    }
+
+    private static func withDashboard<T>(_ profile: UUID, action: (OverleafReviewWrite) async throws -> T) async throws -> T {
+        try NetworkAccess.requireOnline()
+        do { try await OverleafWebIdentity.restore(profile) }
+        catch OverleafWebClient.Failure.sessionLocked {} // The current WebKit session may still be valid.
+        let writer = OverleafReviewWrite(profile: profile, project: nil)
+        defer { writer.close() }
+        try await writer.open()
+        return try await action(writer)
+    }
+
+    private nonisolated static func id(_ value: String) -> Bool { value.utf8.count == 24 && value.range(of: "^[a-f0-9]{24}$", options: .regularExpression) != nil }
+    static let script = """
     const csrf = document.querySelector('meta[name="ol-csrfToken"]')?.content;
     if (!csrf) return {status: 401};
-    const response = await fetch('/project/' + project + '/doc/' + entity + '/changes/accept', {
-        method: 'POST', credentials: 'same-origin', redirect: 'error', signal: AbortSignal.timeout(30000),
+    const response = await fetch(path, {
+        method, credentials: 'same-origin', redirect: 'error', signal: AbortSignal.timeout(resultID === 'project_id' ? 300000 : 30000),
         headers: {'X-Csrf-Token': csrf, 'Accept': 'application/json', 'Content-Type': 'application/json'},
-        body: JSON.stringify({change_ids: [change]})
+        body: method === 'DELETE' ? undefined : JSON.stringify(payload)
     });
+    if (resultID && response.ok) {
+        const result = await response.json();
+        return {status: result.redir ? 401 : response.status, projectID: result[resultID] ?? null};
+    }
     return {status: response.status};
     """
     private func dashboard(_ url: URL?) -> Bool { url?.scheme == "https" && url?.host == "www.overleaf.com" && ["/project", "/project/"].contains(url?.path ?? "") && url?.port == nil }

@@ -17,6 +17,7 @@ import Network
     enum Status { case unchecked, online, offline, changes, conflict }
     @Published private(set) var accounts: [Account] = []
     @Published private(set) var projects: [OverleafConnection] = []
+    @Published private(set) var projectNameRevision = 0
     @Published private(set) var catalogue: [UUID: [OverleafWebClient.Project]] = [:]
     @Published private(set) var tags: [UUID: [OverleafWebClient.Tag]] = [:]
     @Published private(set) var unavailableTags = Set<UUID>()
@@ -96,9 +97,43 @@ import Network
         return minutes == 0 ? "Synced just now" : "Synced \(minutes) min ago"
     }
     func renameProject(_ id: UUID, to name: String) async throws {
-        guard !busy, let index = projects.firstIndex(where: { $0.id == id }) else { return }
-        var updated = projects; updated[index].name = name
-        try persist(updated)
+        guard let project = projects.first(where: { $0.id == id }) else { throw OverleafProjectRename.Failure.unavailable }
+        try await renameProject(project.projectID, profile: project.profileID, to: name)
+    }
+
+    func renameProject(_ projectID: String, profile: UUID, to name: String, remotely: (String, UUID, String) async throws -> Void = {
+        try await OverleafReviewWrite.renameProject($0, profile: $1, name: $2)
+    }) async throws {
+        _ = try OverleafProjectRename.path(projectID: projectID, name: name)
+        guard !busy, accounts.contains(where: { $0.id == profile }),
+              projects.contains(where: { $0.profileID == profile && $0.projectID == projectID })
+                || catalogue[profile]?.contains(where: { $0.id == projectID }) == true else {
+            throw OverleafProjectRename.Failure.unavailable
+        }
+        try NetworkAccess.requireOnline()
+        guard !offlineMode else { throw NetworkAccessGate.Offline() }
+        guard hasNetwork else { throw OverleafProjectRename.Failure.offline }
+        busy = true
+        defer { busy = false }
+        try await remotely(projectID, profile, name)
+
+        var updatedProjects = projects
+        let localRename = updatedProjects.firstIndex { $0.profileID == profile && $0.projectID == projectID && $0.name != name }
+        if let localRename { updatedProjects[localRename].name = name }
+        var updatedCatalogue = catalogue
+        if let index = updatedCatalogue[profile]?.firstIndex(where: { $0.id == projectID }) {
+            updatedCatalogue[profile]?[index].name = name
+            updatedCatalogue[profile]?[index].localName = nil
+        }
+        defer { projectNameRevision += 1 }
+        do {
+            if localRename != nil { try persist(updatedProjects) }
+            try storeCatalogue(updatedCatalogue)
+        } catch {
+            projects = updatedProjects
+            catalogue = updatedCatalogue
+            self.error = "Overleaf renamed the project, but remile could not save the name on this Mac. " + error.localizedDescription
+        }
     }
     func title(for root: URL) -> String {
         connection(for: root) == nil ? "LaTeX" : "Overleaf"
@@ -315,10 +350,13 @@ import Network
         let previous = catalogue[profile] ?? []
         let savedIDs = Dictionary(previous.compactMap { item in item.downloadID.map { (item.id, $0) } },
                                   uniquingKeysWith: { first, _ in first })
+        let localNames = Dictionary(previous.compactMap { item in item.localName.map { (item.id, $0) } },
+                                    uniquingKeysWith: { first, _ in first })
         var updated = catalogue
         updated[profile] = OverleafProjects.retainingTags(listed, previous: previous).map { item in
             var item = item
             item.downloadID = savedIDs[item.id]
+            item.localName = localNames[item.id]
             return item
         }
         try storeCatalogue(updated)
