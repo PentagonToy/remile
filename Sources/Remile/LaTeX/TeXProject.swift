@@ -142,6 +142,7 @@ import UniformTypeIdentifiers
     @Published var setupNeeded = false
     @Published var compileFailed = false
     @Published var setupIssue: TeXSetupIssue?
+    @Published private(set) var alternateTeX: TeXInstallation?
     var editSource: ((String, String, String, String, Bool) -> Bool)?
     private var outlineTask: Task<Void, Never>?
     @Published var revisions: [TeXHistory.Revision] = []
@@ -465,11 +466,19 @@ import UniformTypeIdentifiers
         guard let draftDirectory else { return }
         try? FileManager.default.removeItem(at: draftDirectory); self.draftDirectory = nil
     }
-    func compile(output: URL? = nil, scratch: Bool = false, submissionCheck: Bool = false) {
+    func retryWithAlternateTeX() {
+        guard let alternateTeX else { return }
+        compile(alternate: alternateTeX)
+    }
+    func compile(output: URL? = nil, scratch: Bool = false, submissionCheck: Bool = false, alternate: TeXInstallation? = nil) {
         guard !compiling else { return }
+        alternateTeX = nil
+        var selectedConfiguration = TeXConfiguration.current
+        if let alternate { selectedConfiguration.directory = alternate.directory.path }
+        let configuration = selectedConfiguration
         self.submissionCheck = submissionCheck
         outputCurrent = false
-        if !TeXConfiguration.current.missingTools(buffers: buffers, submissionCheck: submissionCheck).isEmpty {
+        if !configuration.missingTools(buffers: buffers, submissionCheck: submissionCheck).isEmpty {
             setupIssue = nil; setupNeeded = false; compileFailed = true; showsLog = submissionCheck || pdf == nil; showsHistory = false
             message = "TeX tools are missing."
             diagnostics = [TeXDiagnostic(id: 0, severity: .error, message: message!, file: nil, line: nil)]
@@ -481,7 +490,7 @@ import UniformTypeIdentifiers
             Task { @MainActor [weak self] in guard let self, self.compileID == id, self.compiling else { return }; self.log = output }
         }
         self.job = job; compiling = true; message = nil; log = ""; diagnostics = []
-        let root = root, main = main, configuration = TeXConfiguration.current
+        let root = root, main = main
         let destination = output ?? TeXCache.allocate("LaTeX")
         let managed = output == nil
         diagnosticSource = destination.appendingPathComponent("Source", isDirectory: true)
@@ -491,7 +500,14 @@ import UniformTypeIdentifiers
             do {
                 try await self?.refreshFileTree()
                 guard let buffers = self?.buffers, self?.compileID == id else { return }
-                let result = try await Task.detached { try job.run(root: root, main: main, buffers: buffers, configuration: configuration, output: destination, scratch: scratch, submissionCheck: submissionCheck) }.value
+                let (result, issue, alternative) = try await Task.detached {
+                    let result = try job.run(root: root, main: main, buffers: buffers, configuration: configuration, output: destination, scratch: scratch, submissionCheck: submissionCheck)
+                    let issue = result.pdf == nil ? TeXSetupIssue.detect(result.log) : nil
+                    let alternative = !submissionCheck && alternate == nil && managed && !scratch ? issue.flatMap {
+                        job.alternative(for: $0.files, configuration: configuration, buffers: buffers)
+                    } : nil
+                    return (result, issue, alternative)
+                }.value
                 guard let self, self.compileID == id else { return }; self.log = result.log; self.diagnostics = TeXDiagnostics.assessed(TeXDiagnostics.parse(result.log), main: main, source: buffers[main] ?? "")
                 if let data = result.pdf, let document = PDFDocument(data: data) {
                     self.outputCurrent = self.buffers == buffers && self.main == main
@@ -504,7 +520,8 @@ import UniformTypeIdentifiers
                 }
                 else {
                     self.message = submissionCheck ? "Submission check failed" : "Compilation failed"; self.showsLog = submissionCheck || self.pdf == nil
-                    self.setupIssue = TeXSetupIssue.detect(result.log); self.setupNeeded = false; self.showsHistory = false; self.compileFailed = true
+                    self.setupIssue = issue; self.alternateTeX = alternative
+                    self.setupNeeded = false; self.showsHistory = false; self.compileFailed = true
                 }
             } catch {
                 if let self, self.compileID == id {

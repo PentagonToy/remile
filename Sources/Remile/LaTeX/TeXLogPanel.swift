@@ -35,6 +35,10 @@ struct TeXLogPanel: View {
             if project.setupIssue != nil || !TeXConfiguration.current.missingTools(buffers: project.buffers).isEmpty {
                 HStack {
                     Spacer()
+                    if let alternative = project.alternateTeX {
+                        Button("Recompile with \(alternative.name)") { project.retryWithAlternateTeX() }
+                            .remileHelp("Use this TeX installation for one build")
+                    }
                     Button("TeX setup") { project.setupNeeded = true }.remileHelp("View missing tools and packages")
                 }.padding(.horizontal, 10).padding(.top, 8)
             }

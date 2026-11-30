@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Recompile with another installed TeX Live or BasicTeX when it has the files missing from your current installation.
 - Browse your Overleaf account in a grid or list. See which projects are on this Mac and double-click a project to open it, downloading its files when needed.
 - Use **Free Up Space…** to move selected local copies to Trash after a sync check. The projects stay available in Overleaf.
 - Switch layouts and workspaces with shorter transitions. Keep PDF previews steady when opening side panels or reopening documents.

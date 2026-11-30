@@ -17,12 +17,39 @@ struct TeXConfiguration: Sendable {
     }
     func missingTools(buffers: [String: String], submissionCheck: Bool = false) -> [String] {
         let resolved = resolvedEngine(buffers: buffers, submissionCheck: submissionCheck)
-        let names = (submissionCheck ? [] : ["latexmk"]) + [resolved == .xe ? "xelatex" : resolved == .lua ? "lualatex" : "pdflatex"]
+        let names = (submissionCheck ? [] : ["latexmk"]) + [Self.program(for: resolved)]
         return names.filter { !FileManager.default.isExecutableFile(atPath: URL(fileURLWithPath: directory).appendingPathComponent($0).path) }
+    }
+    static func program(for engine: Engine) -> String {
+        engine == .xe ? "xelatex" : engine == .lua ? "lualatex" : "pdflatex"
     }
     // MacTeX installs Ghostscript in /usr/local/bin, including on Apple Silicon.
     var executablePath: String { directory + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" }
     var available: Bool { FileManager.default.isExecutableFile(atPath: URL(fileURLWithPath: directory).appendingPathComponent("latexmk").path) }
+}
+
+struct TeXInstallation: Sendable {
+    let directory: URL
+    let name: String
+
+    static func alternatives(excluding active: String, under root: URL = URL(fileURLWithPath: "/usr/local/texlive")) -> [Self] {
+        let manager = FileManager.default
+        let releases = (try? manager.contentsOfDirectory(atPath: root.path)) ?? []
+        var seen = Set([URL(fileURLWithPath: active).resolvingSymlinksInPath().path])
+        var alternatives: [Self] = []
+        for release in releases.sorted(by: >) where release.range(of: #"^[0-9]{4}(basic)?$"#, options: .regularExpression) != nil {
+            let bin = root.appendingPathComponent(release).appendingPathComponent("bin")
+            let architectures = (try? manager.contentsOfDirectory(atPath: bin.path)) ?? []
+            for architecture in architectures.sorted() where architecture.hasSuffix("-darwin") {
+                let directory = bin.appendingPathComponent(architecture).resolvingSymlinksInPath()
+                guard seen.insert(directory.path).inserted,
+                      manager.isExecutableFile(atPath: directory.appendingPathComponent("kpsewhich").path) else { continue }
+                let name = release.hasSuffix("basic") ? "BasicTeX " + release.prefix(4) : "TeX Live " + release
+                alternatives.append(Self(directory: directory, name: name))
+            }
+        }
+        return alternatives
+    }
 }
 
 /// Explicit compile jobs never run project rc files or save editor buffers to the original tree.
@@ -60,7 +87,7 @@ final class TeXCompileJob: @unchecked Sendable {
         let flag = engine == .xe ? "-xelatex" : engine == .lua ? "-lualatex" : "-pdf"
         let name = ((main as NSString).lastPathComponent as NSString).deletingPathExtension
         let pdfURL = build.appendingPathComponent(name + ".pdf")
-        let engineName = engine == .xe ? "xelatex" : engine == .lua ? "lualatex" : "pdflatex"
+        let engineName = TeXConfiguration.program(for: engine)
         if checkProject, !manager.isExecutableFile(atPath: URL(fileURLWithPath: configuration.directory).appendingPathComponent(engineName).path) {
             throw TeXFileSystem.Failure(errorDescription: "\(engine.rawValue) is unavailable. Check the TeX folder in Settings.")
         }
@@ -72,7 +99,7 @@ final class TeXCompileJob: @unchecked Sendable {
             for key in ["TEXINPUTS", "BIBINPUTS", "BSTINPUTS", "TEXMFOUTPUT"] { environment.removeValue(forKey: key) }
         }
         let deadline = Date().addingTimeInterval(configuration.timeLimitSeconds)
-        try handle.write(contentsOf: Data("Compilation time limit: \(Int(configuration.timeLimitSeconds)) seconds.\n".utf8))
+        try handle.write(contentsOf: Data("TeX binaries: \(configuration.directory)\nCompilation time limit: \(Int(configuration.timeLimitSeconds)) seconds.\n".utf8))
         var hasSuppliedBibliography = false
         if engine == .pdf || checkProject,
            let items = manager.enumerator(at: source, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) {
@@ -194,7 +221,28 @@ final class TeXCompileJob: @unchecked Sendable {
         let text = String(decoding: try Data(contentsOf: logURL), as: UTF8.self)
         return Result(pdf: pdf, log: String(text.suffix(150000)), output: pdfURL, success: status == 0 && pdf != nil)
     }
-    private func execute(_ executable: URL, arguments: [String], directory: URL, environment: [String: String], log: FileHandle, logURL: URL, deadline: Date) throws -> Int32 {
+    func alternative(for files: [String], configuration: TeXConfiguration, buffers: [String: String], under root: URL = URL(fileURLWithPath: "/usr/local/texlive")) -> TeXInstallation? {
+        guard !files.isEmpty, files.count <= 100 else { return nil }
+        let program = TeXConfiguration.program(for: configuration.resolvedEngine(buffers: buffers, submissionCheck: false))
+        let deadline = Date().addingTimeInterval(3)
+        for installation in TeXInstallation.alternatives(excluding: configuration.directory, under: root) {
+            guard Date() < deadline else { return nil }
+            var candidate = configuration
+            candidate.directory = installation.directory.path
+            guard candidate.missingTools(buffers: buffers).isEmpty else { continue }
+            var environment = ProcessInfo.processInfo.environment
+            environment["PATH"] = candidate.executablePath
+            environment["MKTEXFMT"] = "0"; environment["MKTEXTFM"] = "0"
+            do {
+                let status = try execute(installation.directory.appendingPathComponent("kpsewhich"),
+                    arguments: ["-progname=" + program, "-no-mktex=tfm", "-no-mktex=fmt", "--"] + files,
+                    directory: installation.directory, environment: environment, log: .nullDevice, logURL: nil, deadline: deadline)
+                if status == 0 { return installation }
+            } catch { return nil }
+        }
+        return nil
+    }
+    private func execute(_ executable: URL, arguments: [String], directory: URL, environment: [String: String], log: FileHandle, logURL: URL?, deadline: Date) throws -> Int32 {
         let child = Process(); child.executableURL = executable; child.arguments = arguments; child.currentDirectoryURL = directory
         child.environment = environment; child.standardOutput = log; child.standardError = log
         lock.lock(); if cancelled { lock.unlock(); throw CancellationError() }; process = child
@@ -203,7 +251,7 @@ final class TeXCompileJob: @unchecked Sendable {
         var timedOut = false
         while child.isRunning {
             if Date() >= nextOutput {
-                if let reader = try? FileHandle(forReadingFrom: logURL) {
+                if let logURL, let reader = try? FileHandle(forReadingFrom: logURL) {
                     if let length = try? reader.seekToEnd() { try? reader.seek(toOffset: length > 150000 ? length - 150000 : 0); if let data = try? reader.read(upToCount: 150000) { publish(String(decoding: data, as: UTF8.self)) } }
                     try? reader.close()
                 }
