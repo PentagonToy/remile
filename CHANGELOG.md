@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Prefer packages from the selected TeX installation over copies in your personal TeX folder when building a preview. Project files still take priority.
+- Use the project name as the suggested filename when exporting a PDF from LaTeX or Overleaf.
 - Recompile with another installed TeX Live or BasicTeX when it has the files missing from your current installation.
 - Browse your Overleaf account in a grid or list. See which projects are on this Mac and double-click a project to open it, downloading its files when needed.
 - Use **Free Up Space…** to move selected local copies to Trash after a sync check. The projects stay available in Overleaf.

@@ -97,6 +97,9 @@ final class TeXCompileJob: @unchecked Sendable {
         environment["PATH"] = configuration.executablePath
         if checkProject {
             for key in ["TEXINPUTS", "BIBINPUTS", "BSTINPUTS", "TEXMFOUTPUT"] { environment.removeValue(forKey: key) }
+        } else if !submissionCheck, environment["TEXINPUTS"] == nil {
+            // Keep project files first and prefer the packages shipped with the selected compiler.
+            environment["TEXINPUTS"] = ".:!!$TEXMFDIST/tex/{latex,generic,}//:"
         }
         let deadline = Date().addingTimeInterval(configuration.timeLimitSeconds)
         try handle.write(contentsOf: Data("TeX binaries: \(configuration.directory)\nCompilation time limit: \(Int(configuration.timeLimitSeconds)) seconds.\n".utf8))

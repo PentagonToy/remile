@@ -968,7 +968,7 @@ import UniformTypeIdentifiers
 
     func export() {
         guard let bytes = pdf?.dataRepresentation() else { return }
-        let panel = NSSavePanel(); panel.allowedContentTypes = [.pdf]; panel.nameFieldStringValue = (main as NSString).deletingPathExtension + ".pdf"
+        let panel = NSSavePanel(); panel.allowedContentTypes = [.pdf]; panel.nameFieldStringValue = displayName + ".pdf"
         if panel.runModal() == .OK, let url = panel.url { do { try bytes.write(to: url, options: .atomic) } catch { message = error.localizedDescription } }
     }
 }
