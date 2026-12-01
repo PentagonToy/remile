@@ -63,5 +63,22 @@ final class StorageLocationsTests: XCTestCase {
         try StoragePaths.applyPendingReference(defaults: defaults)
         XCTAssertTrue(StoragePaths.isReadOnly(library, defaults: defaults))
         XCTAssertEqual(StorageLocation.root(defaults: defaults).path, second.path)
+
+        try StoragePaths.scheduleFolder(directory, opening: false, defaults: defaults)
+        try StoragePaths.applyPendingFolder(defaults: defaults)
+        let unified = directory.appendingPathComponent("remile")
+        let currentLibrary = StoragePaths.reference(defaults: defaults)
+        let currentStorage = StorageLocation.root(defaults: defaults)
+        XCTAssertEqual(StoragePaths.commonFolder(storage: currentStorage, reference: currentLibrary)?.path, unified.path)
+        XCTAssertEqual(try Data(contentsOf: currentStorage.appendingPathComponent(marksPath + "/marker")), Data("fixture".utf8))
+        XCTAssertEqual(try Data(contentsOf: currentLibrary.appendingPathComponent("library.json")), catalogue)
+        XCTAssertTrue(StoragePaths.isReadOnly(currentLibrary, defaults: defaults))
+
+        defaults.set(first.path, forKey: StorageLocation.preference)
+        defaults.set(library.path, forKey: StoragePaths.referencePreference)
+        try StoragePaths.scheduleFolder(unified, opening: true, defaults: defaults)
+        try StoragePaths.applyPendingFolder(defaults: defaults)
+        XCTAssertEqual(StoragePaths.reference(defaults: defaults).path, currentLibrary.path)
+        XCTAssertTrue(StoragePaths.isReadOnly(currentLibrary, defaults: defaults))
     }
 }

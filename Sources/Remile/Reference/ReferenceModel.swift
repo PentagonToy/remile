@@ -214,7 +214,13 @@ import UniformTypeIdentifiers
     }
     func openAttachment(_ attachment: ReferenceAttachment, from record: ReferenceRecord, page: Int, openPDF: @escaping (URL, Int) -> Void) {
         if showingTrash || record.trashed != nil || repository.isReadOnly {
-            openPDF(repository.attachmentURL(attachment), page)
+            let url = repository.attachmentURL(attachment)
+            Task {
+                do {
+                    try await Task.detached { try StoragePaths.makeReadable(url) }.value
+                    openPDF(url, page)
+                } catch { self.error = error.localizedDescription }
+            }
             return
         }
         perform(completion: {
@@ -224,6 +230,7 @@ import UniformTypeIdentifiers
             self.previewAttachments[record.id] = saved.id
             openPDF(self.repository.attachmentURL(saved), page)
         }, selectResult: false, reuseUnchangedCatalogue: true) { repository in
+            try StoragePaths.makeReadable(repository.attachmentURL(attachment))
             _ = try repository.prepareAttachment(attachment, for: record)
             return nil
         }

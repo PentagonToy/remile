@@ -83,7 +83,7 @@ Undo and Redo cover recent changes. Empty Trash permanently removes discarded re
 
 ## Storage and other Macs
 
-Keep the library in a local or synced folder. On another Mac, open the downloaded library read only first. [Set up shared storage →](storage.md#use-the-library-on-another-mac)
+Keep the library in a local or synced folder. On another Mac, open the downloaded library read only first. [Set up shared storage →](storage.md#connect-another-mac)
 
 ## Presets
 

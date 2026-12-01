@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Move remile Storage from one setting and see a confirmation after the location changes. On another Mac, choose **Open Existing Folder…** once to connect both. Open Reference PDFs as needed while the cloud provider downloads them.
+- Drag an Overleaf project to a sidebar tag to add it or move it from the current tag.
+- Keep the review highlight when revising an agent-edited passage.
+
 - Right-click a LaTeX project title or an Overleaf library item to rename it. Overleaf renames update both Overleaf and remile after confirmation. The editor title adapts to the window width.
 - Use `--show` when you want a CLI open command to switch the workspace. Inspection and edits in an existing session do not open new windows.
 - Prefer packages from the selected TeX installation over copies in your personal TeX folder when building a preview. Project files still take priority.

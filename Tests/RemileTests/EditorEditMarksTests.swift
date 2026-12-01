@@ -48,6 +48,22 @@ final class EditorEditMarksTests: XCTestCase {
         XCTAssertTrue(tracker.ranges.allSatisfy { NSIntersectionRange($0, middle).length == 0 })
     }
 
+    func testRevisingAnAgentSentenceRetainsItsReviewMark() {
+        let base = "Introduction. "
+        let generated = base + "The flame is stable."
+        let revised = base + "The jet remains attached."
+        var tracker = EditorProvenance.Tracker()
+        tracker.mark(before: base, after: generated)
+        tracker.transition(before: generated, after: revised)
+        XCTAssertEqual(tracker.ranges, [(revised as NSString).range(of: "The jet remains attached.")])
+
+        let expanded = revised + " An unrelated note."
+        tracker.transition(before: revised, after: expanded)
+        XCTAssertEqual(tracker.ranges, [(expanded as NSString).range(of: "The jet remains attached.")])
+        tracker.transition(before: expanded, after: base + " An unrelated note.")
+        XCTAssertTrue(tracker.ranges.isEmpty)
+    }
+
     @MainActor func testLaTeXSaveMoveAndReopenRestoresBackgroundFileWithoutOpeningATab() throws {
         let folder = try makeFolder()
         defer { try? FileManager.default.removeItem(at: folder) }

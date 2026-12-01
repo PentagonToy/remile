@@ -23,7 +23,7 @@ The app is Developer ID signed and Apple-notarised. See [installation](distribut
 
 Settings controls appearance, reading and editing. In Storage, save a preset to bring supported preferences to another Mac. Your account connections and library paths stay local.
 
-To use a Reference library through Dropbox or iCloud Drive, choose **Reference folder → Change… → Move library…**. On another Mac, wait for the library to download, choose **Open library…**, then restart remile. Reference opens read only. See [storage and other Macs](reference.md#storage-and-other-macs) before enabling editing.
+To use your Reference library through Dropbox or iCloud Drive, use **Settings → Storage** to move your remile folder. On another Mac, choose **Open Existing Folder…** and restart remile. Reference opens read only. See [storage and other Macs](reference.md#storage-and-other-macs) before enabling editing.
 
 ## Connect when you need to
 

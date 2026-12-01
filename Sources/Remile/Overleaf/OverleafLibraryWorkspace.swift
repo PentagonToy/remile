@@ -1,3 +1,4 @@
+import CoreTransferable
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -9,6 +10,7 @@ struct OverleafLibraryWorkspace: View {
     let isOpen: (URL) -> Bool
     let didRemove: (URL) -> Void
     @StateObject private var state = Presentation()
+    @State private var tagDropTarget: String?
     @FocusState private var projectFocus: String?
     private static let destinationFocus = "project-destination"
     private static let clipboardType = UTType(exportedAs: "local.remile.overleaf-clipboard", conformingTo: .data)
@@ -54,6 +56,17 @@ struct OverleafLibraryWorkspace: View {
         let tags: [OverleafWebClient.Tag]?
         let local: OverleafConnection?
         var id: String { profile.uuidString + "/" + projectID }
+    }
+
+    private struct ProjectDrag: Codable, Transferable {
+        let profile: UUID
+        let projectID: String
+        let sourceTag: String?
+
+        static var transferRepresentation: some TransferRepresentation {
+            CodableRepresentation(contentType: UTType(exportedAs: "local.remile.overleaf-project-drag", conformingTo: .data))
+                .visibility(.ownProcess)
+        }
     }
 
     private struct ProjectClipboard {
@@ -337,8 +350,7 @@ struct OverleafLibraryWorkspace: View {
                 if !tags.isEmpty {
                     tagButton("Tags", id: "folders", count: tags.count).padding(.top, 10)
                     ForEach(tags) { folder in
-                        tagButton(folder.tag.name, id: folder.id, count: folder.count, color: OverleafTagMark.tint(folder.tag.color))
-                            .contextMenu { tagActions(folder) }
+                        sidebarTag(folder, projects: projects)
                     }
                     if untaggedCount > 0 || state.selectedTag == "untagged" {
                         tagButton("Untagged", id: "untagged", count: untaggedCount)
@@ -353,6 +365,35 @@ struct OverleafLibraryWorkspace: View {
         .contentShape(Rectangle())
         .contextMenu { newTagAction(account) }
     }
+    private func sidebarTag(_ folder: TagFolder, projects: [Card]) -> some View {
+        tagButton(folder.tag.name, id: folder.id, count: folder.count, color: OverleafTagMark.tint(folder.tag.color))
+            .overlay {
+                if tagDropTarget == folder.id {
+                    RoundedRectangle(cornerRadius: 6).strokeBorder(RemileStyle.accent).allowsHitTesting(false)
+                }
+            }
+            .dropDestination(for: ProjectDrag.self) { items, _ in
+                guard let drag = items.first, items.count == 1, drag.profile == folder.profile,
+                      canEditMetadata(folder.profile), state.projectOperation == nil,
+                      let item = projects.first(where: { $0.profile == drag.profile && $0.projectID == drag.projectID }),
+                      let tags = item.tags, drag.sourceTag != folder.id else { return false }
+                if let source = drag.sourceTag {
+                    guard tags.contains(where: { $0.id == source }) else { return false }
+                } else {
+                    guard !tags.contains(where: { $0.id == folder.id }) else { return false }
+                }
+                transferProject(item.projectID, into: folder, removing: drag.sourceTag)
+                return true
+            } isTargeted: { targeted in
+                if targeted && canEditMetadata(folder.profile) && state.projectOperation == nil {
+                    tagDropTarget = folder.id
+                } else if tagDropTarget == folder.id {
+                    tagDropTarget = nil
+                }
+            }
+            .contextMenu { tagActions(folder) }
+    }
+
     private func tagButton(_ name: String, id: String, count: Int, color: Color? = nil, selected: Bool = false) -> some View {
         Button { selectFolder(id) } label: {
             HStack(spacing: RemileControl.spacing) {
@@ -669,16 +710,20 @@ struct OverleafLibraryWorkspace: View {
 
     private func paste(into folder: TagFolder, data: Data? = nil) {
         guard let entry = state.clipboard, canPaste(into: folder), data.map({ $0 == entry.data }) ?? true else { return }
-        state.projectOperation = entry.cut ? "Moving project to tag" : "Adding project to tag"
+        transferProject(entry.projectID, into: folder, removing: entry.cut ? entry.source : nil, consuming: entry.cut ? entry.data : nil)
+    }
+
+    private func transferProject(_ projectID: String, into folder: TagFolder, removing source: String?, consuming cutData: Data? = nil) {
+        state.projectOperation = source == nil ? "Adding project to tag" : "Moving project to tag"
         library.error = nil
         Task {
             defer { state.projectOperation = nil; state.refresh += 1 }
             do {
-                try await editMetadata(entry.profile) {
-                    try await OverleafReviewWrite.transferTags(projectID: entry.projectID, profile: entry.profile,
-                                                               destination: folder.id, removing: entry.cut ? entry.source : nil)
+                try await editMetadata(folder.profile) {
+                    try await OverleafReviewWrite.transferTags(projectID: projectID, profile: folder.profile,
+                                                               destination: folder.id, removing: source)
                 }
-                if entry.cut, state.clipboard?.data == entry.data { state.clipboard = nil }
+                if let cutData, state.clipboard?.data == cutData { state.clipboard = nil }
             } catch { library.error = error.localizedDescription }
         }
     }
@@ -819,15 +864,17 @@ struct OverleafLibraryWorkspace: View {
     }
 
     @ViewBuilder private func card(_ item: Card, visible: [Card]) -> some View {
-        let content = cardContent(item).contextMenu { actions(item, visible: visible) }
+        let drag = ProjectDrag(profile: item.profile, projectID: item.projectID, sourceTag: sourceTag(item))
+        let content = cardContent(item).contextMenu { actions(item, visible: visible) }.draggable(drag)
         if let project = item.local {
-            content.draggable("remile-overleaf-project:" + project.id.uuidString)
-                .dropDestination(for: String.self) { items, _ in
-                    guard let value = items.first, value.hasPrefix("remile-overleaf-project:"),
-                          let id = UUID(uuidString: String(value.dropFirst(24))) else { return false }
-                    sort = "Manual"
-                    return library.moveProject(id, before: project.id)
-                }
+            content.dropDestination(for: ProjectDrag.self) { items, _ in
+                guard let drag = items.first, items.count == 1, drag.profile == item.profile,
+                      let source = library.projects.first(where: {
+                          $0.profileID == drag.profile && $0.projectID == drag.projectID
+                      }) else { return false }
+                sort = "Manual"
+                return library.moveProject(source.id, before: project.id)
+            }
         } else { content }
     }
 

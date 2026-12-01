@@ -1,6 +1,6 @@
 import Foundation
 
-/// Local edits remove their own overlap and shift surviving external text.
+/// Keep review marks attached to revised passages and shift surrounding marks.
 enum EditorProvenance {
     /// Follow a unique short context through external edits without a whole-document diff.
     static func anchoredSelection(_ selection: NSRange, before: String, after: String) -> NSRange {
@@ -95,11 +95,18 @@ enum EditorProvenance {
     static func rebase(_ ranges: [NSRange], before: String, after: String) -> [NSRange] {
         let edit = change(before: before, after: after), start = edit.removed.location, end = NSMaxRange(edit.removed)
         let shift = edit.inserted.length - edit.removed.length
-        return merged(ranges.flatMap { range -> [NSRange] in
+        let line = (before as NSString).lineRange(for: NSRange(location: start, length: 0))
+        let inheritsMark = ranges.contains { range in
+            if edit.removed.length == 0 { return range.location < start && start < NSMaxRange(range) }
+            let contained = range.location <= start && end <= NSMaxRange(range)
+            return contained || (end <= NSMaxRange(line) && NSIntersectionRange(range, edit.removed).length > 0)
+        }
+        let surviving = ranges.flatMap { range -> [NSRange] in
             var kept: [NSRange] = []
             if range.location < start { kept.append(NSRange(location: range.location, length: min(NSMaxRange(range), start) - range.location)) }
             if NSMaxRange(range) > end { let right = max(range.location, end); kept.append(NSRange(location: right + shift, length: NSMaxRange(range) - right)) }
             return kept
-        })
+        }
+        return merged(inheritsMark ? surviving + [edit.inserted] : surviving)
     }
 }

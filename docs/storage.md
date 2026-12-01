@@ -12,20 +12,13 @@ Accounts, credentials, document paths and the library location stay local. A pre
 
 ## Choose locations
 
-**Settings → Storage → Locations** shows two paths. Folder changes take effect when you next open remile.
+Use **Settings → Storage → Change… → Move Storage…** to create a `remile` folder at the chosen location. The Reference catalogue and PDFs go in `remile-reference`. Search indexes and Overleaf edit marks go in `remile-storage`. Each Mac keeps a separate index and writes its own edit marks. Restart remile to apply the change. A brief confirmation appears when the new location is ready. The previous files remain available.
 
-- **Storage folder** holds search indexes and Overleaf edit marks. **Move storage…** creates `remile-storage` in the chosen parent folder. Each Mac keeps its own search index and writes its own edit marks.
-- **Reference folder** holds the library catalogue and managed PDFs. **Move library…** creates `remile-reference` in the chosen parent folder and verifies the copy. Previous files remain available.
+## Connect another Mac
 
-## Use the library on another Mac
+Choose **Open Existing Folder…** and select the parent folder containing both `remile-reference` and `remile-storage`. Restart remile. The app reads the catalogue first and opens PDFs as you need them. If a cloud provider is still downloading a file, wait for sync and try again.
 
-Move the **Reference folder** into Dropbox or iCloud Drive and let it finish syncing. Download the library on the other Mac, then choose **Reference folder → Change… → Open library…** and restart remile.
-
-Reference opens read only. To edit, turn off **Reference read only** on one Mac after sync finishes. Simultaneous Reference edits are not merged automatically.
-
-## Use Overleaf edit marks on another Mac
-
-Move the **Storage folder** into Dropbox or iCloud Drive. On the other Mac, choose **Storage folder → Change… → Open storage…** and open the same folder. After the folder syncs, remile loads marks when you open the source or return to its window. It matches the Overleaf project and relative file path. The Overleaf website receives the usual source updates.
+Reference opens read only. To edit, turn off **Reference read only** on one Mac after sync finishes. Simultaneous Reference edits require coordination. Saved Overleaf edit marks load as the shared folder syncs.
 
 ## External drives
 

@@ -32,11 +32,24 @@ final class RemileDelegate: NSObject, NSApplicationDelegate {
 
 @main
 struct RemileEntry {
+    @MainActor private static var storageUpdated = false
+
+    @MainActor static func takeStorageUpdate() -> Bool {
+        defer { storageUpdated = false }
+        return storageUpdated
+    }
+
     @MainActor static func main() {
         if CommandLine.arguments.dropFirst().first == "--cli" { exit(EditorCLI.run(Array(CommandLine.arguments.dropFirst(2)))) }
         if AppInstallation.runIfNeeded() { return }
         do { try LegacyMigration.run() }
         catch { let alert = NSAlert(); alert.messageText = "Could not migrate your library"; alert.informativeText = error.localizedDescription + " Your previous data is unchanged."; alert.runModal(); return }
+        if let change = UserDefaults.standard.data(forKey: StoragePaths.pendingFolder), !change.isEmpty {
+            applyStorageChange("remile", keys: [StoragePaths.pendingFolder]) {
+                try StoragePaths.applyPendingFolder()
+                storageUpdated = true
+            }
+        }
         applyStorageChange("Storage", keys: [StorageLocation.pendingPreference]) { try StoragePaths.applyPendingStorage() }
         applyStorageChange("Reference", keys: [StoragePaths.pendingReferencePreference, StoragePaths.pendingReferenceOpen]) { try StoragePaths.applyPendingReference() }
         OverleafLibrary.clearAbandonedManualReviews()
@@ -67,9 +80,31 @@ private struct RemileWindow: View {
     let delegate: RemileDelegate
     @StateObject private var home = RemileWindows.shared.makeHome()
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(AnimationPolicy.preference) private var animations = true
+    @State private var showsStorageUpdate = false
+
     var body: some View {
         ReadingShell(home: home, reader: home.reader).modifier(ReaderAppearanceModifier()).modifier(NetworkAccessScope())
             .onAppear { RemileWindows.shared.createWindow = { openWindow(id: "home") }; delegate.bind() }
+            .overlay(alignment: .top) {
+                if showsStorageUpdate {
+                    SymbolLabel("Storage location updated", systemImage: "checkmark.circle")
+                        .font(RemileType.control)
+                        .padding(.horizontal, 14).padding(.vertical, 9)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: RemileRadius.card))
+                        .padding(.top, 12)
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                }
+            }
+            .task {
+                guard RemileEntry.takeStorageUpdate() else { return }
+                let animation = animations && !reduceMotion ? RemileMotion.panel : nil
+                withAnimation(animation) { showsStorageUpdate = true }
+                try? await Task.sleep(for: .seconds(3))
+                withAnimation(animation) { showsStorageUpdate = false }
+            }
     }
 }
 

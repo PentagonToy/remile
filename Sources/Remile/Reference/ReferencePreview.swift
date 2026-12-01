@@ -250,6 +250,7 @@ actor ReferenceThumbnailRenderer {
         try Task.checkCancellation()
         if url != source || digest != self.digest || document == nil {
             clear()
+            try StoragePaths.prepareCloudFile(url)
             let bytes = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize
             guard let bytes, bytes <= 200_000_000,
                   let pdf = PDFDocument(url: url), !pdf.isLocked, pdf.pageCount > 0 else {

@@ -81,7 +81,7 @@ Add PDFs through Add PDF or by dropping them onto a reference. Clean up does not
 
 ## Storage and other Macs
 
-In **Settings → Storage → Locations**, **Reference folder** sets the location of the catalogue and managed PDFs. **Move library…** copies the library into a `remile-reference` folder and verifies the copy before switching. The change applies on the next launch. Previous files remain available.
+In **Settings → Storage**, the remile folder contains the Reference catalogue and managed PDFs alongside the other storage data. **Move Storage…** verifies the copy before switching on the next launch. Previous files remain available.
 
 Reference keeps attachment paths relative to its library. **Storage folder** controls the search indexes and Overleaf edit marks. A storage move preserves the chosen Reference location. Machine identity and storage paths are excluded from presets.
 

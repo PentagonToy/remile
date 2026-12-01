@@ -1,6 +1,6 @@
 let before = "012ABC678"
 precondition(EditorProvenance.rebase([NSRange(location: 3, length: 3)], before: before, after: "xx" + before) == [NSRange(location: 5, length: 3)])
-precondition(EditorProvenance.rebase([NSRange(location: 3, length: 3)], before: before, after: "012AXC678") == [NSRange(location: 3, length: 1), NSRange(location: 5, length: 1)])
+precondition(EditorProvenance.rebase([NSRange(location: 3, length: 3)], before: before, after: "012AXC678") == [NSRange(location: 3, length: 3)])
 precondition(EditorProvenance.rebase([NSRange(location: 3, length: 3)], before: before, after: "012678").isEmpty)
 precondition(EditorProvenance.change(before: "ab", after: "a😀b").inserted == NSRange(location: 1, length: 2))
 precondition(EditorProvenance.merged([NSRange(location: 1, length: 3), NSRange(location: 3, length: 4)]) == [NSRange(location: 1, length: 6)])
@@ -18,7 +18,7 @@ let marked = try TeXHistory.record(root: root, file: "main.tex", source: "Hello"
 precondition(marked.marker != nil && TeXHistory.read(root).count == 2)
 precondition(TeXHistory.retained(Array(repeating: initial, count: 100)).count == 50)
 precondition(TeXHistory.retained((0..<8).map { _ in TeXHistory.Revision(file: "large", source: String(repeating: "x", count: 3_000_000)) }).count == 5)
-print("Passed history/provenance: deduplication, marked checkpoints, change threshold, count/byte bounds, range rebasing, local-overlap removal and Unicode offsets")
+print("Passed history/provenance: deduplication, marked checkpoints, change threshold, count/byte bounds, range rebasing, local-revision tracking and Unicode offsets")
 
 var tracker = EditorProvenance.Tracker()
 let oldCommand = "Hello \\textbff{world}", fixedCommand = "Hello \\textbf{world}"

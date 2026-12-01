@@ -30,6 +30,108 @@ enum StoragePaths {
             guard FileManager.default.fileExists(atPath: url.path, isDirectory: &directory), directory.boolValue else { throw Failure("Connect the disk containing your reference library.") }
         }
     }
+    static let pendingFolder = "storage.pendingFolder"
+    struct FolderChange: Codable {
+        let path: String
+        let opening: Bool
+    }
+
+    static func commonFolder(storage: URL, reference: URL) -> URL? {
+        if storage.appendingPathComponent("Reference").path == reference.path { return storage }
+        let parent = storage.deletingLastPathComponent()
+        return storage.lastPathComponent == "remile-storage"
+            && reference.lastPathComponent == "remile-reference"
+            && parent.path == reference.deletingLastPathComponent().path ? parent : nil
+    }
+
+    static func scheduleFolder(_ selected: URL, opening: Bool, defaults: UserDefaults = .standard) throws {
+        let selected = selected.resolvingSymlinksInPath().standardizedFileURL
+        let destination = opening ? selected : selected.appendingPathComponent("remile", isDirectory: true)
+        let roots = [StorageLocation.root(defaults: defaults), reference(defaults: defaults)]
+        guard !roots.contains(where: {
+            let path = $0.resolvingSymlinksInPath().path
+            return destination.path == path || destination.path.hasPrefix(path + "/")
+        }) else { throw Failure("Choose a folder outside the current remile storage.") }
+        if opening {
+            try validateFolder(destination)
+        } else if FileManager.default.fileExists(atPath: destination.path) {
+            throw Failure("A remile folder already exists there. Choose Open Existing Folder to connect it.")
+        }
+        let data = try JSONEncoder().encode(FolderChange(path: destination.path, opening: opening))
+        defaults.set(data, forKey: pendingFolder)
+        defaults.removeObject(forKey: StorageLocation.pendingPreference)
+        defaults.removeObject(forKey: pendingReferencePreference)
+        defaults.removeObject(forKey: pendingReferenceOpen)
+    }
+
+    static func applyPendingFolder(defaults: UserDefaults = .standard) throws {
+        guard let data = defaults.data(forKey: pendingFolder), !data.isEmpty else { return }
+        let change = try JSONDecoder().decode(FolderChange.self, from: data)
+        let destination = URL(fileURLWithPath: change.path, isDirectory: true)
+        let manager = FileManager.default
+        let suite = "local.remile.storage-move." + UUID().uuidString
+        guard let working = UserDefaults(suiteName: suite) else { throw Failure("Could not prepare the folder change.") }
+        let keys = [StorageLocation.preference, referencePreference, readOnlyPreference, StorageLocation.machinePreference]
+        working.setVolatileDomain(Dictionary(uniqueKeysWithValues: keys.compactMap { key in
+            defaults.object(forKey: key).map { (key, $0) }
+        }), forName: UserDefaults.registrationDomain)
+        defer { working.removePersistentDomain(forName: suite) }
+        let stage = destination.deletingLastPathComponent().appendingPathComponent(".remile-move-" + UUID().uuidString)
+        var ownsStage = false
+        defer { if ownsStage { try? manager.removeItem(at: stage) } }
+        let machine = StorageLocation.machineID(defaults: defaults)
+        working.set(machine, forKey: StorageLocation.machinePreference)
+
+        let storage = destination.appendingPathComponent("remile-storage")
+        let library = destination.appendingPathComponent("remile-reference")
+        let readOnly: Bool
+        if change.opening {
+            try validateFolder(destination)
+            if storage.path != StorageLocation.root(defaults: defaults).path {
+                try scheduleStorage(storage, defaults: working)
+                try applyPendingStorage(defaults: working)
+            }
+            readOnly = true
+        } else {
+            guard !manager.fileExists(atPath: destination.path) else { throw Failure("A remile folder already exists at the destination.") }
+            try manager.createDirectory(at: stage, withIntermediateDirectories: false)
+            ownsStage = true
+            try scheduleStorage(stage.appendingPathComponent("remile-storage"), defaults: working)
+            try applyPendingStorage(defaults: working)
+            try scheduleReference(stage, opening: false, defaults: working)
+            try applyPendingReference(defaults: working)
+            readOnly = isReadOnly(reference(defaults: working), defaults: working)
+            try manager.moveItem(at: stage, to: destination)
+        }
+        defaults.set(storage.path, forKey: StorageLocation.preference)
+        defaults.set(library.path, forKey: referencePreference)
+        defaults.set(readOnly ? library.path : "", forKey: readOnlyPreference)
+        defaults.removeObject(forKey: pendingFolder)
+    }
+
+    private static func validateFolder(_ folder: URL) throws {
+        try prepareCloudFile(folder.appendingPathComponent("remile-storage/remile-storage.json"))
+        try validateStorage(folder.appendingPathComponent("remile-storage"))
+        try validateReference(folder.appendingPathComponent("remile-reference"))
+    }
+
+    static func prepareCloudFile(_ url: URL) throws {
+        let manager = FileManager.default
+        if manager.isUbiquitousItem(at: url),
+           try url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]).ubiquitousItemDownloadingStatus == .notDownloaded {
+            try manager.startDownloadingUbiquitousItem(at: url)
+        }
+    }
+
+    static func makeReadable(_ url: URL) throws {
+        try prepareCloudFile(url)
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        guard let bytes = try handle.read(upToCount: 1), !bytes.isEmpty else {
+            throw Failure("The file is unavailable. Wait for folder sync and try again.")
+        }
+    }
+
     static func scheduleReference(_ folder: URL, opening: Bool, defaults: UserDefaults = .standard) throws {
         let folder = folder.resolvingSymlinksInPath().standardizedFileURL
         if opening {
@@ -75,6 +177,7 @@ enum StoragePaths {
         }
     }
     private static func validateReference(_ folder: URL) throws {
+        try prepareCloudFile(folder.appendingPathComponent("library.json"))
         guard !FileManager.default.fileExists(atPath: folder.appendingPathComponent("relocated.json").path),
               FileManager.default.fileExists(atPath: folder.appendingPathComponent("library.json").path) else {
             throw Failure("Choose the synced library folder containing library.json.")
