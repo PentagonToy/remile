@@ -4,28 +4,23 @@ struct OverleafBar: View {
     @ObservedObject var library: OverleafLibrary
     @ObservedObject var project: TeXProject
     let connection: OverleafConnection
+    let connectionFailed: () -> Void
     @ObservedObject private var live: OverleafOnlineWorkspace
     @State private var accounts = false
     @Environment(\.scenePhase) private var scenePhase
-    init(library: OverleafLibrary, project: TeXProject, connection: OverleafConnection) {
-        self.library = library; self.project = project; self.connection = connection; live = project.liveWorkspace
+    init(library: OverleafLibrary, project: TeXProject, connection: OverleafConnection, connectionFailed: @escaping () -> Void = {}) {
+        self.library = library; self.project = project; self.connection = connection
+        self.connectionFailed = connectionFailed; live = project.liveWorkspace
     }
     var body: some View {
         HStack(spacing: RemileControl.spacing) {
-            RemileSegmentedControl(
-                title: "Sync mode",
-                selection: Binding(get: { live.enabled }, set: changeMode),
-                options: [true, false],
-                label: { $0 ? "Online" : "Local" },
-                hint: { $0 ? "Sync with Overleaf" : "Keep edits on this Mac" }
-            ).frame(width: 168)
             Spacer(minLength: RemileControl.spacing)
             status.lineLimit(1).font(RemileType.caption).layoutPriority(-1)
             if live.connecting && live.lastConfirmedAt == nil { ProgressView().controlSize(.small) }
             Button { Task { await live.retry(allowKeychainApproval: true) } } label: { SymbolIcon(systemName: "arrow.triangle.2.circlepath") }
                 .disabled(!live.enabled || live.connecting || live.reviewing || NetworkAccess.offline || library.offlineMode)
                 .accessibilityLabel("Sync now").remileHelp("Sync saved changes with Overleaf")
-            if live.requiresGitReview {
+            if live.requiresGitReview && !live.loadingRemote {
                 Button("Review changes") { Task { await live.reviewGit() } }.disabled(live.connecting)
             }
             Menu {
@@ -45,7 +40,7 @@ struct OverleafBar: View {
                     guard let live else { throw OverleafGit.Failure("Open the project to review changes.") }
                     try await live.decideReviewChange(change, accept: accept)
                 }
-                if OverleafSyncPreference.live(connection.id) { live.connectVisible(project: project, library: library, connection: connection) }
+                live.connectVisible(project: project, library: library, connection: connection)
             }
             .onDisappear { live.setVisible(false); project.canReviewChanges = false }
             .onChange(of: scenePhase) { phase in
@@ -61,30 +56,24 @@ struct OverleafBar: View {
             .onChange(of: project.fileRevision) { live.edited() }
             .onChange(of: library.hasNetwork) { Task { await live.networkChanged() } }
             .onChange(of: library.offlineMode || NetworkAccess.offline) { Task { await live.networkChanged() } }
+            .onChange(of: live.connectionRetriesExhausted) { _, exhausted in if exhausted { connectionFailed() } }
     }
     @ViewBuilder private var status: some View {
         if project.dirty, let message = project.message, message.hasPrefix("Save failed:") {
             Text("Couldn’t save").foregroundStyle(RemileStyle.warning).help(message)
-        } else if project.dirty {
-            Text(live.enabled ? "Editing" : "Unsaved changes").foregroundStyle(RemileStyle.secondaryInk)
-                .help("These changes have not been saved on this Mac yet.")
-        } else if !live.enabled { Text("Saved on this Mac").foregroundStyle(RemileStyle.secondaryInk) }
-        else if !library.hasNetwork || library.offlineMode || NetworkAccess.offline { Text("Saved locally · offline").foregroundStyle(RemileStyle.secondaryInk) }
-        else if live.requiresGitReview { Text("Review needed").foregroundStyle(RemileStyle.warning) }
+        } else if !library.hasNetwork || library.offlineMode || NetworkAccess.offline { Text("Offline").foregroundStyle(RemileStyle.secondaryInk) }
+        else if live.requiresGitReview && !live.loadingRemote { Text("Review needed").foregroundStyle(RemileStyle.warning) }
         else if let issue = live.issue { Text(live.pauseReason).foregroundStyle(RemileStyle.warning).help(issue) }
+        else if live.loadingRemote { Text("Checking Overleaf…").foregroundStyle(RemileStyle.secondaryInk) }
+        else if live.syncingFiles { Text("Syncing…").foregroundStyle(RemileStyle.secondaryInk) }
+        else if live.pendingDocumentCount > 0 { Text("Waiting to sync").foregroundStyle(RemileStyle.secondaryInk) }
         else {
             Text("Saved").foregroundStyle(RemileStyle.secondaryInk)
                 .help(live.lastConfirmedAt.map { "Saved on this Mac. Automatic Git sync. Last remote confirmation " + $0.formatted(date: .omitted, time: .standard) + "." }
                       ?? "Saved on this Mac. Connecting to Overleaf automatically.")
         }
     }
-    private func changeMode(_ online: Bool) {
-        OverleafSyncPreference.choose(online, for: connection.id)
-        Task {
-            if online { await live.start(project: project, library: library, connection: connection) }
-            else { await live.stop() }
-        }
-    }
+
 }
 
 struct OverleafComparison: View {

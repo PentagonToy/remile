@@ -85,7 +85,7 @@ enum OverleafGit {
         }
     }
     struct Transfer: Sendable {
-        enum Phase: String { case fetch, push, confirm }
+        enum Phase: String { case fetch, verify, push, confirm }
         let phase: Phase
         let milliseconds: Int
         let succeeded: Bool
@@ -106,6 +106,37 @@ enum OverleafGit {
         let result: String
         let conflict: Bool
         var id: String { path }
+    }
+    static func restoresOlderTree(_ commit: String, than remote: String, at root: URL) throws -> Bool {
+        let trees = try run(["show", "-s", "--format=%T", commit, remote], at: root).text.split(separator: "\n")
+        guard trees.count == 2, trees[0] != trees[1] else { return false }
+        let history = try run(["log", "--format=%T", remote], at: root).text
+        return history.split(separator: "\n").contains(trees[0])
+    }
+    static func refreshCache(_ connection: OverleafConnection, root: URL, transport: String?, record: RecordTransfer?) throws -> Bool {
+        let branch = "refs/heads/" + connection.branch
+        let checkedOut = try run(["symbolic-ref", "--quiet", "HEAD"], at: root, allowFailure: true)
+        guard checkedOut.text.trimmingCharacters(in: .newlines) == branch else {
+            throw Failure("Open the connected Overleaf branch before syncing.")
+        }
+        try excludePrivateFiles(root)
+        let remote = transport ?? connection.remote
+        let options = remote.hasPrefix("/") ? ["-c", "protocol.file.allow=always"] : []
+        try transfer(.fetch, options + ["fetch", "--no-tags", remote, branch], at: root, credential: connection.profileID, record: record)
+        let target = try run(["rev-parse", "--verify", "FETCH_HEAD^{commit}"], at: root).text.trimmingCharacters(in: .newlines)
+        let current = try head(root)
+        let dirty = try !run(["status", "--porcelain", "--untracked-files=normal"], at: root).data.isEmpty
+        if !dirty && current == target { return false }
+        let trees = try run(["rev-parse", current + "^{tree}", target + "^{tree}"], at: root).text.split(separator: "\n")
+        guard trees.count == 2 else { throw Failure("Could not verify the Overleaf version.") }
+        let needsReload = dirty || trees[0] != trees[1]
+        if needsReload {
+            _ = try run(["reset", "--hard", target], at: root)
+            _ = try run(["clean", "-fd"], at: root)
+        } else {
+            _ = try run(["reset", "--mixed", target], at: root)
+        }
+        return needsReload
     }
     struct Review: Sendable {
         let id = UUID()

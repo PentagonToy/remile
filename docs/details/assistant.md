@@ -30,7 +30,7 @@ Document passages are treated as evidence rather than instructions. Source edits
 
 ## Work offline
 
-Work offline is an app-wide switch in General settings and the document toolbar. It pauses ChatGPT, Overleaf, update checks and TeX package lookups, cancelling registered network work. Local editing, compilation, keyword search and available Apple Intelligence remain usable. Turning it off retains provider and per-project Online preferences.
+Work offline is an app-wide switch in General settings and the document toolbar. It pauses ChatGPT, Overleaf, update checks and TeX package lookups, cancelling registered network work. Local project editing, compilation, keyword search and available Apple Intelligence remain usable. Overleaf editing resumes after sync reconnects.
 
 This switch controls remile.’s network requests. macOS services, cloud storage providers and already transmitted data remain outside its scope.
 

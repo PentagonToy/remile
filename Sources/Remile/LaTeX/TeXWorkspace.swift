@@ -34,9 +34,14 @@ struct TeXWorkspace: View {
         VStack(spacing: 0) {
             toolbar
             Divider()
-            lifecycleContent
-            TeXFileTabs(project: project, notice: freeOverleaf ? "Overleaf Free · Git sync unavailable" : nil) {
-                presentation.review = false; presentation.files = true; presentation.paneReset = UUID()
+            if project.overleafEditingLocked {
+                ContentUnavailableView("Waiting for Overleaf", systemImage: "cloud", description: Text("Connect and sync to open this project."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                lifecycleContent
+                TeXFileTabs(project: project, notice: freeOverleaf ? "Overleaf Free · Git sync unavailable" : nil) {
+                    presentation.review = false; presentation.files = true; presentation.paneReset = UUID()
+                }
             }
         }.focusedSceneValue(\.workspaceActions, WorkspaceActions(ask: { project.showsAssistant.toggle() }, references: { presentation.references = true }, restorePanes: { presentation.paneReset = UUID() }, logs: toggleLogs, find: { presentation.pane = "Source"; editor.find($0) }, complete: { presentation.pane = "Source"; editor.complete() }, nextTab: project.openFiles.count > 1 ? { project.cycleFileTab(forward: true) } : nil, previousTab: project.openFiles.count > 1 ? { project.cycleFileTab(forward: false) } : nil))
         .font(RemileType.control).background(RemileStyle.background).navigationTitle(project.displayName + (project.dirty ? " •" : ""))
@@ -111,7 +116,7 @@ struct TeXWorkspace: View {
             editor.proofreadRequested = { [weak writing = writing, weak editor = editor] range, view in guard let editor else { return }; writing?.proofread(range, in: view, editor: editor) }
             editor.dismissWriting = { [weak writing = writing] in writing?.dismissSuggestion() }
             project.editSource = { [weak editor = editor, weak project = project, weak state = presentation, size = CGFloat(fontSize)] file, before, after, name, reveal in
-                guard let project else { return false }
+                guard let project, !project.overleafEditingLocked else { return false }
                 let view = editor?.textView
                 if !reveal && (file != project.selected || view?.window == nil) {
                     return project.editBackgroundBuffer(file: file, before: before, after: after, name: name, undo: view?.undoManager)

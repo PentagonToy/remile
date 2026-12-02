@@ -451,21 +451,24 @@ final class HomeModel: ObservableObject {
     }
     private func openTeXProject(_ root: URL) {
         if let current = texProject, current.root.path == root.standardizedFileURL.path { overleaf.browsing = false; return }
+        let connection = overleaf.connection(for: root)
+        if connection != nil, RemileWindows.shared.focusOpenTeXProject(root) { return }
         if let warm = overleaf.takeWarmProject(root) {
             guard reader.close(), closeTeX() else { _ = overleaf.retainWarmProject(warm); return }
+            warm.liveWorkspace.reopen()
             texProject = warm; overleaf.browsing = false; recordRecent(warm.root)
-            if warm.pdf == nil && !warm.compileFailed { warm.compile() }; return
+            return
         }
-        do { let connection = overleaf.connection(for: root)
+        do {
             let marks = connection.map { EditorEditMarks.Shared(root: StorageLocation.root(), machine: StorageLocation.machineID(), project: $0.projectID) }
-            let project = try TeXProject(root, historyEnabled: connection == nil, displayName: connection?.name, sharedEditMarks: marks)
+            let project = try TeXProject(root, historyEnabled: connection == nil, displayName: connection?.name, sharedEditMarks: marks, waitForOverleaf: connection != nil)
             guard reader.close(), closeTeX() else { return }; texProject = project; overleaf.browsing = false
             if let connection { project.renameConnectedProject = { [weak library = overleaf] name in
                 guard let library else { throw OverleafProjectRename.Failure.unavailable }
                 try await library.renameProject(connection.id, to: name)
             } }
             project.renamedRoot = { [weak self] old, new in self?.recent.removeAll { $0 == old }; self?.recordRecent(new) }
-            recordRecent(project.root); project.compile() }
+            recordRecent(project.root); if connection == nil { project.compile() } }
         catch { self.error = "Unable to open LaTeX project: " + error.localizedDescription }
     }
     func refreshReviewedTeX(_ root: URL) {

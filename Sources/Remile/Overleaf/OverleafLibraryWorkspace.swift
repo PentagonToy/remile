@@ -1,4 +1,3 @@
-import CoreTransferable
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -11,9 +10,11 @@ struct OverleafLibraryWorkspace: View {
     let didRemove: (URL) -> Void
     @StateObject private var state = Presentation()
     @State private var tagDropTarget: String?
+    @State private var draggedProject: ProjectDrag?
     @FocusState private var projectFocus: String?
     private static let destinationFocus = "project-destination"
     private static let clipboardType = UTType(exportedAs: "local.remile.overleaf-clipboard", conformingTo: .data)
+    private static let projectDragType = UTType(exportedAs: "local.remile.overleaf-project-drag", conformingTo: .data)
     private final class Presentation: ObservableObject {
         @Published var query = ""
         @Published var selectedTag = "folders"
@@ -58,14 +59,15 @@ struct OverleafLibraryWorkspace: View {
         var id: String { profile.uuidString + "/" + projectID }
     }
 
-    private struct ProjectDrag: Codable, Transferable {
+    struct ProjectDrag: Codable {
         let profile: UUID
         let projectID: String
         let sourceTag: String?
 
-        static var transferRepresentation: some TransferRepresentation {
-            CodableRepresentation(contentType: UTType(exportedAs: "local.remile.overleaf-project-drag", conformingTo: .data))
-                .visibility(.ownProcess)
+        func canDrop(into destination: String, on account: UUID, tags: [String]?) -> Bool {
+            guard profile == account, let tags, sourceTag != destination else { return false }
+            if let sourceTag { return tags.contains(sourceTag) }
+            return !tags.contains(destination)
         }
     }
 
@@ -366,43 +368,70 @@ struct OverleafLibraryWorkspace: View {
         .contextMenu { newTagAction(account) }
     }
     private func sidebarTag(_ folder: TagFolder, projects: [Card]) -> some View {
-        tagButton(folder.tag.name, id: folder.id, count: folder.count, color: OverleafTagMark.tint(folder.tag.color))
-            .overlay {
-                if tagDropTarget == folder.id {
-                    RoundedRectangle(cornerRadius: 6).strokeBorder(RemileStyle.accent).allowsHitTesting(false)
-                }
-            }
-            .dropDestination(for: ProjectDrag.self) { items, _ in
-                guard let drag = items.first, items.count == 1, drag.profile == folder.profile,
-                      canEditMetadata(folder.profile), state.projectOperation == nil,
-                      let item = projects.first(where: { $0.profile == drag.profile && $0.projectID == drag.projectID }),
-                      let tags = item.tags, drag.sourceTag != folder.id else { return false }
-                if let source = drag.sourceTag {
-                    guard tags.contains(where: { $0.id == source }) else { return false }
-                } else {
-                    guard !tags.contains(where: { $0.id == folder.id }) else { return false }
-                }
-                transferProject(item.projectID, into: folder, removing: drag.sourceTag)
-                return true
-            } isTargeted: { targeted in
-                if targeted && canEditMetadata(folder.profile) && state.projectOperation == nil {
+        let targeted = tagDropTarget == folder.id
+        let eligible = draggedProject.map { canDrop($0, into: folder, projects: projects) } ?? false
+        let highlight = targeted && eligible
+        return tagButton(folder.tag.name, id: folder.id, count: folder.count,
+                         color: OverleafTagMark.tint(folder.tag.color), targeted: highlight)
+            .animation(animations && !reduceMotion ? RemileMotion.feedback : nil, value: highlight)
+            .onDrop(of: [Self.projectDragType], isTargeted: Binding(get: { targeted }, set: { targeted in
+                if targeted {
                     tagDropTarget = folder.id
                 } else if tagDropTarget == folder.id {
                     tagDropTarget = nil
+                }
+            })) { providers in
+                guard eligible else { return false }
+                return receiveProjectDrag(providers) { drag in
+                    guard canDrop(drag, into: folder, projects: projects) else { return }
+                    transferProject(drag.projectID, into: folder, removing: drag.sourceTag)
                 }
             }
             .contextMenu { tagActions(folder) }
     }
 
-    private func tagButton(_ name: String, id: String, count: Int, color: Color? = nil, selected: Bool = false) -> some View {
-        Button { selectFolder(id) } label: {
+    private func canDrop(_ drag: ProjectDrag, into folder: TagFolder, projects: [Card]) -> Bool {
+        guard canEditMetadata(folder.profile), state.projectOperation == nil,
+              let item = projects.first(where: { $0.profile == drag.profile && $0.projectID == drag.projectID }) else { return false }
+        return drag.canDrop(into: folder.id, on: folder.profile, tags: item.tags?.map(\.id))
+    }
+
+    private func receiveProjectDrag(_ providers: [NSItemProvider], perform: @escaping @MainActor (ProjectDrag) -> Void) -> Bool {
+        guard providers.count == 1, let provider = providers.first else { return false }
+        provider.loadDataRepresentation(forTypeIdentifier: Self.projectDragType.identifier) { data, _ in
+            guard let data, let drag = try? JSONDecoder().decode(ProjectDrag.self, from: data) else { return }
+            Task { @MainActor in
+                draggedProject = nil
+                tagDropTarget = nil
+                perform(drag)
+            }
+        }
+        return true
+    }
+
+    private func tagButton(_ name: String, id: String, count: Int, color: Color? = nil, selected: Bool = false, targeted: Bool = false) -> some View {
+        let isSelected = selected || state.selectedTag == id
+        let shape = RoundedRectangle(cornerRadius: RemileRadius.control)
+        return Button { selectFolder(id) } label: {
             HStack(spacing: RemileControl.spacing) {
                 if let color { Capsule().fill(color).frame(width: 3, height: 18) }
                 Text(name).lineLimit(1)
                 Spacer(minLength: 4)
                 Text("\(count)").font(RemileType.caption).foregroundStyle(RemileStyle.secondaryInk)
-            }.padding(10).contentShape(Rectangle()).background((selected || state.selectedTag == id) ? RemileStyle.accent.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 6))
-        }.buttonStyle(.plain).accessibilityValue(selected || state.selectedTag == id ? "Selected" : "")
+                    .opacity(targeted ? 0 : 1)
+                    .overlay {
+                        SymbolIcon(systemName: "arrow.down")
+                            .foregroundStyle(RemileStyle.accent)
+                            .opacity(targeted ? 1 : 0)
+                            .accessibilityHidden(true)
+                    }
+            }
+            .padding(10)
+            .background(RemileStyle.accent.opacity(targeted ? 0.26 : isSelected ? 0.14 : 0), in: shape)
+            .overlay { shape.strokeBorder(RemileStyle.accent, lineWidth: 2).opacity(targeted ? 1 : 0).allowsHitTesting(false) }
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .accessibilityValue(targeted ? "Drop project here" : isSelected ? "Selected" : "")
     }
     private func projectList(_ visible: [Card], folders: [TagFolder], destination: TagFolder?, untaggedCount: Int, hasProjects: Bool, showFolders: Bool, account: OverleafLibrary.Account?) -> some View {
         GeometryReader { geometry in
@@ -495,6 +524,8 @@ struct OverleafLibraryWorkspace: View {
 
     private func selectFolder(_ id: String) {
         if id == "folders" { state.query = "" }
+        draggedProject = nil
+        tagDropTarget = nil
         state.selectedTag = id
         state.selection = nil
         projectFocus = Self.destinationFocus
@@ -760,9 +791,7 @@ struct OverleafLibraryWorkspace: View {
     }
 
     @ViewBuilder private func actions(_ item: Card, visible: [Card]) -> some View {
-        if item.local != nil || canConnect {
-            Button("Open") { activate(item, openAfterDownload: true) }.disabled(library.busy)
-        }
+        Button("Open") { activate(item) }.disabled(library.busy || !canConnect)
         Button("Rename…") { state.renameDraft = item.name; state.renaming = item }
             .disabled(!canEditMetadata(item.profile))
         Button("Edit Tags…") { state.editingTags = item }.disabled(!canEditMetadata(item.profile))
@@ -787,9 +816,6 @@ struct OverleafLibraryWorkspace: View {
             Divider()
             Button("Free Up Space…") { manageSpace(project) }
                 .disabled(library.busy || !canConnect || project.liveOnly == true)
-        } else {
-            Button("Download for Offline Use") { activate(item, openAfterDownload: false) }
-                .disabled(library.busy || !canConnect)
         }
         if let url = URL(string: "https://www.overleaf.com/project/" + item.projectID), canConnect {
             Button("Open in Overleaf") { NSWorkspace.shared.open(url) }
@@ -865,15 +891,27 @@ struct OverleafLibraryWorkspace: View {
 
     @ViewBuilder private func card(_ item: Card, visible: [Card]) -> some View {
         let drag = ProjectDrag(profile: item.profile, projectID: item.projectID, sourceTag: sourceTag(item))
-        let content = cardContent(item).contextMenu { actions(item, visible: visible) }.draggable(drag)
+        let content = cardContent(item).contextMenu { actions(item, visible: visible) }.onDrag {
+            guard let data = try? JSONEncoder().encode(drag) else { return NSItemProvider() }
+            draggedProject = drag
+            tagDropTarget = nil
+            let provider = NSItemProvider()
+            provider.registerDataRepresentation(forTypeIdentifier: Self.projectDragType.identifier, visibility: .ownProcess) { complete in
+                complete(data, nil)
+                return nil
+            }
+            return provider
+        }
         if let project = item.local {
-            content.dropDestination(for: ProjectDrag.self) { items, _ in
-                guard let drag = items.first, items.count == 1, drag.profile == item.profile,
-                      let source = library.projects.first(where: {
-                          $0.profileID == drag.profile && $0.projectID == drag.projectID
-                      }) else { return false }
-                sort = "Manual"
-                return library.moveProject(source.id, before: project.id)
+            content.onDrop(of: [Self.projectDragType], isTargeted: nil) { providers in
+                receiveProjectDrag(providers) { drag in
+                    guard drag.profile == item.profile, drag.projectID != item.projectID,
+                          let source = library.projects.first(where: {
+                              $0.profileID == drag.profile && $0.projectID == drag.projectID
+                          }) else { return }
+                    sort = "Manual"
+                    library.moveProject(source.id, before: project.id)
+                }
             }
         } else { content }
     }
@@ -882,7 +920,7 @@ struct OverleafLibraryWorkspace: View {
         let labels = item.tags ?? []
         let selected = selectedProjectID == item.id
         let cut = state.clipboard?.cut == true && state.clipboard?.profile == item.profile && state.clipboard?.projectID == item.projectID && state.clipboard?.data == clipboardData
-        let status = state.downloading == item.id ? "Downloading…" : item.local == nil ? "Cloud only" : "On this Mac"
+        let status = state.downloading == item.id ? "Downloading…" : item.local == nil ? "Cloud only" : "Cached on this Mac"
         return HStack(alignment: listLayout ? .center : .top, spacing: RemileControl.spacing) {
             OverleafTagMark(tags: labels)
             VStack(alignment: .leading, spacing: 6) {
@@ -923,7 +961,7 @@ struct OverleafLibraryWorkspace: View {
         }
         .opacity(cut ? 0.70 : 1)
         .contentShape(Rectangle())
-        .onTapGesture(count: 2) { selectProject(item); activate(item, openAfterDownload: true) }
+        .onTapGesture(count: 2) { selectProject(item); activate(item) }
         .simultaneousGesture(TapGesture().onEnded { selectProject(item) })
         .focusable()
         .focused($projectFocus, equals: item.id)
@@ -935,14 +973,14 @@ struct OverleafLibraryWorkspace: View {
             prepareDuplicate(item)
             return .handled
         }
-        .onKeyPress(.return) { selectProject(item); activate(item, openAfterDownload: true); return .handled }
+        .onKeyPress(.return) { selectProject(item); activate(item); return .handled }
         .onKeyPress(.space) { selectProject(item); return .handled }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(([item.name, item.account] + labels.map(\.name)).joined(separator: ", "))
         .accessibilityValue(status)
         .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
         .accessibilityAction { selectProject(item) }
-        .accessibilityAction(named: "Open Project") { selectProject(item); activate(item, openAfterDownload: true) }
+        .accessibilityAction(named: "Open Project") { selectProject(item); activate(item) }
         .help(item.name)
     }
 
@@ -959,14 +997,14 @@ struct OverleafLibraryWorkspace: View {
         }.foregroundStyle(RemileStyle.secondaryInk)
     }
 
-    private func activate(_ item: Card, openAfterDownload: Bool) {
+    private func activate(_ item: Card) {
         guard !library.busy, state.downloading == nil else { return }
-        if let project = item.local {
-            open(library.root(project))
+        guard canConnect else {
+            library.error = "Connect to the internet to open this project."
             return
         }
-        guard canConnect else {
-            library.error = "Connect to the internet to download this project."
+        if let project = item.local {
+            open(library.root(project))
             return
         }
         guard library.allowsGit(item.profile) else {
@@ -983,7 +1021,7 @@ struct OverleafLibraryWorkspace: View {
             defer { state.downloading = nil }
             await library.connect(url: "https://www.overleaf.com/project/" + item.projectID, name: item.name, account: item.account, token: "", profile: item.profile)
             library.rememberTags(library.catalogue[item.profile] ?? [], profile: item.profile)
-            if openAfterDownload, library.browsing, library.error == nil,
+            if library.browsing, library.error == nil,
                let project = library.projects.first(where: { $0.profileID == item.profile && $0.projectID == item.projectID }) {
                 open(library.root(project))
             }

@@ -2,8 +2,10 @@
 
 ## Unreleased
 
+- Open Overleaf projects from the latest remote version. remile reuses an up-to-date cache and discards unpublished changes left in the cache from a previous session.
+- Choose **Work offline** to sync pending edits before leaving Overleaf. If the connection drops, remile retries and offers a return to the workspace once your edits are confirmed.
 - Move remile Storage from one setting and see a confirmation after the location changes. On another Mac, choose **Open Existing Folder…** once to connect both. Open Reference PDFs as needed while the cloud provider downloads them.
-- Drag an Overleaf project to a sidebar tag to add it or move it from the current tag.
+- Drag a project card from an Overleaf tag to another tag in the sidebar to move it. Drag from **All projects** to add a tag. An eligible destination lights up and shows a drop arrow.
 - Keep the review highlight when revising an agent-edited passage.
 
 - Right-click a LaTeX project title or an Overleaf library item to rename it. Overleaf renames update both Overleaf and remile after confirmation. The editor title adapts to the window width.

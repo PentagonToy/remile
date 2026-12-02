@@ -29,8 +29,12 @@ struct NetworkAccessScope: ViewModifier {
 }
 struct OfflineModeButton: View {
     @ObservedObject private var network = NetworkAccessState.shared
+    var requestOffline: (() -> Void)?
     var body: some View {
-        Button { network.setOffline(!network.offline) } label: { SymbolIcon(systemName: "airplane") }
+        Button {
+            if !network.offline, let requestOffline { requestOffline() }
+            else { network.setOffline(!network.offline) }
+        } label: { SymbolIcon(systemName: "airplane") }
             .font(.system(size: 15, weight: .regular)).frame(width: 32, height: 32).buttonStyle(.plain)
             .foregroundStyle(network.offline ? RemileStyle.accent : RemileStyle.ink.opacity(0.65))
             .accessibilityLabel(network.offline ? "Turn off offline mode" : "Work offline")

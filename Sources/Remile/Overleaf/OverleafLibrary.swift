@@ -48,8 +48,10 @@ import Network
     var syncRevision = 0
     let directory: URL
     private let connectionNoticeDefaults: UserDefaults
-    init(directory: URL? = nil, connectionNoticeDefaults: UserDefaults = .standard) {
+    private let networkAccess: NetworkAccessGate
+    init(directory: URL? = nil, connectionNoticeDefaults: UserDefaults = .standard, networkAccess: NetworkAccessGate = NetworkAccess.gate) {
         self.connectionNoticeDefaults = connectionNoticeDefaults
+        self.networkAccess = networkAccess
         self.directory = directory ?? Self.defaultDirectory
         do { try OverleafAccountEdit.recover(under: self.directory) } catch { self.error = error.localizedDescription }
         if let data = try? Data(contentsOf: self.directory.appendingPathComponent("projects.json")), let saved = try? JSONDecoder().decode([OverleafConnection].self, from: data) { projects = saved }
@@ -65,7 +67,16 @@ import Network
             }
         }
         for project in projects { if let date = UserDefaults.standard.object(forKey: "overleaf.synced." + project.id.uuidString) as? Date { syncedAt[project.id] = date } }
-        policyObserver = NotificationCenter.default.addObserver(forName: NetworkAccessGate.changed, object: NetworkAccess.gate, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.objectWillChange.send() } }
+        policyObserver = NotificationCenter.default.addObserver(forName: NetworkAccessGate.changed, object: networkAccess, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.networkAccess.offline {
+                    if self.browsing { self.browsing = false }
+                    if self.presented { self.presented = false }
+                }
+                self.objectWillChange.send()
+            }
+        }
     }
     deinit { if let policyObserver { NotificationCenter.default.removeObserver(policyObserver) } }
 
@@ -166,6 +177,10 @@ import Network
     func savedAccount(_ label: String) -> OverleafConnection? { projects.first { $0.account == label.trimmingCharacters(in: .whitespacesAndNewlines) } }
     func account(_ label: String) -> Account? { accounts.first { $0.name == label.trimmingCharacters(in: .whitespacesAndNewlines) } }
     func requestConnection(_ action: @escaping () -> Void) {
+        guard !networkAccess.offline, !offlineMode else {
+            error = "Turn off Work Offline to open Overleaf."
+            return
+        }
         guard OverleafConnectionNotice.accepted(in: connectionNoticeDefaults) else {
             pendingConnection = action
             proceedAfterNotice = false
@@ -183,7 +198,7 @@ import Network
         let action = proceedAfterNotice ? pendingConnection : nil
         pendingConnection = nil
         proceedAfterNotice = false
-        action?()
+        if let action { requestConnection(action) }
     }
     func openLibrary(add: Bool = false, from window: NSWindow? = nil) {
         requestConnection { [weak self] in self?.showLibrary(add: add, from: window) }

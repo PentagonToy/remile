@@ -22,6 +22,8 @@ import SwiftUI
     private var ticker: Task<Void, Never>?
     private var scheduledWake: Date?
     private var visible = true
+    @Published private(set) var loadingRemote = true
+    private var reloadAfterInterruptedRefresh = false
     private var generation = UUID()
     private var lastEdit = Date.distantPast
     private var firstEdit: Date?
@@ -39,11 +41,22 @@ import SwiftUI
     private var confirmedRevision = -1
     private var confirmedFileRevision = -1
     var pendingDocumentCount: Int { project.map { $0.editRevision != confirmedRevision || $0.fileRevision != confirmedFileRevision || $0.dirty ? 1 : 0 } ?? 0 }
+    var hasUnconfirmedEdits: Bool {
+        project?.dirty == true || (lastConfirmedAt != nil && pendingDocumentCount > 0)
+    }
+    var connectionRetriesExhausted: Bool { failures >= 3 && !requiresGitReview }
+
+    func finishBeforeOffline() async -> Bool {
+        guard hasUnconfirmedEdits else { return true }
+        guard !loadingRemote, !requiresGitReview, !reviewing else { return false }
+        await retry()
+        return connected && !hasUnconfirmedEdits && issue == nil
+    }
     var automationStatus: [String: Any] {
         let pending = pendingDocumentCount
         return ["transport": "git", "mode": enabled ? "online" : "on-device", "enabled": enabled, "connected": connected, "connecting": connecting,
          "reconnecting": reconnecting, "pendingDocuments": pending, "localSaved": project?.dirty == false,
-         "syncingFiles": syncingFiles, "confirmed": connected && !syncingFiles && pending == 0 && issue == nil,
+         "syncingFiles": syncingFiles, "confirmed": connected && !loadingRemote && !syncingFiles && pending == 0 && issue == nil,
          "lastConfirmedAt": lastConfirmedAt.map { $0.timeIntervalSince1970 } as Any? ?? NSNull(),
          "reviewRequired": requiresGitReview, "issue": issue as Any? ?? NSNull(),
          "schedulerStarts": schedulerStarts, "gitChecks": gitChecks, "nextCheckAt": nextCheck.timeIntervalSince1970,
@@ -51,8 +64,11 @@ import SwiftUI
     }
     func connectVisible(project: TeXProject, library: OverleafLibrary, connection: OverleafConnection) {
         library.watchReachability()
+        if !enabled { requireRemoteCache() }
         self.project = project; self.library = library; self.connection = connection
         visible = true; enabled = true
+        project.overleafEditingLocked = loadingRemote || !library.hasNetwork || library.offlineMode || NetworkAccess.offline
+            || (issue != nil && !requiresGitReview)
         if project.dirty { localSaveDue = Date().addingTimeInterval(1) }
         foregrounded()
     }
@@ -82,6 +98,19 @@ import SwiftUI
         visible = value
         if value { foregrounded() }
         else { ticker?.cancel(); ticker = nil; scheduledWake = nil }
+    }
+    func reopen() {
+        lastAttempt = .distantPast
+        requireRemoteCache()
+        setVisible(true)
+    }
+    private func requireRemoteCache() {
+        generation = UUID()
+        loadingRemote = true
+        connected = false
+        requiresGitReview = false; issue = nil; retryConflictAfterRevision = nil
+        firstEdit = nil; localSaveDue = nil; nextCheck = .distantPast
+        project?.overleafEditingLocked = true
     }
     func foregrounded() {
         guard visible, enabled else { return }
@@ -156,14 +185,15 @@ import SwiftUI
         guard enabled, visible, !connecting, (!reviewing || force), let project, let library, let connection else { return }
         // Local saving uses the same sleeper, independently of remote cadence.
         // Never change disk files while a Git snapshot is being prepared.
-        if project.dirty, let due = localSaveDue {
+        if !loadingRemote, project.dirty, let due = localSaveDue {
             guard force || Date() >= due else { return }
             guard project.save() else { localSaveDue = Date().addingTimeInterval(30); return }
             localSaveDue = nil
         }
         guard !requiresGitReview else { return }
         guard !library.offlineMode, !NetworkAccess.offline, library.hasNetwork else {
-            connected = false; reconnecting = true; pauseReason = "Saved locally · offline"; return
+            project.overleafEditingLocked = true
+            connected = false; reconnecting = true; pauseReason = "Offline"; return
         }
         guard library.allowsGit(connection) else {
             issue = "This local copy needs a Git connection. Add its project link with a Git token; the existing files are kept."
@@ -182,17 +212,40 @@ import SwiftUI
             let lease = try library.writerLease(connection)
             library.liveOwned.insert(connection.id)
             defer { library.liveOwned.remove(connection.id); withExtendedLifetime(lease) {} }
-            try await project.refreshFileTree()
-            try active(epoch)
-            guard project.save() else { throw OverleafGit.Failure("Save the project before syncing.") }
             if allowKeychainApproval, transport == nil {
                 _ = try await Self.background { try OverleafCredential.read(connection.profileID, interactive: true) }
                 try active(epoch)
             }
             let root = project.root, folder = library.directory.appendingPathComponent("GitSyncRecovery")
+            let transport = self.transport
+            if loadingRemote {
+                gitChecks += 1
+                let reload = reloadAfterInterruptedRefresh
+                reloadAfterInterruptedRefresh = true
+                let (changed, transfers) = try await Self.background {
+                    var transfers: [OverleafGit.Transfer] = []
+                    let changed = try OverleafGit.refreshCache(connection, root: root, transport: transport) { transfers.append($0) }
+                    // A previous launch's outgoing commit must never be retried on open.
+                    try OverleafSyncRecovery.finishReviewed(connection, root: root, recovery: folder, keepPending: false)
+                    return (changed, transfers)
+                }
+                try active(epoch)
+                if changed || reload || project.dirty || project.buffers.isEmpty { try project.reloadReviewedFiles(discardUnsaved: true) }
+                reloadAfterInterruptedRefresh = false
+                lastGitTransfers = transfers
+                loadingRemote = false; project.overleafEditingLocked = false
+                connected = true; reconnecting = false; issue = nil
+                lastConfirmedAt = Date(); confirmedRevision = project.editRevision; confirmedFileRevision = project.fileRevision
+                firstEdit = nil; localSaveDue = nil; recoveryDirectory = nil; library.markSynced(connection.id)
+                scheduleAfterSync(remoteChanged: changed, installed: changed)
+                if changed || reload || project.pdf == nil { project.compile() }
+                return
+            }
+            try await project.refreshFileTree()
+            try active(epoch)
+            guard project.save() else { throw OverleafGit.Failure("Save the project before syncing.") }
             recoveryDirectory = folder
             let revision = project.editRevision, fileRevision = project.fileRevision
-            let transport = self.transport
             gitChecks += 1
             let (attempt, transfers) = try await Self.background {
                 var transfers: [OverleafGit.Transfer] = []
@@ -207,6 +260,7 @@ import SwiftUI
             let prepared = outcome.prepared
             if prepared.review.changes.isEmpty && !prepared.resumed {
                 connected = true; reconnecting = false; issue = nil
+                project.overleafEditingLocked = false
                 lastConfirmedAt = Date(); confirmedRevision = revision; confirmedFileRevision = fileRevision; library.markSynced(connection.id)
                 if pendingDocumentCount == 0 { firstEdit = nil }
                 scheduleAfterSync(remoteChanged: outcome.remoteChanged, installed: false)
@@ -218,6 +272,7 @@ import SwiftUI
             try await Self.background { try OverleafGitSync.advanceLocalBase(prepared) }
             try active(epoch)
             connected = true; reconnecting = false; issue = nil
+            project.overleafEditingLocked = false
             confirmedRevision = revision; lastConfirmedAt = Date(); library.markSynced(connection.id)
             if installed.matchesRemote && project.editRevision == installed.editRevision && project.fileRevision == installed.fileRevision {
                 confirmedRevision = installed.editRevision; confirmedFileRevision = installed.fileRevision; firstEdit = nil
@@ -226,6 +281,10 @@ import SwiftUI
             try await Self.background { try OverleafSyncRecovery.finish(prepared) }
             recoveryDirectory = nil
         } catch is CancellationError { connected = false }
+        catch is OverleafGitSync.OlderSnapshot {
+            guard generation == epoch else { return }
+            requireRemoteCache()
+        }
         catch is OverleafGit.SnapshotChanged {
             guard generation == epoch else { return }
             connected = false; reconnecting = true; issue = nil; failures = 0
@@ -239,7 +298,8 @@ import SwiftUI
             retryConflictAfterRevision = canRetry ? (project.editRevision, project.fileRevision) : nil
             requiresGitReview = (error as? OverleafSource.Failure) == .conflict || error is OverleafGitSync.ReviewRequired || issue?.contains("Review changes") == true
             reconnecting = !requiresGitReview
-            pauseReason = requiresGitReview ? "Review needed" : "Saved locally · sync delayed"
+            if !requiresGitReview { project.overleafEditingLocked = true }
+            pauseReason = requiresGitReview ? "Review needed" : "Sync delayed"
             failures = min(failures + 1, 6)
             let now = Date()
             if let delay = (error as? OverleafGit.Failure)?.retryAfter { serverRetryAt = max(serverRetryAt, now.addingTimeInterval(delay)) }
@@ -279,6 +339,7 @@ import SwiftUI
     }
     func suspend() async {
         ticker?.cancel(); ticker = nil; scheduledWake = nil; generation = UUID(); connected = false; reconnecting = enabled
+        project?.overleafEditingLocked = true
         if project?.dirty == true { startTicker() }
     }
     func networkChanged() async {
@@ -340,7 +401,7 @@ import SwiftUI
         try await service.acceptChange(document: change.documentID, change: change.changeID)
     }
     func reviewGit() async {
-        guard let project, let library, let connection else { return }
+        guard !loadingRemote, let project, let library, let connection else { return }
         await stop()
         await library.check(connection, save: project.save)
         enabled = true; requiresGitReview = library.review != nil

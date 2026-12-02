@@ -127,19 +127,27 @@ enum OverleafSyncRecovery {
     static func finish(_ prepared: OverleafGitSync.Prepared) throws {
         try finishReviewed(prepared.review.connection, root: prepared.review.root, recovery: prepared.recovery.deletingLastPathComponent())
     }
-    static func finishReviewed(_ connection: OverleafConnection, root: URL, recovery: URL) throws {
+    static func finishReviewed(_ connection: OverleafConnection, root: URL, recovery: URL, keepPending: Bool = true) throws {
         let url = receipt(connection, recovery: recovery)
         let stage = stage(connection, recovery: recovery)
         let pending = try OverleafGit.run(["rev-parse", "--verify", pendingReference], at: root, allowFailure: true)
+        let manager = FileManager.default
+        let hasReceipt = manager.fileExists(atPath: url.path)
+        let hasStage = manager.fileExists(atPath: stage.path)
+        guard pending.status == 0 || hasReceipt || hasStage else { return }
         let head = pending.text.trimmingCharacters(in: .whitespacesAndNewlines)
         if pending.status == 0, validObject(head) {
-            let commands = "start\ncreate " + reference() + " " + head + "\ndelete " + pendingReference + " " + head + "\nprepare\ncommit\n"
-            _ = try OverleafGit.run(["update-ref", "--stdin"], at: root, input: Data(commands.utf8))
+            if keepPending {
+                let commands = "start\ncreate " + reference() + " " + head + "\ndelete " + pendingReference + " " + head + "\nprepare\ncommit\n"
+                _ = try OverleafGit.run(["update-ref", "--stdin"], at: root, input: Data(commands.utf8))
+            } else {
+                _ = try OverleafGit.run(["update-ref", "-d", pendingReference, head], at: root)
+            }
         }
         // Remove the receipt first: a crash during cleanup leaves only a reproducible preparation.
-        if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
-        if FileManager.default.fileExists(atPath: stage.path) { try FileManager.default.removeItem(at: stage) }
-        try trimReferences(at: root)
+        if hasReceipt { try manager.removeItem(at: url) }
+        if hasStage { try manager.removeItem(at: stage) }
+        if keepPending { try trimReferences(at: root) }
     }
     static func isManagedReference(_ name: String) -> Bool {
         let prefix = "refs/remile/git-recovery/"

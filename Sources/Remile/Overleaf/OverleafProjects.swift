@@ -231,7 +231,7 @@ struct OverleafProjects: View {
         let projectName = byLink ? name : item?.name ?? ""
         Task {
             await library.connect(url: projectURL, name: projectName, account: account.name, token: "")
-            if library.error == nil {
+            if online, !library.offlineMode, library.error == nil {
                 if !loading { library.rememberTags(catalogue, profile: account.id) }
                 library.presented = false
                 library.browsing = true

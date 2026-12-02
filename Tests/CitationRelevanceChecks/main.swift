@@ -97,12 +97,6 @@ Task { @MainActor in
         project.updateBuffer("introduction.tex", to: "Unsaved local edit")
         do { try project.reloadReviewedFiles(); check(false, "Unsaved buffer was discarded") }
         catch { check(project.buffers["introduction.tex"] == "Unsaved local edit", "Review refresh preserves new unsaved edits") }
-        let modeStore = UserDefaults(suiteName: "remile.overleaf-mode-test." + UUID().uuidString)!, connectionID = UUID()
-        check(OverleafSyncPreference.live(connectionID, store: modeStore), "New Overleaf projects prefer Live")
-        OverleafSyncPreference.choose(false, for: connectionID, store: modeStore)
-        check(!OverleafSyncPreference.live(connectionID, store: modeStore), "An explicit Private choice is remembered")
-        OverleafSyncPreference.choose(true, for: connectionID, store: modeStore)
-        check(OverleafSyncPreference.live(connectionID, store: modeStore), "A later Live choice is remembered")
         print("Passed \(count) citation relevance session checks. No UI or network operations.")
         exit(0)
     } catch { fputs("\(error)\n", stderr); exit(1) }

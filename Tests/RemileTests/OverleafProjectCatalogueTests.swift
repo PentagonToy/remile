@@ -3,6 +3,21 @@ import XCTest
 @testable import Remile
 
 final class OverleafProjectCatalogueTests: XCTestCase {
+    func testProjectDragDistinguishesMovesFromAdds() {
+        let account = UUID()
+        let projectID = String(repeating: "a", count: 24)
+        let move = OverleafLibraryWorkspace.ProjectDrag(profile: account, projectID: projectID, sourceTag: "A")
+        XCTAssertTrue(move.canDrop(into: "B", on: account, tags: ["A"]))
+        XCTAssertTrue(move.canDrop(into: "B", on: account, tags: ["A", "B"]))
+        XCTAssertFalse(move.canDrop(into: "A", on: account, tags: ["A"]))
+        XCTAssertFalse(move.canDrop(into: "B", on: account, tags: ["B"]))
+        XCTAssertFalse(move.canDrop(into: "B", on: UUID(), tags: ["A"]))
+        let add = OverleafLibraryWorkspace.ProjectDrag(profile: account, projectID: projectID, sourceTag: nil)
+        XCTAssertTrue(add.canDrop(into: "B", on: account, tags: ["A"]))
+        XCTAssertFalse(add.canDrop(into: "B", on: account, tags: ["B"]))
+        XCTAssertFalse(add.canDrop(into: "B", on: account, tags: nil))
+    }
+
     @MainActor func testPaletteMapsOverleafColorsAndValidatesColorEditing() throws {
         typealias Palette = OverleafTagMark.PaletteColor
         XCTAssertEqual(Palette(overleaf: "#43a7f0"), .sky)
@@ -160,6 +175,32 @@ final class OverleafProjectCatalogueTests: XCTestCase {
 
         XCTAssertEqual(secondWindow.directory, root)
         XCTAssertEqual(try String(contentsOf: draft, encoding: .utf8), "Review in progress")
+    }
+
+    @MainActor func testWorkOfflineBlocksOverleafEntryAndClosesTheLibrary() throws {
+        let suite = "remile.overleaf-offline-test." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let gate = NetworkAccessGate(defaults: defaults)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let library = OverleafLibrary(directory: root, connectionNoticeDefaults: defaults, networkAccess: gate)
+        var enteredProject = false
+        library.requestConnection { enteredProject = true }
+        XCTAssertTrue(library.connectionNoticePresented)
+        library.respondToConnectionNotice(agree: true)
+        gate.setOffline(true)
+        library.finishConnectionNotice()
+        XCTAssertFalse(enteredProject)
+
+        library.openLibrary()
+        XCTAssertFalse(library.browsing)
+        XCTAssertNotNil(library.error)
+
+        gate.setOffline(false)
+        library.openLibrary()
+        XCTAssertTrue(library.browsing)
+        gate.setOffline(true)
+        XCTAssertFalse(library.browsing)
     }
 
     @MainActor func testCataloguePersistsMetadataWithoutDownloadingProjects() throws {

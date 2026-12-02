@@ -50,7 +50,7 @@ Compile options includes a fresh rebuild and submission comparison. The comparis
 
 Browse account projects in a grid or list. The library shows availability on each card and keeps local labels and manual order for downloaded projects. Open a cloud project to download its files. See the [Overleaf guide](../workspace/overleaf.md) for account setup and disk cleanup.
 
-Online groups local edits and reconciles remote changes through Git. Local stops synchronisation. Both modes retain the local editor, PDF compilation and source navigation. Conflicts keep recovery copies and require review. See [synchronisation](../overleaf-realtime.md).
+remile opens the latest Overleaf version and reuses an up-to-date cache. Editing requires a connection. Changes sync through Git and compile on your Mac. Overlapping edits can require review. See [synchronisation](../overleaf-realtime.md).
 
 Review comments and suggestions use a separate web-session connection. Source updates, including a rejected suggestion's inverse edit, use Git. Git cannot guarantee preservation of server review metadata. Source status and review access remain independent.
 
