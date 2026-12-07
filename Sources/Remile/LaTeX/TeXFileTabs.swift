@@ -65,7 +65,7 @@ struct TeXFileTabs: View {
                 .overlay { TeXFileTabSurface(project: project, file: file, drag: drag, rename: {
                     project.newItemDraft = .init(kind: .rename(file)); showFiles()
                 }) }
-            Button { project.closeFileTab(file) } label: { SymbolIcon(systemName: "xmark").foregroundStyle(.secondary) }
+            Button { project.closeFileTab(file) } label: { SymbolIcon(systemName: "xmark", pointSize: RemileSymbol.detailSize).foregroundStyle(.secondary) }
                 .buttonStyle(RemileToolStyle()).disabled(project.openFiles.count == 1)
                 .accessibilityLabel("Close \((file as NSString).lastPathComponent)")
                 .remileHelp("Close tab. Keep the file and its edits in the project.")

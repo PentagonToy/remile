@@ -37,12 +37,8 @@ struct StorageSetup: View {
                     .foregroundStyle(RemileStyle.secondaryInk).fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: RemileControl.rowSpacing) {
-                choice("On This Mac", enabled: !preparing, action: { dismiss() }) {
-                    SymbolIcon(systemName: "laptopcomputer", slot: RemileControl.toolHit)
-                }
-                choice("iCloud Drive", enabled: iCloud != nil && !preparing, action: connect) {
-                    SymbolIcon(systemName: "icloud", slot: RemileControl.toolHit)
-                }
+                choice("On This Mac", systemName: "laptopcomputer", enabled: !preparing) { dismiss() }
+                choice("iCloud Drive", systemName: "icloud", enabled: iCloud != nil && !preparing, action: connect)
             }
             if preparing {
                 DeferredProgress {
@@ -61,11 +57,11 @@ struct StorageSetup: View {
         .interactiveDismissDisabled(preparing)
     }
 
-    private func choice<Icon: View>(_ title: String, enabled: Bool, action: @escaping () -> Void,
-                                    @ViewBuilder icon: () -> Icon) -> some View {
+    private func choice(_ title: String, systemName: String, enabled: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 8) {
-                icon().font(.system(size: 24)).foregroundStyle(RemileStyle.accent).accessibilityHidden(true)
+                SymbolIcon(systemName: systemName, slot: RemileSymbol.featureSlot, pointSize: RemileSymbol.featureSize)
+                    .foregroundStyle(RemileStyle.accent).accessibilityHidden(true)
                 Text(title).font(RemileType.control.weight(.semibold))
             }
             .foregroundStyle(RemileStyle.ink)

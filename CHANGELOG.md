@@ -2,16 +2,19 @@
 
 ## Unreleased
 
+## 0.3.0 — 7 December 2026
+
 - Filter recent documents and create drafts from Home. Use the same navigation in every workspace and return to the open editor after reading a Search or Reference result.
 - Browse project folders, collections or headings in the LaTeX and Overleaf navigator. Filter the file tree by name or path and open files with a double-click or Return.
 - See whether dropping an Overleaf project will add or move its tag. Return to the library when you close a project opened from there.
+- See clearer workspace and toolbar icons, with larger symbols on Overleaf tag cards and the empty Reference view. The User guide uses a compact remile wordmark.
 - Browse more compact Overleaf cards. Tag names and project counts sit together, and selecting a tag starts its project list at the top.
 - Resize panes from anywhere along their divider. The LaTeX and Overleaf editors give Compile a labelled primary action when space allows.
 - Use a softer, warmer light theme with remile’s gold accent.
 - Find theme, updates, storage and AI in Settings. Editor and search options are under **Advanced**.
 - Resume recent work from Home. The window title follows the active document, and tour highlights fit inside the window.
 - Dismiss the missing-file alert to remove an unavailable local item from Recent. If macOS denies access, choose the file again from the alert.
-- See a consistent remile banner across editor and Reference sidebars. Home pairs the lighthouse with the remile tagline, and Reference gives more room to its library list.
+- Find the lighthouse and remile wordmark at the top of Home, with **Open…** beside **Create**. Editor and Reference sidebars use the same compact banner.
 - Open PDFs directly from Reference’s right-click menu. Project and reference menus put reading and editing actions first. Source menus keep clipboard actions, spelling suggestions and relevant writing tools.
 - Check Overleaf sync from the control beside Compile. Offline status and changes that need review remain visible.
 - Restore local preferences from **Settings → Advanced → Interface**. Documents, accounts and storage stay in place.

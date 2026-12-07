@@ -17,8 +17,7 @@ struct UserGuide: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    RemileBanner().frame(height: 76).accessibilityHidden(true)
-                    Text(RemileBrand.tagline).font(RemileType.callout).foregroundStyle(RemileStyle.secondaryInk)
+                    RemileBanner()
                     VStack(spacing: 0) {
                         workspace("PDF", "doc.richtext", "Read, annotate and copy images or tables.", "workspace/pdf.html")
                         Divider()
@@ -55,7 +54,7 @@ struct UserGuide: View {
                     Text(summary).font(RemileType.small).foregroundStyle(RemileStyle.secondaryInk).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 8)
-                SymbolIcon(systemName: "arrow.up.forward").foregroundStyle(RemileStyle.secondaryInk).accessibilityHidden(true)
+                SymbolIcon(systemName: "arrow.up.forward", pointSize: RemileSymbol.detailSize).foregroundStyle(RemileStyle.secondaryInk).accessibilityHidden(true)
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 11).contentShape(Rectangle())
         }.buttonStyle(.plain).remileHelp("Open the \(title) guide on the web")
             .accessibilityHint("Opens in your browser")

@@ -310,7 +310,7 @@ struct TeXWorkspace: View {
                 WorkspaceReferenceButton { presentation.references = true }
                 TeXExportButton(project: project).frame(height: 32).remileHelp("Export")
                 if !project.compiling, project.compileFailed || project.setupNeeded || project.setupIssue != nil || project.diagnostics.contains(where: { $0.severity == .error }) {
-                    Button { project.setupNeeded = false; project.showsHistory = false; project.showsLog = true; presentation.pane = "Preview" } label: { SymbolIcon(systemName: "exclamationmark.circle.fill").accessibilityLabel("Errors").font(RemileType.caption).foregroundStyle(RemileStyle.warning) }
+                    Button { project.setupNeeded = false; project.showsHistory = false; project.showsLog = true; presentation.pane = "Preview" } label: { SymbolIcon(systemName: "exclamationmark.circle.fill", pointSize: RemileSymbol.detailSize).accessibilityLabel("Errors").foregroundStyle(RemileStyle.warning) }
                         .remileHelp("Show errors")
                         .popover(isPresented: $project.setupNeeded, arrowEdge: .bottom) {
                             TeXCompileGuidance(project: project) {

@@ -93,7 +93,7 @@ struct RemarkableFolderPicker: View {
                         Button {
                             if !expanded.insert(row.id).inserted { expanded.remove(row.id) }
                         } label: {
-                            SymbolIcon(systemName: !term.isEmpty || expanded.contains(row.id) ? "chevron.down" : "chevron.right").opacity(branches.contains(row.id) ? 1 : 0)
+                            SymbolIcon(systemName: !term.isEmpty || expanded.contains(row.id) ? "chevron.down" : "chevron.right", pointSize: RemileSymbol.detailSize).opacity(branches.contains(row.id) ? 1 : 0)
                         }.buttonStyle(.plain).disabled(busy || !term.isEmpty || !branches.contains(row.id))
                             .accessibilityLabel("Folders in " + row.item.title)
                         Button { change(row.id, chosen: state != .on) } label: {

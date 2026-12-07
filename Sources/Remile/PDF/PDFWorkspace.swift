@@ -148,7 +148,7 @@ struct PDFWorkspace: View {
                 }
             } else if session.document?.isLocked == true {
                 VStack(spacing: 16) {
-                    SymbolIcon(systemName: "lock.doc", slot: RemileSymbol.emptySlot).font(.system(size: RemileSymbol.emptySize)).foregroundStyle(.secondary)
+                    SymbolIcon(systemName: "lock.doc", slot: RemileSymbol.emptySlot, pointSize: RemileSymbol.emptySize).foregroundStyle(.secondary)
                     Text("Unlock this PDF").font(RemileType.heading)
                     SecureField("Password", text: $session.password)
                         .textFieldStyle(.roundedBorder).frame(width: 260).onSubmit { session.unlock() }

@@ -552,7 +552,7 @@ struct OverleafLibraryWorkspace: View {
     private func folderButton(_ name: String, id: String, count: Int, color: Color? = nil) -> some View {
         Button { selectFolder(id) } label: {
             HStack(spacing: RemileControl.spacing) {
-                SymbolIcon(systemName: "folder")
+                SymbolIcon(systemName: "folder", slot: RemileSymbol.featureSlot, pointSize: RemileSymbol.featureSize)
                     .foregroundStyle(color ?? RemileStyle.secondaryInk).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(name).font(RemileType.control.weight(.semibold)).lineLimit(2)
@@ -1018,7 +1018,10 @@ struct OverleafLibraryWorkspace: View {
     @ViewBuilder private func storageIcon(_ item: Card, status: String) -> some View {
         HStack(spacing: 4) {
             if state.downloading == item.id { ProgressView().controlSize(.mini) }
-            else { SymbolIcon(systemName: item.local == nil ? "cloud" : "checkmark.circle") }
+            else {
+                SymbolIcon(systemName: item.local == nil ? "cloud" : "checkmark.circle", pointSize: RemileSymbol.detailSize)
+                    .accessibilityHidden(true)
+            }
             Text(status).font(RemileType.caption)
         }.foregroundStyle(RemileStyle.secondaryInk)
     }

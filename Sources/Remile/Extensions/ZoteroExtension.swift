@@ -332,7 +332,7 @@ struct ZoteroConnection: View {
                 if !expanded.insert(expansion).inserted { expanded.remove(expansion) }
                 if scope.collection == nil { model.loadCollections(scope.library) }
             } label: {
-                SymbolIcon(systemName: expanded.contains(expansion) ? "chevron.down" : "chevron.right")
+                SymbolIcon(systemName: expanded.contains(expansion) ? "chevron.down" : "chevron.right", pointSize: RemileSymbol.detailSize)
                     .opacity(hasChildren ? 1 : 0)
             }.buttonStyle(.plain).disabled(model.busy || !hasChildren).accessibilityLabel("Expand " + title)
             Button { selection(scope).wrappedValue = state != .on } label: {

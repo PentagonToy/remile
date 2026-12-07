@@ -35,7 +35,7 @@ struct ReferenceContextMenu: NSViewRepresentable {
 
     static func add(_ title: String, to menu: NSMenu, symbol: String? = nil, action: @escaping () -> Void) {
         let item = NSMenuItem(title: title, action: #selector(Command.invoke(_:)), keyEquivalent: "")
-        if let symbol { item.image = SymbolIcon.nativeImage(systemName: symbol, description: nil) }
+        if let symbol { item.image = SymbolIcon.nativeImage(systemName: symbol, description: nil, pointSize: RemileSymbol.menuSize) }
         let command = Command(action)
         item.representedObject = command
         item.target = command
@@ -44,7 +44,7 @@ struct ReferenceContextMenu: NSViewRepresentable {
 
     static func submenu(_ title: String, in menu: NSMenu, symbol: String? = nil, populate: (NSMenu) -> Void) {
         let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-        if let symbol { item.image = SymbolIcon.nativeImage(systemName: symbol, description: nil) }
+        if let symbol { item.image = SymbolIcon.nativeImage(systemName: symbol, description: nil, pointSize: RemileSymbol.menuSize) }
         let submenu = NSMenu(title: title)
         populate(submenu)
         item.submenu = submenu

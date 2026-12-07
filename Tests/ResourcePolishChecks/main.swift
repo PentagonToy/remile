@@ -185,10 +185,14 @@ Task { @MainActor in
         opener.error = "A previous operation failed"; opener.overleaf.browsing = true; ready = opener
         let openURL = output.appendingPathComponent("open-fixture.md")
         try "# A fresh request".write(to: openURL, atomically: true, encoding: .utf8)
-        let openRequest = EditorBridge.Request(operation: "open", file: openURL.path); _ = try publish(openRequest)
+        let openRequest = EditorBridge.Request(operation: "open", file: openURL.path, show: true)
+        _ = try publish(openRequest)
         let openReply = transport.appendingPathComponent(openRequest.id.uuidString + ".response.json")
-        try await until { fm.fileExists(atPath: openReply.path) && opener.reader.url == openURL }
-        check(try (JSONSerialization.jsonObject(with: Data(contentsOf: openReply)) as? [String: Any])?["ok"] as? Bool == true && opener.error == nil && !opener.overleaf.browsing, "CLI open clears stale errors and reveals the requested reader instead of the Overleaf list")
+        try await until { fm.fileExists(atPath: openReply.path) }
+        let openResult = try JSONSerialization.jsonObject(with: Data(contentsOf: openReply)) as? [String: Any]
+        check(openResult?["ok"] as? Bool == true, "CLI open with --show accepts the request")
+        try await until { opener.reader.url == openURL }
+        check(opener.error == nil && !opener.overleaf.browsing, "CLI open clears stale errors and reveals the requested reader instead of the Overleaf list")
         opener.overleaf.browsing = true; opener.newMarkdown()
         check(opener.reader.isUntitled && !opener.overleaf.browsing, "New Markdown leaves the Overleaf list and reveals the new document")
         service.cancel(); await service.value

@@ -1,6 +1,6 @@
 # Installation and updates
 
-remile. 0.2.8 targets macOS 14 and later. The published DMG contains an Apple Silicon app and its [CLI](../cli.md).
+remile. 0.3.0 targets macOS 14 and later. The published DMG contains an Apple Silicon app and its [CLI](../cli.md).
 
 ## Install
 

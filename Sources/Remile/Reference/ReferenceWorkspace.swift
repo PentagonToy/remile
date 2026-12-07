@@ -399,7 +399,9 @@ struct ReferenceWorkspace: View {
             if model.items.isEmpty {
                 let searching = !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 VStack(spacing: 12) {
-                    SymbolIcon(systemName: model.showingTrash ? "trash" : "books.vertical").foregroundStyle(RemileStyle.accent)
+                    SymbolIcon(systemName: searching ? "magnifyingglass" : model.showingTrash ? "trash" : "books.vertical",
+                               slot: RemileSymbol.emptySlot, pointSize: RemileSymbol.emptySize)
+                        .foregroundStyle(RemileStyle.accent).accessibilityHidden(true)
                     Text(searching ? "No matching references" : emptyReferenceTitle).font(RemileType.heading)
                     if !model.showingTrash && !searching {
                         Text("Drop a PDF or BibTeX file here.").font(RemileType.callout).foregroundStyle(.secondary)
@@ -578,7 +580,7 @@ struct ReferenceWorkspace: View {
                     Button { model.sort(by: column) } label: {
                         HStack(alignment: .firstTextBaseline, spacing: 4) {
                             Text(column == .author && fitted < 110 ? "Author" : column == .publication && fitted < 145 ? "Publication" : column.label)
-                            if model.sorting.column == column { SymbolIcon(systemName: model.sorting.ascending ? "chevron.up" : "chevron.down").foregroundStyle(RemileStyle.accent) }
+                            if model.sorting.column == column { SymbolIcon(systemName: model.sorting.ascending ? "chevron.up" : "chevron.down", pointSize: RemileSymbol.detailSize).foregroundStyle(RemileStyle.accent) }
                             Spacer(minLength: 0)
                         }.contentShape(Rectangle())
                     }.buttonStyle(.plain)
