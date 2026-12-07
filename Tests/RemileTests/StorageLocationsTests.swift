@@ -81,4 +81,58 @@ final class StorageLocationsTests: XCTestCase {
         XCTAssertEqual(StoragePaths.reference(defaults: defaults).path, currentLibrary.path)
         XCTAssertTrue(StoragePaths.isReadOnly(currentLibrary, defaults: defaults))
     }
+
+    func testOpeningSharedFolderWaitsForReadableCatalogue() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let storage = folder.appendingPathComponent("remile-storage")
+        let library = folder.appendingPathComponent("remile-reference")
+        let catalogue = library.appendingPathComponent("library.json")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
+        try Data(#"{"schema":1}"#.utf8).write(to: storage.appendingPathComponent("remile-storage.json"))
+        try Data().write(to: catalogue)
+        let suite = "remile.test.storage." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        XCTAssertThrowsError(try StoragePaths.scheduleFolder(folder, opening: true, defaults: defaults)) {
+            XCTAssertTrue($0.localizedDescription.contains("library.json"))
+        }
+        XCTAssertNil(defaults.data(forKey: StoragePaths.pendingFolder))
+        try Data(#"{"schema":1,"records":[]}"#.utf8).write(to: catalogue)
+        try StoragePaths.scheduleFolder(folder, opening: true, defaults: defaults)
+        XCTAssertNotNil(defaults.data(forKey: StoragePaths.pendingFolder))
+        try StoragePaths.applyPendingFolder(defaults: defaults)
+        XCTAssertEqual(StoragePaths.reference(defaults: defaults), library.resolvingSymlinksInPath())
+        XCTAssertTrue(StoragePaths.isReadOnly(StoragePaths.reference(defaults: defaults), defaults: defaults))
+    }
+
+    func testStartupWarmsOnlyConfiguredStorageFilesWhenOnline() throws {
+        let suite = "remile.test.storage." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let library = folder.appendingPathComponent("remile-reference")
+        let storage = folder.appendingPathComponent("remile-storage")
+        let catalogue = library.appendingPathComponent("library.json")
+        let marker = storage.appendingPathComponent("remile-storage.json")
+        var files: [URL] = []
+        func warm(_ file: URL) -> Bool {
+            files.append(file)
+            return file == catalogue
+        }
+
+        XCTAssertFalse(StoragePaths.warmConfiguredStorage(defaults: defaults, warm: warm))
+        XCTAssertTrue(files.isEmpty)
+        defaults.set(library.path, forKey: StoragePaths.referencePreference)
+        defaults.set(storage.path, forKey: StorageLocation.preference)
+        XCTAssertTrue(StoragePaths.warmConfiguredStorage(defaults: defaults, warm: warm))
+        XCTAssertEqual(files, [catalogue, marker])
+
+        files.removeAll()
+        defaults.set(true, forKey: NetworkAccessGate.preference)
+        XCTAssertFalse(StoragePaths.warmConfiguredStorage(defaults: defaults, warm: warm))
+        XCTAssertTrue(files.isEmpty)
+    }
 }

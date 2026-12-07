@@ -112,9 +112,13 @@ import UniformTypeIdentifiers
     }
     func watch() async {
         do {
-            try repository.requireStorage()
-            try FileManager.default.createDirectory(at: repository.root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            let changes = try DirectoryChanges(repository.root)
+            let repository = repository
+            let changes = try await Task.detached(priority: .utility) {
+                try repository.requireStorage()
+                let root = repository.root
+                try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                return try DirectoryChanges(root)
+            }.value
             defer { changes.cancel() }
             for await _ in changes.events {
                 guard !Task.isCancelled else { return }

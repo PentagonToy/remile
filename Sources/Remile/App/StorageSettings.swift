@@ -22,14 +22,16 @@ struct StorageSettings: View {
                         NotificationCenter.default.post(name: StoragePaths.changed, object: nil)
                     })).remileHelp("Enable editing on one Mac at a time after folder sync finishes")
                 }
-                if !pendingFolder.isEmpty || !pendingPath.isEmpty || !pendingReference.isEmpty {
+                if !checking && (!pendingFolder.isEmpty || !pendingPath.isEmpty || !pendingReference.isEmpty) {
                     HStack {
                         Text("Restart remile to apply folder changes.").font(RemileType.caption)
                         Spacer()
                         Button("Cancel changes") { pendingFolder = Data(); pendingPath = ""; pendingReference = ""; pendingReferenceOpen = false; message = nil }
                     }
                 }
-                if let message {
+                if checking {
+                    Text("Preparing folder…").font(RemileType.caption).foregroundStyle(.secondary)
+                } else if let message {
                     Text(message).font(RemileType.caption).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -52,7 +54,7 @@ struct StorageSettings: View {
             }.font(RemileType.caption).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if checking {
-                ProgressView().controlSize(.small).accessibilityLabel("Checking folder")
+                ProgressView().controlSize(.small).accessibilityHidden(true)
             }
             Menu("Change…") {
                 Button("Move Storage…") { choose(opening: false) }

@@ -16,7 +16,9 @@ Use **Settings → Storage → Change… → Move Storage…** to create a `remi
 
 ## Connect another Mac
 
-Choose **Open Existing Folder…** and select the parent folder containing both `remile-reference` and `remile-storage`. Restart remile. The app reads the catalogue first and opens PDFs as you need them. If a cloud provider is still downloading a file, wait for sync and try again.
+Choose **Open Existing Folder…** and select the parent folder containing both `remile-reference` and `remile-storage`. remile asks the cloud provider for the catalogue and storage marker, then checks both files. Restart remile when the folder is ready. PDFs download as you open them. If the folder could not be prepared, check your cloud provider’s sync status and try again.
+
+When remile starts, it requests any online-only catalogue or storage marker in the background. The home screen opens while those files download.
 
 Reference opens read only. To edit, turn off **Reference read only** on one Mac after sync finishes. Simultaneous Reference edits require coordination. Saved Overleaf edit marks load as the shared folder syncs.
 

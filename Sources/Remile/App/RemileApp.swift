@@ -7,6 +7,11 @@ final class RemileDelegate: NSObject, NSApplicationDelegate {
     func bind() {
         guard automationTask == nil else { return }
         Task.detached(priority: .utility) { RetiredPublisherSession.clear(); TeXCache.prune() }
+        Task.detached(priority: .utility) {
+            if StoragePaths.warmConfiguredStorage() {
+                await MainActor.run { NotificationCenter.default.post(name: StoragePaths.changed, object: nil) }
+            }
+        }
         automationTask = Task { @MainActor in
             await EditorBridge.serve({ RemileWindows.shared.active }, showHome: { RemileWindows.shared.requestHome() })
         }

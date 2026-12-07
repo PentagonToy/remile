@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import Darwin
 import SQLite3
 
 /// Locations are local preferences. Moving a library never removes its recovery copy.
@@ -53,6 +54,7 @@ enum StoragePaths {
             return destination.path == path || destination.path.hasPrefix(path + "/")
         }) else { throw Failure("Choose a folder outside the current remile storage.") }
         if opening {
+            try downloadFolderFiles(destination)
             try validateFolder(destination)
         } else if FileManager.default.fileExists(atPath: destination.path) {
             throw Failure("A remile folder already exists there. Choose Open Existing Folder to connect it.")
@@ -107,6 +109,47 @@ enum StoragePaths {
         defaults.set(library.path, forKey: referencePreference)
         defaults.set(readOnly ? library.path : "", forKey: readOnlyPreference)
         defaults.removeObject(forKey: pendingFolder)
+    }
+
+    private static func downloadFolderFiles(_ folder: URL) throws {
+        let files = ["remile-storage/remile-storage.json", "remile-reference/library.json"].map { folder.appendingPathComponent($0) }
+        guard files.allSatisfy({ (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }) else {
+            throw Failure("Choose the remile folder containing both remile-storage and remile-reference.")
+        }
+        for file in files { try downloadFolderFile(file) }
+    }
+
+    /// Call off the main thread. A successful catalogue download can refresh an open Reference view.
+    static func warmConfiguredStorage(defaults: UserDefaults = .standard, warm: (URL) -> Bool = warmIfNeeded) -> Bool {
+        guard !defaults.bool(forKey: NetworkAccessGate.preference) else { return false }
+        let library = reference(defaults: defaults).standardizedFileURL
+        let catalogueReady = library != defaultReference.standardizedFileURL && warm(library.appendingPathComponent("library.json"))
+        let storage = StorageLocation.root(defaults: defaults).standardizedFileURL
+        if storage != StorageLocation.support.standardizedFileURL, !defaults.bool(forKey: NetworkAccessGate.preference) {
+            _ = warm(storage.appendingPathComponent("remile-storage.json"))
+        }
+        return catalogueReady
+    }
+
+    private static func warmIfNeeded(_ file: URL) -> Bool {
+        var attributes = stat()
+        guard stat(file.path, &attributes) == 0 else { return false }
+        let dataless = attributes.st_flags & UInt32(SF_DATALESS) != 0
+        let cloudStatus = try? file.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]).ubiquitousItemDownloadingStatus
+        guard dataless || cloudStatus == .notDownloaded else { return false }
+        return (try? downloadFolderFile(file)) != nil
+    }
+
+    private static func downloadFolderFile(_ file: URL) throws {
+        var coordinationError: NSError?
+        var readable = false
+        // Coordinating a content read lets the provider materialise an online-only file.
+        NSFileCoordinator().coordinate(readingItemAt: file, options: .withoutChanges, error: &coordinationError) { available in
+            readable = (try? makeReadable(available)) != nil
+        }
+        guard coordinationError == nil, readable else {
+            throw Failure("Could not read \(file.lastPathComponent). Check folder sync and try again.")
+        }
     }
 
     private static func validateFolder(_ folder: URL) throws {
