@@ -24,6 +24,6 @@ For questions about a whole draft, open [Manuscript review](manuscript-review.md
 
 ## Pause the connection
 
-The airplane button pauses remile's online services. Local documents and standard search stay available.
+Local documents and keyword search stay available without an internet connection.
 
 [Provider setup, context and request limits](details/assistant.md) · [Your files and privacy](privacy.md)

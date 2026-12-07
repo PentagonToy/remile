@@ -10,6 +10,7 @@ import UniformTypeIdentifiers
     @Published var overleafReview: OverleafReviewSnapshot?
     @Published var showsAssistant = false
     @Published var canReviewChanges = false
+    @Published var overleafEditingLocked = false
     var decideReviewChange: ((OverleafReviewSnapshot.Change, Bool) async throws -> Void)?
     lazy var citations = ReferenceCitationSession(context: root.path)
     lazy var review = ManuscriptReviewStore.shared(for: root)
@@ -142,6 +143,7 @@ import UniformTypeIdentifiers
     @Published var setupNeeded = false
     @Published var compileFailed = false
     @Published var setupIssue: TeXSetupIssue?
+    @Published private(set) var alternateTeX: TeXInstallation?
     var editSource: ((String, String, String, String, Bool) -> Bool)?
     private var outlineTask: Task<Void, Never>?
     @Published var revisions: [TeXHistory.Revision] = []
@@ -183,12 +185,18 @@ import UniformTypeIdentifiers
     private var task: Task<Void, Never>?
     private let historyEnabled: Bool
     init(_ root: URL, historyEnabled: Bool = true, displayName: String? = nil, draft: Bool = false,
-         editMarkStore: EditorEditMarks.Store = .local, sharedEditMarks: EditorEditMarks.Shared? = nil) throws {
+         editMarkStore: EditorEditMarks.Store = .local, sharedEditMarks: EditorEditMarks.Shared? = nil,
+         waitForOverleaf: Bool = false) throws {
         self.editMarkStore = editMarkStore
         self.sharedEditMarks = sharedEditMarks
         self.historyEnabled = historyEnabled; connectedName = displayName; isDraft = draft; draftDirectory = draft ? root : nil
         let root = root.standardizedFileURL
         self.root = root
+        if waitForOverleaf {
+            overleafEditingLocked = true
+            files = []; treeFiles = []; buffers = [:]; original = [:]; main = ""; selected = ""
+            return
+        }
         var sources: [String: String] = [:]
         let (paths, folders) = try TeXFileSystem.snapshot(root) { url, relative, size in
             guard OverleafSourceFiles.source(relative) else { return }
@@ -344,7 +352,7 @@ import UniformTypeIdentifiers
     var source: Binding<String> {
         Binding(get: { self.buffers[self.selected] ?? "" }, set: { source in
             let file = self.selected
-            if self.buffers[file] != nil { self.updateBuffer(file, to: source) }
+            if !self.overleafEditingLocked, self.buffers[file] != nil { self.updateBuffer(file, to: source) }
         })
     }
     /// Reconcile files placed on disk outside the editor while retaining open buffers.
@@ -393,8 +401,8 @@ import UniformTypeIdentifiers
         build = nil; outputCurrent = false; fileRevision += 1
     }
     /// Refresh reviewed disk contents without replacing the editor or its document identity.
-    func reloadReviewedFiles() throws {
-        guard !dirty else { throw TeXFileSystem.Failure(errorDescription: "The source changed during review. Your unsaved edits were kept. Check changes again.") }
+    func reloadReviewedFiles(discardUnsaved: Bool = false) throws {
+        guard discardUnsaved || !dirty else { throw TeXFileSystem.Failure(errorDescription: "The source changed during review. Your unsaved edits were kept. Check changes again.") }
         let snapshot = try TeXProject(root, historyEnabled: false, displayName: connectedName, editMarkStore: editMarkStore)
         let selectedBefore = selected
         let trackedChanges = provenance.keys.filter { buffers[$0] != snapshot.buffers[$0] }
@@ -465,11 +473,19 @@ import UniformTypeIdentifiers
         guard let draftDirectory else { return }
         try? FileManager.default.removeItem(at: draftDirectory); self.draftDirectory = nil
     }
-    func compile(output: URL? = nil, scratch: Bool = false, submissionCheck: Bool = false) {
-        guard !compiling else { return }
+    func retryWithAlternateTeX() {
+        guard let alternateTeX else { return }
+        compile(alternate: alternateTeX)
+    }
+    func compile(output: URL? = nil, scratch: Bool = false, submissionCheck: Bool = false, alternate: TeXInstallation? = nil) {
+        guard !overleafEditingLocked, !compiling else { return }
+        alternateTeX = nil
+        var selectedConfiguration = TeXConfiguration.current
+        if let alternate { selectedConfiguration.directory = alternate.directory.path }
+        let configuration = selectedConfiguration
         self.submissionCheck = submissionCheck
         outputCurrent = false
-        if !TeXConfiguration.current.missingTools(buffers: buffers, submissionCheck: submissionCheck).isEmpty {
+        if !configuration.missingTools(buffers: buffers, submissionCheck: submissionCheck).isEmpty {
             setupIssue = nil; setupNeeded = false; compileFailed = true; showsLog = submissionCheck || pdf == nil; showsHistory = false
             message = "TeX tools are missing."
             diagnostics = [TeXDiagnostic(id: 0, severity: .error, message: message!, file: nil, line: nil)]
@@ -481,7 +497,7 @@ import UniformTypeIdentifiers
             Task { @MainActor [weak self] in guard let self, self.compileID == id, self.compiling else { return }; self.log = output }
         }
         self.job = job; compiling = true; message = nil; log = ""; diagnostics = []
-        let root = root, main = main, configuration = TeXConfiguration.current
+        let root = root, main = main
         let destination = output ?? TeXCache.allocate("LaTeX")
         let managed = output == nil
         diagnosticSource = destination.appendingPathComponent("Source", isDirectory: true)
@@ -491,7 +507,14 @@ import UniformTypeIdentifiers
             do {
                 try await self?.refreshFileTree()
                 guard let buffers = self?.buffers, self?.compileID == id else { return }
-                let result = try await Task.detached { try job.run(root: root, main: main, buffers: buffers, configuration: configuration, output: destination, scratch: scratch, submissionCheck: submissionCheck) }.value
+                let (result, issue, alternative) = try await Task.detached {
+                    let result = try job.run(root: root, main: main, buffers: buffers, configuration: configuration, output: destination, scratch: scratch, submissionCheck: submissionCheck)
+                    let issue = result.pdf == nil ? TeXSetupIssue.detect(result.log) : nil
+                    let alternative = !submissionCheck && alternate == nil && managed && !scratch ? issue.flatMap {
+                        job.alternative(for: $0.files, configuration: configuration, buffers: buffers)
+                    } : nil
+                    return (result, issue, alternative)
+                }.value
                 guard let self, self.compileID == id else { return }; self.log = result.log; self.diagnostics = TeXDiagnostics.assessed(TeXDiagnostics.parse(result.log), main: main, source: buffers[main] ?? "")
                 if let data = result.pdf, let document = PDFDocument(data: data) {
                     self.outputCurrent = self.buffers == buffers && self.main == main
@@ -504,7 +527,8 @@ import UniformTypeIdentifiers
                 }
                 else {
                     self.message = submissionCheck ? "Submission check failed" : "Compilation failed"; self.showsLog = submissionCheck || self.pdf == nil
-                    self.setupIssue = TeXSetupIssue.detect(result.log); self.setupNeeded = false; self.showsHistory = false; self.compileFailed = true
+                    self.setupIssue = issue; self.alternateTeX = alternative
+                    self.setupNeeded = false; self.showsHistory = false; self.compileFailed = true
                 }
             } catch {
                 if let self, self.compileID == id {
@@ -644,6 +668,7 @@ import UniformTypeIdentifiers
         return move(path, to: target)
     }
     @discardableResult func move(_ path: String, to target: String) -> Bool {
+        guard !overleafEditingLocked else { return false }
         guard !compiling else { message = "Wait for compilation to finish."; return false }
         do {
             captureHistory(file: selected); try TeXFileSystem.move(root: root, from: path, to: target)
@@ -667,6 +692,7 @@ import UniformTypeIdentifiers
     }
     func trash(_ path: String) { trash([path]) }
     func trash(_ paths: [String]) {
+        guard !overleafEditingLocked else { return }
         guard !compiling else { message = "Wait for compilation to finish."; return }
         let paths = TeXFileSystem.topLevel(paths)
         guard !paths.isEmpty else { return }
@@ -675,7 +701,7 @@ import UniformTypeIdentifiers
         let alert = NSAlert(); alert.messageText = paths.count == 1 ? "Move “\((paths[0] as NSString).lastPathComponent)” to Trash?" : "Move \(paths.count) items to Trash?"
         if connected { alert.informativeText = "Also deleted from Overleaf." }
         alert.addButton(withTitle: "Move to Trash"); alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        guard alert.runModal() == .alertFirstButtonReturn, !overleafEditingLocked else { return }
         for path in paths {
             do {
                 let removed = files.filter { $0 == path || $0.hasPrefix(path + "/") }
@@ -702,6 +728,7 @@ import UniformTypeIdentifiers
     }
     func cancelNewItem() { newItemDraft = nil; newItemError = nil }
     @discardableResult func finishNewItem(_ text: String) -> Bool {
+        guard !overleafEditingLocked else { return false }
         guard let draft = newItemDraft else { return true }
         let name = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { cancelNewItem(); return true }
@@ -738,7 +765,7 @@ import UniformTypeIdentifiers
         } catch { newItemError = error.localizedDescription; return false }
     }
     func duplicate(_ paths: [String]) {
-        guard !compiling, save() else { return }
+        guard !overleafEditingLocked, !compiling, save() else { return }
         for path in TeXFileSystem.topLevel(paths) where treeFiles.contains(path) {
             do {
                 let source = try TeXFileSystem.url(path, root: root), base = source.deletingPathExtension().lastPathComponent, ext = source.pathExtension
@@ -761,11 +788,11 @@ import UniformTypeIdentifiers
         Task { await drop(urls, into: folder) }
     }
     func drop(_ urls: [URL], into folder: String) async {
-        guard !compiling, !urls.isEmpty else { return }
+        guard !overleafEditingLocked, !compiling, !urls.isEmpty else { return }
         guard urls.count <= 20 else { message = "Add up to 20 items at a time."; return }
         let destinationRoot = root
         for url in urls {
-            guard !compiling, root == destinationRoot, !Task.isCancelled else { return }
+            guard !overleafEditingLocked, !compiling, root == destinationRoot, !Task.isCancelled else { return }
             let prefix = root.standardizedFileURL.path + "/", local = url.standardizedFileURL.path
             if local.hasPrefix(prefix) {
                 let path = String(local.dropFirst(prefix.count)), target = folder.isEmpty ? url.lastPathComponent : folder + "/" + url.lastPathComponent
@@ -795,7 +822,7 @@ import UniformTypeIdentifiers
         let staged = try await withTaskCancellationHandler { try await preparation.value } onCancel: { preparation.cancel() }
         defer { try? FileManager.default.removeItem(at: staged.staging) }
         try Task.checkCancellation()
-        guard root == destinationRoot, !compiling, target == (try TeXFileSystem.url(path, root: destinationRoot)) else {
+        guard root == destinationRoot, !overleafEditingLocked, !compiling, target == (try TeXFileSystem.url(path, root: destinationRoot)) else {
             throw TeXFileSystem.Failure(errorDescription: "The destination changed. Drop the folder again.")
         }
         guard treeFiles.count + staged.files.count <= 10000, treeFolders.count + staged.folders.count < 10000,
@@ -814,17 +841,7 @@ import UniformTypeIdentifiers
         guard !compiling, !renamingProject else { return false }
         let name = requestedName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return false }
-        if connected {
-            guard name.utf16.count <= 150, name.rangeOfCharacter(from: .controlCharacters) == nil, let renameConnectedProject else { message = "Use an Overleaf project name up to 150 characters."; return false }
-            if name == connectedName { return true }
-            renamingProject = true; message = "Renaming project…"
-            Task { @MainActor [weak self] in
-                do { try await renameConnectedProject(name); self?.connectedName = name; self?.message = nil }
-                catch { self?.message = "Rename failed: " + error.localizedDescription }
-                self?.renamingProject = false
-            }
-            return true
-        }
+        if connected { return startOverleafRename(name) != nil }
         guard !name.contains("/"), name != ".", name != ".." else { return false }
         if isDraft { connectedName = name; return true }
         if name == root.lastPathComponent { return true }
@@ -839,6 +856,41 @@ import UniformTypeIdentifiers
             root = target; main = String(main); renamedRoot?(old, target); return true
         } catch { message = error.localizedDescription; return false }
     }
+    func renameProjectAndWait(to name: String) async -> Bool {
+        if !connected { return renameProject(to: name) }
+        guard let rename = startOverleafRename(name.trimmingCharacters(in: .whitespacesAndNewlines)) else { return false }
+        return await rename.value
+    }
+
+    private func startOverleafRename(_ name: String) -> Task<Bool, Never>? {
+        guard !compiling, !renamingProject else { return nil }
+        guard OverleafProjectRename.validName(name) else {
+            message = OverleafProjectRename.Failure.invalidName.localizedDescription
+            return nil
+        }
+        guard let renameConnectedProject else {
+            message = OverleafProjectRename.Failure.unavailable.localizedDescription
+            return nil
+        }
+        renamingProject = true
+        message = "Renaming project…"
+        return Task { @MainActor [weak self] in
+            defer { self?.renamingProject = false }
+            do {
+                try await renameConnectedProject(name)
+                self?.connectedName = name
+                self?.message = nil
+                return true
+            } catch {
+                self?.message = "Rename failed: " + error.localizedDescription
+                return false
+            }
+        }
+    }
+
+    func refreshConnectedName(_ name: String) {
+        if connected, !renamingProject, connectedName != name { connectedName = name }
+    }
     @discardableResult func applyTool(file: String, before: String, after: String, name: String, feedback: Bool = true, reveal: Bool = true) -> Bool {
         guard !compiling, buffers[file] == before else { message = "The source changed. Prepare this action again."; return false }
         restoreEditMarks(for: file)
@@ -851,7 +903,7 @@ import UniformTypeIdentifiers
         return true
     }
     @discardableResult func editBackgroundBuffer(file: String, before: String, after: String, name: String, undo: UndoManager?) -> Bool {
-        guard !compiling, buffers[file] == before else { return false }
+        guard !overleafEditingLocked, !compiling, buffers[file] == before else { return false }
         guard before != after else { return true }
         updateBuffer(file, to: after)
         if let undo {
@@ -867,6 +919,7 @@ import UniformTypeIdentifiers
     }
     /// Additive only. Existing keys and bibliography configuration remain untouched.
     func addReference(_ record: ReferenceRecord, bibliography path: String) throws {
+        guard !overleafEditingLocked else { throw ReferenceFailure("Connect to Overleaf before editing.") }
         guard !compiling else { throw ReferenceFailure("Wait for compilation to finish.") }
         guard path.lowercased().hasSuffix(".bib"), buffers[path] != nil || (path == "remile-references.bib" && !treeFiles.contains(where: { $0.lowercased().hasSuffix(".bib") })) else { throw ReferenceFailure("Choose an existing bibliography.") }
         if let before = buffers[path] {
@@ -951,7 +1004,7 @@ import UniformTypeIdentifiers
 
     func export() {
         guard let bytes = pdf?.dataRepresentation() else { return }
-        let panel = NSSavePanel(); panel.allowedContentTypes = [.pdf]; panel.nameFieldStringValue = (main as NSString).deletingPathExtension + ".pdf"
+        let panel = NSSavePanel(); panel.allowedContentTypes = [.pdf]; panel.nameFieldStringValue = displayName + ".pdf"
         if panel.runModal() == .OK, let url = panel.url { do { try bytes.write(to: url, options: .atomic) } catch { message = error.localizedDescription } }
     }
 }

@@ -10,7 +10,6 @@ In Markdown, Search and LaTeX workspaces, use **Workspace → Show or Hide Ask**
 
 | Button | What it means |
 | --- | --- |
-| <img class="remile-guide-symbol" src="../others/symbols/guide/airplane.svg" alt="" width="24" height="24"> **Airplane** | Pause remile's online services. A highlighted airplane means Work offline is on. Select it again to reconnect. |
 | <img class="remile-guide-symbol" src="../others/symbols/guide/theme.svg" alt="" width="24" height="24"> **Sun / moon** | Switch the reading theme. System appearance is available in Settings. |
 | <img class="remile-guide-symbol" src="../others/symbols/guide/sidebar.svg" alt="" width="24" height="24"> **Sidebar** | Show or hide the adjacent navigation or tools. |
 | <img class="remile-guide-symbol" src="../others/symbols/guide/books.svg" alt="" width="24" height="24"> **Books** | Choose bibliographic references and citations. |
@@ -20,7 +19,6 @@ In Markdown, Search and LaTeX workspaces, use **Workspace → Show or Hide Ask**
 | <img class="remile-guide-symbol" src="../others/symbols/guide/undo.svg" alt="" width="24" height="24"> **Undo** | Reverse the last supported edit. |
 | <img class="remile-guide-symbol" src="../others/symbols/guide/more.svg" alt="" width="24" height="24"> **More** | Open additional actions for this workspace. |
 
-Work offline pauses remile's requests. It does not stop macOS or Dropbox/iCloud folder synchronisation. Local documents and standard search stay available.
 
 ## Find a workspace's controls
 

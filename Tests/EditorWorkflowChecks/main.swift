@@ -82,9 +82,9 @@ Task { @MainActor in
         let title = "Quoted \"title\" / 한글"
         let path = try OverleafProjectRename.path(projectID: String(repeating: "a", count: 24), name: title)
         let response: Any = try await withCheckedThrowingContinuation { continuation in
-            loader.web.callAsyncJavaScript("window.fetch = async (path, options) => { window.request = { path, ...options }; return { status: 200 }; };\n" + OverleafProjectRename.script, arguments: ["renamePath": path, "newProjectName": title], in: nil, in: .page) { continuation.resume(with: $0) }
+            loader.web.callAsyncJavaScript("window.fetch = async (path, options) => { window.request = { path, ...options }; return { status: 200 }; };\n" + OverleafReviewWrite.script, arguments: ["path": path, "method": "POST", "payload": ["newProjectName": title], "resultID": NSNull()], in: nil, in: .page) { continuation.resume(with: $0) }
         }
-        expect((response as? NSNumber)?.intValue == 200, "Remote rename accepts a confirmed response")
+        expect((response as? [String: Any])?["status"] as? Int == 200, "Remote rename accepts a confirmed response")
         let request = try await loader.web.evaluateJavaScript("window.request") as! [String: Any]
         let body = try JSONSerialization.jsonObject(with: (request["body"] as! String).data(using: .utf8)!) as! [String: String]
         expect(request["path"] as? String == path && body["newProjectName"] == title, "Rename sends the official field and preserves Unicode and quotes as data")

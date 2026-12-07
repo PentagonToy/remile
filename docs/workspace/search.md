@@ -24,7 +24,7 @@ Use the arrows beside the result sort menu to browse further matches. Each page 
 
 ## Search the main text
 
-Detected reference lists are left out by default. To search them too, enable **Include bibliography matches** in Settings → Search. Uncertain sections stay searchable.
+Detected reference lists are left out by default. To search them too, enable **Include bibliography matches** in Settings → Advanced → Search. Uncertain sections stay searchable.
 
 Search recognises forms such as `H₂` / `H2`, `ε` / `epsilon` and typographic ligatures. Search can also join words split across PDF line breaks. Original documents are unchanged.
 

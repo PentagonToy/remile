@@ -269,7 +269,7 @@ struct ReferencePublisherAccess: View {
             } else if clearing {
                 ProgressView("Clearing saved sign-in…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                Text(network.offline ? "Work offline is on." : "ScienceDirect is unavailable.")
+                Text("ScienceDirect is unavailable.")
                     .foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             if let issue = clearError ?? session.issue {

@@ -2,7 +2,7 @@ import Foundation
 import Darwin
 
 /// Coalesced membership changes, with no timer or retained list of file events.
-final class DirectoryChanges {
+final class DirectoryChanges: Sendable {
     let events: AsyncStream<Void>
     private let source: DispatchSourceFileSystemObject
     init(_ directory: URL) throws {

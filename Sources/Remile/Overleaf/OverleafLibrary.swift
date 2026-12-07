@@ -4,8 +4,8 @@ import WebKit
 import Network
 
 @MainActor final class OverleafLibrary: ObservableObject {
-    enum Plan: String, Codable, CaseIterable { case free = "Free", premium = "Premium" }
-    struct Account: Codable, Identifiable, Equatable {
+    enum Plan: String, Codable, CaseIterable, Sendable { case free = "Free", premium = "Premium" }
+    struct Account: Codable, Identifiable, Equatable, Sendable {
         let id: UUID
         var name: String
         var plan: Plan? = nil
@@ -17,6 +17,8 @@ import Network
     enum Status { case unchecked, online, offline, changes, conflict }
     @Published private(set) var accounts: [Account] = []
     @Published private(set) var projects: [OverleafConnection] = []
+    @Published private(set) var projectNameRevision = 0
+    @Published private(set) var catalogue: [UUID: [OverleafWebClient.Project]] = [:]
     @Published private(set) var tags: [UUID: [OverleafWebClient.Tag]] = [:]
     @Published private(set) var unavailableTags = Set<UUID>()
     @Published var importSize = CGSize(width: 986, height: 600)
@@ -24,6 +26,13 @@ import Network
     private var pendingConnection: (() -> Void)?
     private var proceedAfterNotice = false
     @Published var presented = false
+    struct BrowserPosition {
+        let profile: UUID
+        let tag: String
+        let query: String
+        let selection: String?
+    }
+    var browserPosition: BrowserPosition?
     @Published var browsing = false
     @Published var busy = false
     @Published var error: String?
@@ -43,21 +52,100 @@ import Network
     var warmProject: TeXProject?
     var warmExpiry: Task<Void, Never>?
     private var probing = false
+    @Published private(set) var syncingSharedCatalogue = false
+    private var sharedProfiles = Set<UUID>()
+    @Published private var sharedProjects: [UUID: [OverleafWebClient.Project]] = [:]
+    private var hiddenSharedProfiles: Set<UUID> {
+        get { (try? JSONDecoder().decode(Set<UUID>.self, from: Data(contentsOf: directory.appendingPathComponent("hidden-shared-profiles.json")))) ?? [] }
+        set {
+            if let data = try? JSONEncoder().encode(newValue) {
+                try? data.write(to: directory.appendingPathComponent("hidden-shared-profiles.json"), options: .atomic)
+            }
+        }
+    }
     var syncRevision = 0
     let directory: URL
     private let connectionNoticeDefaults: UserDefaults
-    init(directory: URL? = nil, connectionNoticeDefaults: UserDefaults = .standard) {
+    private let networkAccess: NetworkAccessGate
+    init(directory: URL? = nil, connectionNoticeDefaults: UserDefaults = .standard, networkAccess: NetworkAccessGate = NetworkAccess.gate) {
         self.connectionNoticeDefaults = connectionNoticeDefaults
+        self.networkAccess = networkAccess
         self.directory = directory ?? Self.defaultDirectory
         do { try OverleafAccountEdit.recover(under: self.directory) } catch { self.error = error.localizedDescription }
         if let data = try? Data(contentsOf: self.directory.appendingPathComponent("projects.json")), let saved = try? JSONDecoder().decode([OverleafConnection].self, from: data) { projects = saved }
         if let data = try? Data(contentsOf: self.directory.appendingPathComponent("accounts.json")), let saved = try? JSONDecoder().decode([Account].self, from: data) { accounts = saved }
         if let data = try? Data(contentsOf: self.directory.appendingPathComponent("project-tags.json")), let saved = try? JSONDecoder().decode([UUID: [OverleafWebClient.Tag]].self, from: data) { tags = saved }
-        for project in projects { if let date = UserDefaults.standard.object(forKey: "overleaf.synced." + project.id.uuidString) as? Date { syncedAt[project.id] = date } }
         for project in projects where !accounts.contains(where: { $0.id == project.profileID }) { accounts.append(Account(id: project.profileID, name: project.account)) }
-        policyObserver = NotificationCenter.default.addObserver(forName: NetworkAccessGate.changed, object: NetworkAccess.gate, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.objectWillChange.send() } }
+        if let data = try? Data(contentsOf: catalogueFile), let saved = try? JSONDecoder().decode([UUID: [OverleafWebClient.Project]].self, from: data) {
+            catalogue = saved.filter { entry in accounts.contains { $0.id == entry.key } }
+            // A shutdown between moving the copy to Trash and updating the index leaves a cloud card.
+            projects = projects.filter { project in
+                let known = catalogue[project.profileID]?.contains { $0.id == project.projectID && $0.downloadID == project.id } == true
+                return !known || FileManager.default.fileExists(atPath: root(project).path)
+            }
+        }
+        for project in projects { if let date = UserDefaults.standard.object(forKey: "overleaf.synced." + project.id.uuidString) as? Date { syncedAt[project.id] = date } }
+        policyObserver = NotificationCenter.default.addObserver(forName: NetworkAccessGate.changed, object: networkAccess, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.networkAccess.offline {
+                    if self.browsing { self.browsing = false }
+                    if self.presented { self.presented = false }
+                }
+                self.objectWillChange.send()
+            }
+        }
     }
     deinit { if let policyObserver { NotificationCenter.default.removeObserver(policyObserver) } }
+
+    func projectsForLibrary(_ id: UUID) -> [OverleafWebClient.Project] {
+        catalogue[id] ?? sharedProjects[id] ?? []
+    }
+
+    func syncSharedCatalogue() async {
+        guard directory == Self.defaultDirectory, !syncingSharedCatalogue,
+              UserDefaults.standard.string(forKey: StorageLocation.preference) != nil,
+              let root = StoragePaths.commonFolder(storage: StorageLocation.root(), reference: StoragePaths.reference()) else { return }
+        syncingSharedCatalogue = true
+        defer { syncingSharedCatalogue = false }
+        let folder = root.appendingPathComponent("Overleaf Library", isDirectory: true)
+        let machine = StorageLocation.machineID()
+        let local = accounts.filter { !sharedProfiles.contains($0.id) }
+        let localProjects = Dictionary(grouping: projects, by: \.profileID)
+        let catalogueDate = try? catalogueFile.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        let portable = local.map { account in
+            let downloaded = (localProjects[account.id] ?? []).map { project in
+                OverleafWebClient.Project(id: project.projectID, name: project.name, tags: tags[project.id] ?? [], tagsLoaded: tags[project.id] != nil)
+            }
+            let listed = catalogue[account.id] ?? []
+            let ids = Set(listed.map(\.id))
+            let portableProjects = SharedOverleafCatalogue.portableProjects(listed + downloaded.filter { !ids.contains($0.id) })
+            return SharedOverleafCatalogue.Profile(account: account, projects: portableProjects,
+                                                    catalogueUpdated: catalogue[account.id] == nil ? nil : catalogueDate)
+        }
+        guard let peers = try? await Task.detached(priority: .utility, operation: {
+            try StorageLocation.requireAvailable()
+            return try SharedOverleafCatalogue.exchange(portable, in: folder, machine: machine)
+        }).value, !Task.isCancelled else { return }
+
+        let hidden = hiddenSharedProfiles
+        var available = accounts.filter { !sharedProfiles.contains($0.id) }
+        var imported = Set<UUID>()
+        var hints: [UUID: [OverleafWebClient.Project]] = [:]
+        for profile in peers where !hidden.contains(profile.account.id) {
+            let account = profile.account
+            guard !account.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !available.contains(where: { $0.id != account.id && $0.name.localizedCaseInsensitiveCompare(account.name) == .orderedSame }) else { continue }
+            if !available.contains(where: { $0.id == account.id }) {
+                available.append(account)
+                imported.insert(account.id)
+            }
+            hints[account.id] = SharedOverleafCatalogue.portableProjects(profile.projects)
+        }
+        sharedProfiles = imported
+        if accounts != available { accounts = available }
+        if sharedProjects != hints { sharedProjects = hints }
+    }
 
     func watchReachability() {
         guard reachability == nil else { return }
@@ -87,9 +175,43 @@ import Network
         return minutes == 0 ? "Synced just now" : "Synced \(minutes) min ago"
     }
     func renameProject(_ id: UUID, to name: String) async throws {
-        guard !busy, let index = projects.firstIndex(where: { $0.id == id }) else { return }
-        var updated = projects; updated[index].name = name
-        try persist(updated)
+        guard let project = projects.first(where: { $0.id == id }) else { throw OverleafProjectRename.Failure.unavailable }
+        try await renameProject(project.projectID, profile: project.profileID, to: name)
+    }
+
+    func renameProject(_ projectID: String, profile: UUID, to name: String, remotely: (String, UUID, String) async throws -> Void = {
+        try await OverleafReviewWrite.renameProject($0, profile: $1, name: $2)
+    }) async throws {
+        _ = try OverleafProjectRename.path(projectID: projectID, name: name)
+        guard !busy, accounts.contains(where: { $0.id == profile }),
+              projects.contains(where: { $0.profileID == profile && $0.projectID == projectID })
+                || catalogue[profile]?.contains(where: { $0.id == projectID }) == true else {
+            throw OverleafProjectRename.Failure.unavailable
+        }
+        try NetworkAccess.requireOnline()
+        guard !offlineMode else { throw NetworkAccessGate.Offline() }
+        guard hasNetwork else { throw OverleafProjectRename.Failure.offline }
+        busy = true
+        defer { busy = false }
+        try await remotely(projectID, profile, name)
+
+        var updatedProjects = projects
+        let localRename = updatedProjects.firstIndex { $0.profileID == profile && $0.projectID == projectID && $0.name != name }
+        if let localRename { updatedProjects[localRename].name = name }
+        var updatedCatalogue = catalogue
+        if let index = updatedCatalogue[profile]?.firstIndex(where: { $0.id == projectID }) {
+            updatedCatalogue[profile]?[index].name = name
+            updatedCatalogue[profile]?[index].localName = nil
+        }
+        defer { projectNameRevision += 1 }
+        do {
+            if localRename != nil { try persist(updatedProjects) }
+            try storeCatalogue(updatedCatalogue)
+        } catch {
+            projects = updatedProjects
+            catalogue = updatedCatalogue
+            self.error = "Overleaf renamed the project, but remile could not save the name on this Mac. " + error.localizedDescription
+        }
     }
     func title(for root: URL) -> String {
         connection(for: root) == nil ? "LaTeX" : "Overleaf"
@@ -122,6 +244,10 @@ import Network
     func savedAccount(_ label: String) -> OverleafConnection? { projects.first { $0.account == label.trimmingCharacters(in: .whitespacesAndNewlines) } }
     func account(_ label: String) -> Account? { accounts.first { $0.name == label.trimmingCharacters(in: .whitespacesAndNewlines) } }
     func requestConnection(_ action: @escaping () -> Void) {
+        guard !networkAccess.offline, !offlineMode else {
+            error = "Connect to the internet to open Overleaf."
+            return
+        }
         guard OverleafConnectionNotice.accepted(in: connectionNoticeDefaults) else {
             pendingConnection = action
             proceedAfterNotice = false
@@ -139,7 +265,7 @@ import Network
         let action = proceedAfterNotice ? pendingConnection : nil
         pendingConnection = nil
         proceedAfterNotice = false
-        action?()
+        if let action { requestConnection(action) }
     }
     func openLibrary(add: Bool = false, from window: NSWindow? = nil) {
         requestConnection { [weak self] in self?.showLibrary(add: add, from: window) }
@@ -167,7 +293,9 @@ import Network
         account.plan = plan; account.premiumProjectAccess = premiumProjectAccess
         do {
             let updated = accounts.map { $0.id == id ? account : $0 }
-            try JSONEncoder().encode(updated).write(to: directory.appendingPathComponent("accounts.json"), options: .atomic)
+            let persisted = updated.filter { $0.id == id || !sharedProfiles.contains($0.id) }
+            try JSONEncoder().encode(persisted).write(to: directory.appendingPathComponent("accounts.json"), options: .atomic)
+            sharedProfiles.remove(id)
             accounts = updated; error = nil
         } catch { self.error = error.localizedDescription }
     }
@@ -181,7 +309,9 @@ import Network
             if !token.isEmpty { try OverleafCredential.store(token, id: account.id) }
             var updated = accounts.filter { $0.id != account.id }; updated.append(account)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            try JSONEncoder().encode(updated).write(to: directory.appendingPathComponent("accounts.json"), options: .atomic)
+            let persisted = updated.filter { $0.id == account.id || !sharedProfiles.contains($0.id) }
+            try JSONEncoder().encode(persisted).write(to: directory.appendingPathComponent("accounts.json"), options: .atomic)
+            sharedProfiles.remove(account.id)
             accounts = updated; error = nil; return account
         } catch { self.error = error.localizedDescription; return nil }
     }
@@ -191,11 +321,13 @@ import Network
         guard !name.isEmpty else { error = "Name this account."; return false }
         guard !accounts.contains(where: { $0.id != id && $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }) else { error = "An account already uses this name."; return false }
         var updatedAccounts = accounts; updatedAccounts[index].name = name
+        let persisted = updatedAccounts.filter { $0.id == id || !sharedProfiles.contains($0.id) }
         let updatedProjects = projects.map { project -> OverleafConnection in
             var value = project; if value.profileID == id { value.account = name }; return value
         }
         do {
-            try OverleafAccountEdit.apply(.init(accounts: JSONEncoder().encode(updatedAccounts), projects: JSONEncoder().encode(updatedProjects), removedProjects: [], removedProfile: nil), under: directory)
+            try OverleafAccountEdit.apply(.init(accounts: JSONEncoder().encode(persisted), projects: JSONEncoder().encode(updatedProjects), removedProjects: [], removedProfile: nil), under: directory)
+            sharedProfiles.remove(id)
             accounts = updatedAccounts; projects = updatedProjects; error = nil; return true
         } catch { self.error = error.localizedDescription; return false }
     }
@@ -210,12 +342,20 @@ import Network
             let leases = try owned.map { try writerLease($0) }
             defer { withExtendedLifetime(leases) {} }
             let updatedAccounts = accounts.filter { $0.id != id }, updatedProjects = projects.filter { $0.profileID != id }
-            let change = OverleafAccountEdit.Change(accounts: try JSONEncoder().encode(updatedAccounts), projects: try JSONEncoder().encode(updatedProjects), removedProjects: owned, removedProfile: id)
+            let persisted = updatedAccounts.filter { !sharedProfiles.contains($0.id) }
+            let change = OverleafAccountEdit.Change(accounts: try JSONEncoder().encode(persisted), projects: try JSONEncoder().encode(updatedProjects), removedProjects: owned, removedProfile: id)
             try await OverleafWebIdentity.forget(id)
             try OverleafCredential.erase(id)
             let folder = directory
             try await Task.detached { try OverleafAccountEdit.apply(change, under: folder) }.value
+            hiddenSharedProfiles.insert(id)
+            sharedProfiles.remove(id)
             accounts = updatedAccounts; projects = updatedProjects
+            if catalogue[id] != nil {
+                var updated = catalogue
+                updated[id] = nil
+                if (try? storeCatalogue(updated)) == nil { catalogue = updated }
+            }
             for project in owned {
                 tags[project.id] = nil; comments[project.id] = nil; statuses[project.id] = nil; syncedAt[project.id] = nil
                 automaticPaused.remove(project.id); pendingFiles.remove(project.id); unavailableTags.remove(project.id)
@@ -225,26 +365,36 @@ import Network
             return true
         } catch { self.error = error.localizedDescription; return false }
     }
+    private func storedProjects() throws -> [OverleafConnection] {
+        let file = directory.appendingPathComponent("projects.json")
+        guard FileManager.default.fileExists(atPath: file.path) else { return projects }
+        return try JSONDecoder().decode([OverleafConnection].self, from: Data(contentsOf: file))
+    }
+
     private func persist(_ updated: [OverleafConnection]) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try JSONEncoder().encode(updated).write(to: directory.appendingPathComponent("projects.json"), options: .atomic)
         projects = updated
     }
-    func connect(url: String, name: String, account: String, token: String) async {
+    func connect(url: String, name: String, account: String, token: String, profile: UUID? = nil) async {
         guard !busy else { return }
-        let account = account.trimmingCharacters(in: .whitespacesAndNewlines), existing = self.account(account)
+        let account = account.trimmingCharacters(in: .whitespacesAndNewlines)
+        let existing = profile.flatMap { id in accounts.first { $0.id == id } } ?? self.account(account)
+        if let profile, existing?.id != profile { error = "This account is no longer available."; return }
         guard let projectID = OverleafConnection.projectID(url), !account.isEmpty, existing != nil || !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { error = "Enter an Overleaf project link, an account label and its Git token."; return }
         if let existing, !existing.allowsGit {
             error = Self.premiumHint; return
         }
-        guard !projects.contains(where: { $0.projectID == projectID && $0.account == account && $0.liveOnly != true }) else { error = "This project is already connected for that account."; return }
+        guard !projects.contains(where: { $0.projectID == projectID && $0.profileID == existing?.id && $0.liveOnly != true }) else { error = "This project is already connected for that account."; return }
         busy = true; error = nil
-        var project = OverleafConnection(id: UUID(), projectID: projectID, name: name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Overleaf project" : name.trimmingCharacters(in: .whitespacesAndNewlines), account: account.trimmingCharacters(in: .whitespacesAndNewlines), branch: "master")
+        let savedID = existing.flatMap { catalogue[$0.id]?.first { $0.id == projectID }?.downloadID }
+        var project = OverleafConnection(id: savedID ?? UUID(), projectID: projectID, name: name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Overleaf project" : name.trimmingCharacters(in: .whitespacesAndNewlines), account: existing?.name ?? account, branch: "master")
         if let existing { project.profileID = existing.id }
         let root = root(project)
+        defer { busy = false }
         do {
             if existing == nil || !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                guard let saved = saveAccount(name: account, token: token) else { busy = false; return }
+                guard let saved = saveAccount(name: account, token: token) else { return }
                 project.profileID = saved.id
             }
             switch OverleafCredential.availability(project.profileID) {
@@ -252,16 +402,137 @@ import Network
             case .locked: throw OverleafGit.Failure("Unlock this account’s Git token in Keychain, then retry.")
             case .available: break
             }
+            let writer = try writerLease(project)
+            defer { withExtendedLifetime(writer) {} }
+            let stored = try storedProjects()
+            if let alreadyDownloaded = stored.first(where: {
+                $0.profileID == project.profileID && $0.projectID == projectID && $0.liveOnly != true &&
+                    FileManager.default.fileExists(atPath: self.root($0).path)
+            }) {
+                projects = stored
+                statuses[alreadyDownloaded.id] = .unchecked
+                return
+            }
+            guard !FileManager.default.fileExists(atPath: root.path) else {
+                throw OverleafGit.Failure("A local copy already exists. Reveal it in Finder before downloading another copy.")
+            }
             let connection = project
-            project.branch = try await Task.detached { try OverleafGit.clone(connection, root: root) }.value
-            try persist(projects + [project])
-            statuses[project.id] = .online
-        } catch {
-            if FileManager.default.fileExists(atPath: root.path) { try? FileManager.default.trashItem(at: root, resultingItemURL: nil) }
-            self.error = error.localizedDescription
-        }
-        busy = false
+            do {
+                project.branch = try await Task.detached { try OverleafGit.clone(connection, root: root) }.value
+                try persist(try storedProjects().filter { $0.id != project.id } + [project])
+                statuses[project.id] = .online
+            } catch {
+                if FileManager.default.fileExists(atPath: root.path) { try? FileManager.default.trashItem(at: root, resultingItemURL: nil) }
+                throw error
+            }
+        } catch { self.error = error.localizedDescription }
     }
+    private var catalogueFile: URL { directory.appendingPathComponent("project-catalogue.json") }
+
+    private func storeCatalogue(_ updated: [UUID: [OverleafWebClient.Project]]) throws {
+        guard updated != catalogue else { return }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try JSONEncoder().encode(updated).write(to: catalogueFile, options: .atomic)
+        catalogue = updated
+    }
+
+    func rememberCatalogue(_ listed: [OverleafWebClient.Project], profile: UUID) throws {
+        guard accounts.contains(where: { $0.id == profile }) else { return }
+        if sharedProfiles.contains(profile) {
+            let persisted = accounts.filter { $0.id == profile || !sharedProfiles.contains($0.id) }
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try JSONEncoder().encode(persisted).write(to: directory.appendingPathComponent("accounts.json"), options: .atomic)
+            sharedProfiles.remove(profile)
+        }
+        let previous = catalogue[profile] ?? sharedProjects[profile] ?? []
+        let savedIDs = Dictionary(previous.compactMap { item in item.downloadID.map { (item.id, $0) } },
+                                  uniquingKeysWith: { first, _ in first })
+        let localNames = Dictionary(previous.compactMap { item in item.localName.map { (item.id, $0) } },
+                                    uniquingKeysWith: { first, _ in first })
+        var updated = catalogue
+        updated[profile] = OverleafProjects.retainingTags(listed, previous: previous).map { item in
+            var item = item
+            item.downloadID = savedIDs[item.id]
+            item.localName = localNames[item.id]
+            return item
+        }
+        try storeCatalogue(updated)
+        rememberTags(listed, profile: profile)
+    }
+
+    func localCopyIssue(_ project: OverleafConnection, isOpen: (URL) -> Bool) -> String? {
+        if project.liveOnly == true { return "Git sync is unavailable for this copy." }
+        if isOpen(root(project)) { return "Close this project before freeing space." }
+        if review?.connection.id == project.id || pendingFiles.contains(project.id) {
+            return "Finish syncing before freeing space."
+        }
+        return nil
+    }
+
+    func freeSpace(_ selected: [OverleafConnection], isOpen: (URL) -> Bool, didRemove: (URL) -> Void,
+                   checking: (OverleafConnection) -> Void) async -> [UUID: String] {
+        guard !busy else {
+            return Dictionary(selected.map { ($0.id, "Wait for the current operation and try again.") },
+                              uniquingKeysWith: { first, _ in first })
+        }
+        busy = true
+        error = nil
+        defer { busy = false }
+        var failures: [UUID: String] = [:]
+        var checked = Set<UUID>()
+        for project in selected where checked.insert(project.id).inserted {
+            checking(project)
+            do { try await trashLocalCopy(project, isOpen: isOpen, didRemove: didRemove) }
+            catch { failures[project.id] = error.localizedDescription }
+        }
+        return failures
+    }
+
+    private func trashLocalCopy(_ project: OverleafConnection, isOpen: (URL) -> Bool, didRemove: (URL) -> Void) async throws {
+        if let issue = localCopyIssue(project, isOpen: isOpen) { throw OverleafGit.Failure(issue) }
+        try NetworkAccess.requireOnline()
+        guard projects.contains(where: { $0.id == project.id }) else {
+            throw OverleafGit.Failure("The local copy is no longer in this library.")
+        }
+        let path = root(project)
+        if warmProject?.root.path == path.path { await discardWarmProject() }
+        if liveOwned.contains(project.id) { throw OverleafGit.Failure("Finish syncing before freeing space.") }
+        let writer = try writerLease(project)
+        defer { withExtendedLifetime(writer) {} }
+        let recovery = directory.appendingPathComponent("GitSyncRecovery")
+        try await Task.detached {
+            try OverleafGit.verifyRemovableCopy(project, root: path, recovery: recovery)
+        }.value
+        if let issue = localCopyIssue(project, isOpen: isOpen) { throw OverleafGit.Failure(issue) }
+        if liveOwned.contains(project.id) { throw OverleafGit.Failure("Finish syncing before freeing space.") }
+        var updated = catalogue
+        var listed = updated[project.profileID] ?? []
+        if let index = listed.firstIndex(where: { $0.id == project.projectID }) {
+            listed[index].downloadID = project.id
+        } else {
+            listed.append(.init(id: project.projectID, name: project.name, tags: tags[project.id] ?? [],
+                                tagsLoaded: tags[project.id] != nil, downloadID: project.id))
+        }
+        updated[project.profileID] = listed
+        try storeCatalogue(updated)
+        let current = try storedProjects()
+        guard current.contains(project) else { throw OverleafGit.Failure("The project changed. Reopen the library and try again.") }
+        let manager = FileManager.default
+        var trashed: NSURL?
+        try manager.trashItem(at: path, resultingItemURL: &trashed)
+        do { try persist(current.filter { $0.id != project.id }) }
+        catch {
+            if let trashed { try manager.moveItem(at: trashed as URL, to: path) }
+            throw error
+        }
+        didRemove(path)
+        statuses.removeValue(forKey: project.id)
+        comments.removeValue(forKey: project.id)
+        syncedAt.removeValue(forKey: project.id)
+        automaticPaused.remove(project.id)
+        UserDefaults.standard.removeObject(forKey: "overleaf.synced." + project.id.uuidString)
+    }
+
     func rememberTags(_ catalog: [OverleafWebClient.Project], profile: UUID) {
         let byID = Dictionary(catalog.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var updatedTags = tags

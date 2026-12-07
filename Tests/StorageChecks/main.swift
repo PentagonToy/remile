@@ -18,12 +18,14 @@ try Data(#"{"schema":1,"records":[]}"#.utf8).write(to: unifiedReference.appendin
 try Data(#"{"schema":1}"#.utf8).write(to: unifiedOld.appendingPathComponent("remile-storage.json"))
 unifiedDefaults.set(unifiedOld.path, forKey: StorageLocation.preference)
 unifiedDefaults.set(unifiedReference.path, forKey: StoragePaths.referencePreference)
-let unifiedSearch = StorageLocation.search(defaults: unifiedDefaults)
+_ = StorageLocation.machineID(defaults: unifiedDefaults)
+let unifiedSearch = StorageLocation.legacySharedSearch(defaults: unifiedDefaults)!
 try FileManager.default.createDirectory(at: unifiedSearch.deletingLastPathComponent(), withIntermediateDirectories: true)
 var fixtureDB: OpaquePointer?
 try check(sqlite3_open(unifiedSearch.path, &fixtureDB) == SQLITE_OK, "Storage fixture opens")
 sqlite3_exec(fixtureDB, "PRAGMA journal_mode=WAL; CREATE TABLE sample(value TEXT); INSERT INTO sample VALUES('kept');", nil, nil, nil)
-try Data("cached-ranking".utf8).write(to: unifiedSearch.deletingPathExtension().appendingPathExtension("body-rank"))
+let localSearch = output.appendingPathComponent("local/Search/library-local.sqlite")
+try StoragePaths.restoreLocalSearch(to: localSearch, defaults: unifiedDefaults, legacyLocal: output.appendingPathComponent("missing.sqlite"))
 let unifiedDestination = output.appendingPathComponent("unified-new")
 try StoragePaths.scheduleStorage(unifiedDestination, defaults: unifiedDefaults)
 try check(StorageLocation.root(defaults: unifiedDefaults).path == unifiedOld.path, "Scheduling leaves active storage unchanged")
@@ -31,8 +33,8 @@ try StoragePaths.applyPendingStorage(defaults: unifiedDefaults)
 sqlite3_close(fixtureDB)
 try check(StoragePaths.reference(defaults: unifiedDefaults).path == unifiedReference.path, "Reference stays at its chosen location")
 try check(FileManager.default.fileExists(atPath: unifiedSearch.path), "Moving retains the source index")
-let copiedSearch = StorageLocation.search(defaults: unifiedDefaults)
-try check(try Data(contentsOf: copiedSearch.deletingPathExtension().appendingPathExtension("body-rank")) == Data("cached-ranking".utf8), "Moving retains the prepared ranking cache")
+let copiedSearch = localSearch
+try check(!FileManager.default.fileExists(atPath: unifiedDestination.appendingPathComponent("Search").path), "Moving shared storage omits the local search index and caches")
 var copiedDB: OpaquePointer?, copiedRow: OpaquePointer?
 try check(sqlite3_open_v2(copiedSearch.path, &copiedDB, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, "Moved search database opens read only")
 let prepareResult = sqlite3_prepare_v2(copiedDB, "SELECT value FROM sample", -1, &copiedRow, nil)
@@ -41,9 +43,7 @@ try check(prepareResult == SQLITE_OK, "Moved snapshot retains its table")
 try check(sqlite3_step(copiedRow) == SQLITE_ROW && String(cString: sqlite3_column_text(copiedRow, 0)) == "kept", "SQLite snapshot includes committed WAL data")
 sqlite3_finalize(copiedRow); sqlite3_close(copiedDB)
 try check(unifiedDefaults.string(forKey: StorageLocation.pendingPreference) == nil, "Successful move clears pending change")
-let otherMacDefaults = UserDefaults(suiteName: "remile.storage-test." + UUID().uuidString)!
-otherMacDefaults.set(unifiedDestination.path, forKey: StorageLocation.preference)
-try check(StorageLocation.search(defaults: otherMacDefaults) != copiedSearch, "Shared storage gives each Mac a separate search database")
+try check(StorageLocation.search.path.hasPrefix(StorageLocation.support.path + "/"), "Search uses this Mac’s support directory")
 try FileManager.default.moveItem(at: unifiedDestination, to: output.appendingPathComponent("disconnected"))
 rejects("Disconnected storage never silently recreates a local directory") { try StorageLocation.requireAvailable(defaults: unifiedDefaults) }
 try check(!FileManager.default.fileExists(atPath: unifiedDestination.path), "Availability check does not recreate missing storage")

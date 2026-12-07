@@ -58,14 +58,6 @@
       "bundle": "Brand/remile_wordmark_light.svg"
     },
     {
-      "source": "motion/airplane/remile_airplane_dark.svg",
-      "bundle": "Brand/remile_airplane_dark.svg"
-    },
-    {
-      "source": "motion/airplane/remile_airplane_light.svg",
-      "bundle": "Brand/remile_airplane_light.svg"
-    },
-    {
       "source": "symbols/providers/chatgpt.svg",
       "bundle": "Brand/chatgpt.svg"
     },

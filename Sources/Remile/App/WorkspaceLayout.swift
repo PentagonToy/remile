@@ -2,6 +2,7 @@ import Foundation
 
 /// Defaults follow each pane's job. User resizing remains local to that workspace.
 enum WorkspaceLayout {
+    static let didRestoreDefaults = Notification.Name("remile.layout.didRestoreDefaults")
     static func navigation(_ width: CGFloat) -> CGFloat { min(280, max(200, width * 0.18)) }
     static func outline(_ width: CGFloat) -> CGFloat { min(250, max(180, width * 0.16)) }
     static func files(_ width: CGFloat) -> CGFloat { min(260, max(180, width * 0.18)) }

@@ -15,9 +15,10 @@ struct UserGuide: View {
                 Button("Take a tour") { dismiss(); NotificationCenter.default.post(name: .remileReplayTour, object: nil) }
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
-            Text(RemileBrand.tagline).font(RemileType.callout).foregroundStyle(RemileStyle.secondaryInk)
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
+                    RemileBanner().frame(height: 76).accessibilityHidden(true)
+                    Text(RemileBrand.tagline).font(RemileType.callout).foregroundStyle(RemileStyle.secondaryInk)
                     VStack(spacing: 0) {
                         workspace("PDF", "doc.richtext", "Read, annotate and copy images or tables.", "workspace/pdf.html")
                         Divider()

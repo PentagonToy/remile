@@ -3,7 +3,7 @@ import Foundation
 /// Keep one recently closed Online project briefly, with its sync ticker stopped.
 extension OverleafLibrary {
     @discardableResult func retainWarmProject(_ project: TeXProject, duration: Duration = .seconds(45)) -> Bool {
-        guard let connection = connection(for: project.root), OverleafSyncPreference.live(connection.id), project.liveWorkspace.enabled else { return false }
+        guard connection(for: project.root) != nil, project.liveWorkspace.enabled else { return false }
         warmExpiry?.cancel()
         if let previous = warmProject, previous !== project {
             Task { await previous.liveWorkspace.stop(); previous.releaseWorkspaceResources() }
@@ -20,7 +20,6 @@ extension OverleafLibrary {
     func takeWarmProject(_ root: URL) -> TeXProject? {
         guard let project = warmProject, project.root.path == root.standardizedFileURL.path, connection(for: project.root) != nil else { return nil }
         warmExpiry?.cancel(); warmExpiry = nil; warmProject = nil
-        project.liveWorkspace.setVisible(true)
         return project
     }
     func discardWarmProject() async {

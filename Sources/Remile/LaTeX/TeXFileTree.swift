@@ -1,35 +1,70 @@
 import SwiftUI
 import AppKit
-import QuartzCore
 
 /// Native selection and drag sessions; internal drags never expose a file URL to the editor.
 struct TeXFileTree: NSViewRepresentable {
     @ObservedObject var project: TeXProject
-    var showCollections = true
-    func makeCoordinator() -> Coordinator { Coordinator(project, showCollections: showCollections) }
+    var showCollections = false
+    var filter = ""
+    func makeCoordinator() -> Coordinator { Coordinator(project, showCollections: showCollections, filter: filter) }
     func makeNSView(context: Context) -> NSScrollView {
-        let outline = NSOutlineView(); outline.headerView = nil; outline.rowHeight = 31; outline.indentationPerLevel = 14
-        outline.allowsMultipleSelection = true; outline.style = .sourceList; outline.backgroundColor = .clear
+        let outline = Outline(); outline.headerView = nil; outline.rowHeight = 29; outline.indentationPerLevel = 14
+        outline.allowsMultipleSelection = true; outline.style = .plain; outline.selectionHighlightStyle = .none; outline.backgroundColor = .clear
         let column = NSTableColumn(identifier: .init("files")); outline.addTableColumn(column); outline.outlineTableColumn = column
         outline.delegate = context.coordinator; outline.dataSource = context.coordinator
+        outline.target = context.coordinator
+        outline.doubleAction = #selector(Coordinator.activateClickedRow(_:))
+        outline.activateSelection = { [weak coordinator = context.coordinator] in coordinator?.activateSelection() }
         outline.registerForDraggedTypes([Coordinator.type, .fileURL]); outline.setDraggingSourceOperationMask(.move, forLocal: true)
         let menu = NSMenu(); menu.delegate = context.coordinator; outline.menu = menu
         let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true; scroll.drawsBackground = false; scroll.documentView = outline
         context.coordinator.outline = outline; context.coordinator.reload()
         return scroll
     }
-    func updateNSView(_ view: NSScrollView, context: Context) { context.coordinator.project = project; context.coordinator.showCollections = showCollections; context.coordinator.reload() }
+    func updateNSView(_ view: NSScrollView, context: Context) {
+        context.coordinator.project = project
+        context.coordinator.showCollections = showCollections
+        context.coordinator.filter = filter
+        context.coordinator.reload()
+    }
+    private final class Outline: NSOutlineView {
+        var activateSelection: (() -> Void)?
+
+        override func keyDown(with event: NSEvent) {
+            let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+            if (event.keyCode == 36 || event.keyCode == 76), modifiers.isEmpty, selectedRowIndexes.count == 1 {
+                activateSelection?()
+            } else {
+                super.keyDown(with: event)
+            }
+        }
+    }
+
+    private final class Row: NSTableRowView {
+        override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
+
+        override var isSelected: Bool { didSet { needsDisplay = true } }
+
+        override func drawBackground(in dirtyRect: NSRect) {
+            super.drawBackground(in: dirtyRect)
+            guard isSelected else { return }
+            NSColor(RemileStyle.accent).withAlphaComponent(isEmphasized ? 0.22 : 0.13).setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 4, dy: 2), xRadius: 6, yRadius: 6).fill()
+        }
+    }
+
     @MainActor final class Node: NSObject {
         let key: String, title: String
         let group: UUID?
         let file: String?
         let folder: Bool
-        var children: [Node]
+        let children: [Node]
         init(key: String, title: String, group: UUID? = nil, file: String? = nil, folder: Bool = false, children: [Node] = []) { self.key = key; self.title = title; self.group = group; self.file = file; self.folder = folder; self.children = children }
     }
     @MainActor final class Coordinator: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate, NSMenuDelegate, NSTextFieldDelegate {
         static let type = NSPasteboard.PasteboardType("local.remile.tex-items")
         var showCollections: Bool
+        var filter: String
         var project: TeXProject
         weak var outline: NSOutlineView?
         private var roots: [Node] = []
@@ -37,6 +72,7 @@ struct TeXFileTree: NSViewRepresentable {
             let project: UUID
             let main: String
             let showCollections: Bool
+            let filter: String
             let files: [String]
             let folders: [String]
             let collections: [TeXCollections.Group]
@@ -50,67 +86,117 @@ struct TeXFileTree: NSViewRepresentable {
         private var renameField: (draft: TeXProject.NewItemDraft, field: NSTextField)?
         private var renameScheduled = false
         private var finishingRename = false
-        init(_ project: TeXProject, showCollections: Bool) { self.project = project; self.showCollections = showCollections }
+        init(_ project: TeXProject, showCollections: Bool, filter: String) {
+            self.project = project
+            self.showCollections = showCollections
+            self.filter = filter
+        }
+
         func reload() {
             guard let outline else { return }
             if let renameField {
-                // Keep the field editor attached while typing, even if a sync changes other rows.
                 if project.newItemDraft?.id == renameField.draft.id { return }
                 closeRename()
             }
             defer { scheduleRename() }
+            let query = filter.trimmingCharacters(in: .whitespacesAndNewlines)
             let current = TreeState(project: project.identity, main: project.main, showCollections: showCollections,
-                                    files: project.treeFiles, folders: project.treeFolders,
+                                    filter: query, files: project.treeFiles, folders: project.treeFolders,
                                     collections: showCollections ? project.collections : [])
-            guard current != loadedTree else {
-                if lastOpened != project.selected {
-                    lastOpened = project.selected
-                    if let row = (0..<outline.numberOfRows).first(where: { (outline.item(atRow: $0) as? Node)?.file == project.selected }) { reloading = true; outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false); reloading = false }
-                }
+            let sourceChanged = lastOpened != project.selected
+            guard current != loadedTree || sourceChanged else { return }
+
+            reloading = true
+            defer { reloading = false; lastOpened = project.selected }
+            if current == loadedTree {
+                selectSource(in: outline)
                 return
             }
-            let animated = loadedTree != nil
-            loadedTree = current
-            reloading = true
+            let modeChanged = current.showCollections != loadedTree?.showCollections
+            let filterChanged = current.filter != loadedTree?.filter
             let selected = Set(outline.selectedRowIndexes.compactMap { (outline.item(atRow: $0) as? Node)?.key })
-            func file(_ item: TeXFileNode) -> Node { Node(key: "file:" + item.path, title: item.name, file: item.path, folder: item.children != nil, children: (item.children ?? []).map(file)) }
-            let collectionsByParent = Dictionary(grouping: current.collections, by: \.parent)
-            let availableFiles = current.collections.isEmpty ? [] : Set(current.files)
-            func groups(_ parent: UUID?, seen: Set<UUID> = []) -> [Node] {
-                (collectionsByParent[parent] ?? []).filter { !seen.contains($0.id) }.map { group in
-                    let paths = group.paths.filter(availableFiles.contains)
-                    return Node(key: group.id.uuidString, title: group.name, group: group.id, children: groups(group.id, seen: seen.union([group.id])) + paths.map { Node(key: "file:" + $0, title: ($0 as NSString).lastPathComponent, file: $0) })
-                }
-            }
-            let grouped = Set(current.collections.flatMap(\.paths))
-            let files = grouped.isEmpty ? current.files : current.files.filter { !grouped.contains($0) }
-            roots = groups(nil) + TeXFileNode.tree(files, folders: current.folders).map(file)
+            loadedTree = current
+            roots = Self.makeRoots(files: current.files, folders: current.folders, collections: current.collections, filter: query)
             outline.reloadData()
-            let expandedGroups = Dictionary(current.collections.map { ($0.id, $0.expanded) }, uniquingKeysWith: { first, _ in first })
-            func restore(_ nodes: [Node]) {
-                for node in nodes {
-                    if node.group.flatMap({ expandedGroups[$0] }) ?? expanded.contains(node.key) { outline.expandItem(node) }
-                    restore(node.children)
+            let collectionExpansion = Dictionary(current.collections.map { ($0.id, $0.expanded) }, uniquingKeysWith: { first, _ in first })
+            restoreExpansion(in: outline, nodes: roots, groups: collectionExpansion, searching: !query.isEmpty)
+            if sourceChanged || modeChanged || filterChanged {
+                selectSource(in: outline)
+            } else {
+                let rows = IndexSet((0..<outline.numberOfRows).filter {
+                    guard let node = outline.item(atRow: $0) as? Node else { return false }
+                    return selected.contains(node.key)
+                })
+                outline.selectRowIndexes(rows, byExtendingSelection: false)
+            }
+        }
+
+        static func makeRoots(files: [String], folders: [String], collections: [TeXCollections.Group], filter: String) -> [Node] {
+            func file(_ item: TeXFileNode) -> Node {
+                Node(key: "file:" + item.path, title: item.name, file: item.path,
+                     folder: item.children != nil, children: (item.children ?? []).map(file))
+            }
+            let byParent = Dictionary(grouping: collections, by: \.parent)
+            let available = Set(files)
+            func groups(_ parent: UUID?, ancestors: Set<UUID> = []) -> [Node] {
+                (byParent[parent] ?? []).filter { !ancestors.contains($0.id) }.map { group in
+                    let members = group.paths.filter(available.contains).map {
+                        Node(key: "file:" + $0, title: ($0 as NSString).lastPathComponent, file: $0)
+                    }
+                    return Node(key: group.id.uuidString, title: group.name, group: group.id,
+                                children: groups(group.id, ancestors: ancestors.union([group.id])) + members)
                 }
             }
-            restore(roots)
-            if lastOpened != project.selected {
-                func reveal(_ nodes: [Node]) -> Bool {
-                    for node in nodes { if node.file == project.selected { return true }; if reveal(node.children) { outline.expandItem(node); return true } }; return false
+            let grouped = Set(collections.flatMap(\.paths))
+            let roots = groups(nil) + TeXFileNode.tree(files.filter { !grouped.contains($0) }, folders: folders).map(file)
+            guard !filter.isEmpty else { return roots }
+
+            func matching(_ node: Node) -> Node? {
+                if node.title.localizedStandardContains(filter) || node.file?.localizedStandardContains(filter) == true {
+                    return node
                 }
-                _ = reveal(roots)
+                let children = node.children.compactMap(matching)
+                guard !children.isEmpty else { return nil }
+                return Node(key: node.key, title: node.title, group: node.group, file: node.file,
+                            folder: node.folder, children: children)
             }
-            let changedSource = lastOpened != project.selected
-            let rows = IndexSet((0..<outline.numberOfRows).filter { (outline.item(atRow: $0) as? Node).map { changedSource ? $0.file == project.selected : selected.contains($0.key) } ?? false })
-            outline.selectRowIndexes(rows, byExtendingSelection: false); lastOpened = project.selected; reloading = false
-            if animated && AnimationPolicy.enabled() {
-                outline.alphaValue = 0.76
-                NSAnimationContext.runAnimationGroup { context in context.duration = 0.32; context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut); outline.animator().alphaValue = 1 }
+            return roots.compactMap(matching)
+        }
+
+        private func restoreExpansion(in outline: NSOutlineView, nodes: [Node], groups: [UUID: Bool], searching: Bool) {
+            for node in nodes where node.folder || node.group != nil {
+                if searching || (node.group.flatMap { groups[$0] } ?? expanded.contains(node.key)) {
+                    outline.expandItem(node)
+                }
+                restoreExpansion(in: outline, nodes: node.children, groups: groups, searching: searching)
             }
+        }
+
+        private func reveal(key: String, in nodes: [Node], outline: NSOutlineView) -> Node? {
+            for node in nodes {
+                if node.key == key { return node }
+                if let target = reveal(key: key, in: node.children, outline: outline) {
+                    outline.expandItem(node)
+                    return target
+                }
+            }
+            return nil
+        }
+
+        private func selectSource(in outline: NSOutlineView) {
+            guard let node = reveal(key: "file:" + project.selected, in: roots, outline: outline) else { return }
+            let row = outline.row(forItem: node)
+            guard row >= 0 else { return }
+            outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            outline.scrollRowToVisible(row)
         }
         func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int { (item as? Node)?.children.count ?? roots.count }
         func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any { ((item as? Node)?.children ?? roots)[index] }
         func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool { guard let item = item as? Node else { return false }; return item.group != nil || item.folder }
+        func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {
+            Row()
+        }
+
         func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
             guard let node = item as? Node else { return nil }
             let cell = NSTableCellView(), label = NSTextField(labelWithString: node.title), icon = NSImageView()
@@ -124,7 +210,14 @@ struct TeXFileTree: NSViewRepresentable {
             icon.contentTintColor = node.group != nil ? NSColor(RemileStyle.accent) : .secondaryLabelColor
             let stack = NSStackView(views: [icon, label]); stack.spacing = 6; stack.translatesAutoresizingMaskIntoConstraints = false
             icon.widthAnchor.constraint(equalToConstant: 17).isActive = true
-            if node.group != nil { let badge = NSTextField(labelWithString: "collection"); badge.font = .systemFont(ofSize: 9); badge.textColor = .secondaryLabelColor; badge.setContentHuggingPriority(.required, for: .horizontal); stack.addArrangedSubview(badge) }
+            if isMain {
+                let badge = NSTextField(labelWithString: "Main")
+                badge.font = .systemFont(ofSize: 10, weight: .medium)
+                badge.textColor = .secondaryLabelColor
+                badge.setContentHuggingPriority(.required, for: .horizontal)
+                badge.setAccessibilityElement(false)
+                stack.addArrangedSubview(badge)
+            }
             cell.addSubview(stack); cell.textField = label; cell.imageView = icon
             NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: cell.leadingAnchor), stack.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -5), stack.centerYAnchor.constraint(equalTo: cell.centerYAnchor)])
             cell.toolTip = node.group != nil ? "Virtual collection · files stay in place" : isMain ? "Main document · " + project.main : node.file
@@ -139,14 +232,29 @@ struct TeXFileTree: NSViewRepresentable {
             default: return "doc.text"
             }
         }
-        func outlineViewSelectionDidChange(_ notification: Notification) {
-            guard !reloading, let outline, outline.selectedRowIndexes.count == 1, let node = outline.item(atRow: outline.selectedRow) as? Node, !node.folder, let path = node.file else { return }
-            project.selected = path
+        @objc func activateClickedRow(_ sender: NSOutlineView) {
+            activate(row: sender.clickedRow)
         }
+
+        func activateSelection() {
+            if let outline { activate(row: outline.selectedRow) }
+        }
+
+        private func activate(row: Int) {
+            guard let outline, row >= 0, let node = outline.item(atRow: row) as? Node else { return }
+            if node.folder || node.group != nil {
+                if outline.isItemExpanded(node) { outline.collapseItem(node) }
+                else { outline.expandItem(node) }
+            } else if let path = node.file, project.selected != path {
+                lastOpened = path
+                project.selected = path
+            }
+        }
+
         func outlineViewItemDidExpand(_ notification: Notification) { expansion(notification, value: true) }
         func outlineViewItemDidCollapse(_ notification: Notification) { expansion(notification, value: false) }
         private func expansion(_ notification: Notification, value: Bool) {
-            guard !reloading, let node = notification.userInfo?["NSObject"] as? Node else { return }
+            guard !reloading, loadedTree?.filter.isEmpty == true, let node = notification.userInfo?["NSObject"] as? Node else { return }
             if value { expanded.insert(node.key) } else { expanded.remove(node.key) }
             if let id = node.group, let index = project.collections.firstIndex(where: { $0.id == id }), project.collections[index].expanded != value {
                 var groups = project.collections; groups[index].expanded = value; project.updateCollections(groups)
@@ -204,14 +312,21 @@ struct TeXFileTree: NSViewRepresentable {
                 add("New file", #selector(newFile)); add("New folder", #selector(newFolder)); add("New collection", #selector(newCollection)); return
             }
             if node.group != nil {
-                add("Rename", #selector(beginRename)); add("Add files…", #selector(addFiles))
-                add("New collection inside", #selector(newCollection)); menu.addItem(.separator()); add("Remove collection", #selector(removeGroup))
+                add("Add files…", #selector(addFiles)); add("New collection inside", #selector(newCollection))
+                add("Rename", #selector(beginRename)); menu.addItem(.separator()); add("Remove collection", #selector(removeGroup))
             } else if let path = node.file {
-                add("Rename", #selector(beginRename)); add("Copy relative path", #selector(copyPath)); add("Reveal in Finder", #selector(revealFile))
+                if node.folder {
+                    add("New file", #selector(newFile)); add("New folder", #selector(newFolder))
+                } else {
+                    add("Open", #selector(openContextFile))
+                }
+                add("Reveal in Finder", #selector(revealFile))
                 if project.connected && !node.folder { add("Download…", #selector(downloadFile)) }
+                add("Copy relative path", #selector(copyPath))
+                menu.addItem(.separator())
+                add("Rename", #selector(beginRename))
                 if !node.folder { add("Duplicate", #selector(duplicateFiles)) }
-                if node.folder { menu.addItem(.separator()); add("New file", #selector(newFile)); add("New folder", #selector(newFolder)) }
-                if showCollections && !project.collections.isEmpty {
+                if !project.collections.isEmpty {
                     let paths = Set(collectionPaths)
                     let submenu = NSMenu()
                     for group in project.collections where !paths.isSubset(of: Set(group.paths)) {
@@ -244,6 +359,10 @@ struct TeXFileTree: NSViewRepresentable {
             let paths = Set(files)
             return project.treeFiles.filter { path in paths.contains(path) || prefixes.contains(where: path.hasPrefix) }
         }
+        @objc private func openContextFile() {
+            if let context, let outline { activate(row: outline.row(forItem: context)) }
+        }
+
         @objc private func newFile() {
             let parent = context?.folder == true ? context?.file ?? "" : ((context?.file ?? "") as NSString).deletingLastPathComponent
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in self?.project.newFile(in: parent) }
@@ -254,7 +373,7 @@ struct TeXFileTree: NSViewRepresentable {
         }
         @objc private func newCollection() {
             let parent = context?.group
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in UserDefaults.standard.set(true, forKey: "latex.showCollections"); self?.project.addCollection(parent: parent) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in self?.project.addCollection(parent: parent) }
         }
         @objc private func copyPath() { let paths = selectedPaths.map(TeXFileSystem.reference); NSPasteboard.general.clearContents(); NSPasteboard.general.setString(paths.joined(separator: "\n"), forType: .string) }
         @objc private func duplicateFiles() { project.duplicate(selectedPaths) }
@@ -290,17 +409,7 @@ struct TeXFileTree: NSViewRepresentable {
             case .renameCollection(let id, _): key = id.uuidString
             default: return
             }
-            func reveal(_ nodes: [Node]) -> Node? {
-                for node in nodes {
-                    if node.key == key { return node }
-                    if let target = reveal(node.children) {
-                        outline.expandItem(node)
-                        return target
-                    }
-                }
-                return nil
-            }
-            guard let node = reveal(roots) else { project.cancelNewItem(); return }
+            guard let node = reveal(key: key, in: roots, outline: outline) else { project.cancelNewItem(); return }
             let row = outline.row(forItem: node)
             guard row >= 0 else { return }
             outline.scrollRowToVisible(row)

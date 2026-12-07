@@ -16,7 +16,9 @@ Inference requests are serialised. Repeated writing suggestions use bounded sess
 
 Select up to 2,000 characters of prose and choose Proofread with the selected provider. Review the replacement, apply it or dismiss it. Code, maths and TeX commands are excluded. Select a word and right-click for macOS spelling corrections. Undo restores the source.
 
-Automatic spelling and grammar underlines use macOS. Optional grey inline completions use Apple Intelligence to finish the word being typed or suggest one new word. Tab accepts and Escape dismisses. Switching documents clears a pending completion. AI settings provides one Writing suggestions switch, with individual options under its disclosure.
+Automatic spelling and grammar underlines use macOS. Double-click a misspelled word in Markdown or LaTeX to see spelling suggestions below it. Choose a suggestion to replace the word.
+
+Inline word completion is on by default in Markdown and LaTeX. Type at least three characters to see the rest of the current word in grey. remile looks for a matching phrase nearby and otherwise asks macOS for a suggestion based on the text before the cursor. Press Tab to accept or Escape to dismiss. Change **Inline word completion** under **Settings → General → Language**.
 
 LaTeX diagnostics offer Suggest fix. The proposal must match the unchanged source before it can be applied. Compilation guidance can also send bounded error summaries and package lookup results to ChatGPT on request, without source buffers. It displays advice and optional commands for review.
 
@@ -28,11 +30,9 @@ Explicit selections and relevant visible pages take priority. Source links retur
 
 Document passages are treated as evidence rather than instructions. Source edits must match the current text and remain undoable. remile. requests do not create ChatGPT conversation history.
 
-## Work offline
+## Working without a connection
 
-Work offline is an app-wide switch in General settings and the document toolbar. It pauses ChatGPT, Overleaf, update checks and TeX package lookups, cancelling registered network work. Local editing, compilation, keyword search and available Apple Intelligence remain usable. Turning it off retains provider and per-project Online preferences.
-
-This switch controls remile.’s network requests. macOS services, cloud storage providers and already transmitted data remain outside its scope.
+Local projects, compilation and keyword search stay available without an internet connection. ChatGPT requires a connection. Overleaf retries when the connection returns.
 
 
 LaTeX diagnostics put document structure and dependency failures before ordinary source errors, unresolved references and layout warnings. Equally ranked items retain compiler order. A visibly missing backslash before `documentclass` in the main preamble receives a source-linked check-first entry after a failed build. This is a rule-based candidate, not a general proof of causality. All compiler diagnostics remain available and Terminal preserves the raw log.

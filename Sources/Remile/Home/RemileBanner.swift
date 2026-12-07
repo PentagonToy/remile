@@ -12,7 +12,6 @@ struct RemileBanner: View {
                     Image(nsImage: image).resizable().scaledToFit().frame(width: min(300, geometry.size.width * 0.46))
                 }
                 BannerBeacon()
-                BannerFlight()
             }
         }.accessibilityLabel("remile.")
     }

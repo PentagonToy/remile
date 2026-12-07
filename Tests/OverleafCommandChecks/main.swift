@@ -52,9 +52,11 @@ struct OverleafConnection: Codable {
     var opening = false
     var error: String?
     var opens = 0
+    var resumes = 0
     var automationTarget: UUID? { texProject?.identity }
     init(_ library: OverleafLibrary) { overleaf = library }
     func open(_ root: URL) { opens += 1; texProject = TestProject(root) }
+    func resumeEditor() { resumes += 1; overleaf.browsing = false }
 }
 enum EditorBridge {
     struct Request {
@@ -65,6 +67,7 @@ enum EditorBridge {
         var file: String?
         var target: UUID?
         var output: String?
+        var opensWindow = false
     }
 }
 
@@ -86,8 +89,8 @@ Task { @MainActor in
         let root = library.root(project)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try "saved source".write(to: root.appendingPathComponent("main.tex"), atomically: true, encoding: .utf8)
-        func request(_ action: String, file: String? = nil, target: UUID? = nil, connection: UUID? = nil) -> EditorBridge.Request {
-            EditorBridge.Request(action: action, source: "overleaf:" + id, name: connection?.uuidString, file: file, target: target)
+        func request(_ action: String, file: String? = nil, target: UUID? = nil, connection: UUID? = nil, show: Bool = false) -> EditorBridge.Request {
+            EditorBridge.Request(action: action, source: "overleaf:" + id, name: connection?.uuidString, file: file, target: target, opensWindow: show)
         }
         func call(_ request: EditorBridge.Request, homes: [HomeModel]? = nil) async -> [String: Any] { await OverleafCommands.handle(request, homes: homes ?? [home], current: home) }
         let closed = await call(request("show"))
@@ -107,12 +110,14 @@ Task { @MainActor in
         try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("escape.tex"), withDestinationURL: outside)
         let escape = await call(request("read", file: "escape.tex"))
         precondition(escape["ok"] as? Bool == false)
+        let quietOpen = await call(request("open"))
+        precondition(quietOpen["ok"] as? Bool == false && home.opens == 0 && library.browsing)
         home.reader.dirty = true
-        let blocked = await call(request("open"))
+        let blocked = await call(request("open", show: true))
         precondition(blocked["ok"] as? Bool == false && home.opens == 0)
         home.reader.dirty = false
-        let opened = await call(request("open"))
-        precondition(opened["ok"] as? Bool == true && home.opens == 1 && !library.browsing)
+        let opened = await call(request("open", show: true))
+        precondition(opened["ok"] as? Bool == true && home.opens == 1 && home.resumes == 1 && !library.browsing)
         let buffer = await call(request("read", file: "main.tex"))
         precondition(buffer["source"] as? String == "unsaved source" && buffer["origin"] as? String == "editor-buffer")
         precondition(buffer["dirty"] as? Bool == true && buffer["pdfCurrent"] as? Bool == false)
@@ -126,8 +131,11 @@ Task { @MainActor in
         let onlineJSON = try JSONSerialization.data(withJSONObject: buffer["online"]!, options: .sortedKeys)
         let legacyJSON = try JSONSerialization.data(withJSONObject: buffer["live"]!, options: .sortedKeys)
         precondition(onlineJSON == legacyJSON)
+        library.browsing = true
         let again = await call(request("open"))
-        precondition(again["ok"] as? Bool == true && home.opens == 1)
+        precondition(again["ok"] as? Bool == true && home.opens == 1 && home.resumes == 1 && library.browsing)
+        let reveal = await call(request("open", show: true))
+        precondition(reveal["ok"] as? Bool == true && home.opens == 1 && home.resumes == 2 && !library.browsing)
         let second = HomeModel(library); second.texProject = TestProject(root)
         let ambiguous = await call(request("show"), homes: [home, second])
         precondition(ambiguous["ok"] as? Bool == false)

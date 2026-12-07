@@ -151,8 +151,8 @@ private struct TeXMathWebView: NSViewRepresentable {
         coordinator.dark = dark
         let revision = UUID().uuidString
         coordinator.revision = revision
-        let background = dark ? RemileStyle.slate : RemileStyle.paper
-        let ink = dark ? RemileStyle.ivory : RemileStyle.slate
+        let background = RemileStyle.canvas(dark: dark)
+        let ink = RemileStyle.text(dark: dark)
         let html = """
         <!doctype html><meta charset="utf-8">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">

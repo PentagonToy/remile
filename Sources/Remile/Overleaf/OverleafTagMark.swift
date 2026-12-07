@@ -21,6 +21,27 @@ struct OverleafTagMark: View {
                 }
         }
     }
+    enum PaletteColor: String, CaseIterable, Identifiable {
+        case slate = "#A7B1C2"
+        case coral = "#F04343"
+        case amber = "#DD8A3E"
+        case gold = "#E4CA3E"
+        case green = "#33CF67"
+        case sky = "#43A7F0"
+        case indigo = "#434AF0"
+        case violet = "#B943F0"
+        case rose = "#FF4BCD"
+
+        var id: String { rawValue }
+        var title: String { String(describing: self).capitalized }
+        var tint: Color { OverleafTagMark.tint(rawValue) }
+
+        init?(overleaf value: String?) {
+            guard let value else { return nil }
+            self.init(rawValue: value.uppercased())
+        }
+    }
+
     static func tint(_ value: String?) -> Color {
         guard let value else { return RemileStyle.accent }
         var colour: NSColor?

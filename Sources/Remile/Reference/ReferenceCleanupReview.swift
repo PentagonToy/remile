@@ -92,7 +92,7 @@ struct ReferenceCleanupReview: View {
                         VStack(alignment: .leading, spacing: 5) {
                             Text(field == "@type" ? "TYPE" : field.uppercased()).font(RemileType.small).foregroundStyle(.secondary)
                             if let old = (field == "@type" ? change.before.type : change.before.fields[field]), !old.isEmpty { Text(old).foregroundStyle(.secondary) }
-                            Text(field == "@type" ? change.after.type : (change.after.fields[field] ?? "")).textSelection(.enabled)
+                            Text(field == "@type" ? change.after.type : (change.after.fields[field] ?? "Remove field")).textSelection(.enabled)
                         }.font(RemileType.caption).frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }.padding(.top, 10)
@@ -147,9 +147,13 @@ struct ReferenceCleanupReview: View {
                 state.progress = "Looking up \(completed) of \(records.count)…"
                 guard let record = originals[local.id], let fetched else { failed += 1; return }
                 do {
-                    if let change = try ReferenceCleanup.onlineChange(record, local: local, fetched: fetched) {
+                    if let change = try ReferenceCleanup.onlineChange(record, local: local, fetched: fetched, reviewExisting: targets != nil) {
                         if let existing = state.changes.firstIndex(where: { $0.id == record.id }) { state.changes[existing] = change }
                         else { state.changes.append(change); state.included.insert(change.id) }
+                        if change.requiresReview {
+                            state.included.remove(change.id)
+                            state.expanded.insert(change.id)
+                        }
                     }
                 } catch { failed += 1 }
             }

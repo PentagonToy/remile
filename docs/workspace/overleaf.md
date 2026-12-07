@@ -1,25 +1,30 @@
 # Overleaf
 
-Edit and compile a local copy of your Overleaf project. In **Online** mode, remile syncs the source through Git.
+Edit an Overleaf project online and compile it on your Mac. remile checks the remote version through Git before enabling the editor.
 
-## Connect a project
+## Browse and download projects
 
-1. Open Overleaf from Home and choose **Add project**.
-2. Label the account and enter the token from **Overleaf → Account settings → Git integration**.
-3. Sign in to choose a project, or expand **Add by link** and paste its Overleaf or Git link.
+1. Open **Overleaf** from Home and sign in to see your account’s projects and tags. Choose a grid or list.
+2. Double-click a project to open it. remile downloads missing changes and reuses the cache when it already matches Overleaf.
+3. If prompted, create a Git token in **Overleaf → Account settings → Git integration**. To connect a project by URL, choose **+ → Add by link**.
 
-You need an account with Overleaf Git access. Install TeX locally to compile. The chooser uses the web sign-in to list projects. You can select one while its tags load, or search by project or tag name. remile downloads the project after you add it.
+**Cached on this Mac** means remile can reuse its downloaded files. Opening and editing require an internet connection and Overleaf Git access. Install TeX locally to compile.
 
-## Choose a mode
+## Free up disk space
 
-- **Online** syncs automatically while the project is open. **Saved** means your work is on this Mac. Hover for the last remote confirmation.
-- **Local** pauses sync. Before travelling, download the project and install its required TeX packages and fonts. Choose **Online** to resume.
+Close projects before removing their local copies. Choose **Free Up Space…** in the library toolbar to select one or more copies, or right-click a card to start with it selected.
 
-Use **Sync now** when you need an immediate check. Independent changes merge automatically. If remile needs your input, choose **Review changes**. [Sync timing and recovery](../overleaf-realtime.md)
+remile verifies each copy against Overleaf and keeps any project with unsynced or pending work. Eligible copies move to Trash with their local Git recovery history. The results show how many moved and explain why any selected copies stayed. The projects remain available in Overleaf. Empty Trash to reclaim the space.
+
+## Sync changes
+
+Before editing, remile replaces any differing cached files with the Overleaf version. Changes left only in the cache from a previous session are discarded.
+
+Hover over the sync control beside **Compile** to see its current status. Open it and choose **Sync now** for an immediate check. Independent changes merge automatically. If remile needs your input, choose **Review changes**. [Sync timing and recovery](../overleaf-realtime.md)
 
 The [file tree](latex.md#find-your-way) and [source editor](latex.md#find-and-complete) work as in local LaTeX. Drop a folder into **Files** to add its contents. Empty folders stay on this Mac until they contain a file.
 
-Both modes compile on this Mac. If the project builds on Overleaf's website but remile reports a missing package, check your [local TeX setup](latex.md#when-a-build-needs-attention).
+Compilation runs on this Mac. If the project builds on Overleaf's website but remile reports a missing package, check your [local TeX setup](latex.md#when-a-build-needs-attention).
 
 ### Recovery copies
 
@@ -35,7 +40,7 @@ In **Ask**, use **Attach Overleaf feedback** to prepare notes and source excerpt
 
 ## Hand a project to an agent
 
-Right-click a saved project and choose **Copy project ID**. The [CLI](../cli.md#overleaf-projects) reads open editor buffers, source hashes and the sync state last seen by remile.
+Right-click a cached project and choose **Copy project ID**. The [CLI](../cli.md#overleaf-projects) reads open editor buffers, source hashes and the sync state last seen by remile.
 
 ## Buttons at a glance
 
@@ -43,6 +48,6 @@ Right-click a saved project and choose **Copy project ID**. The [CLI](../cli.md#
 | --- | --- |
 | **Sync now** | Checks Overleaf and reconciles source. Approve Keychain access if macOS asks. |
 | **Review changes** | Compares overlapping source changes. |
-| **Connection options** | Opens projects, edits the Git token or reveals recovery copies. |
+| **Overleaf sync** | Shows sync status and opens the menu for sync, projects, the Git token and recovery copies. |
 
 [Workspace overview](../workspace-layout.md)

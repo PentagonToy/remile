@@ -9,7 +9,7 @@ enum EditorCLIArguments {
     }
 
     private static let rules: [String: Rule] = [
-        "overleaf": Rule(values: ["--id", "--connection", "--file", "--query", "--target", "--format", "--output"], paths: 1...1),
+        "overleaf": Rule(values: ["--id", "--connection", "--file", "--query", "--target", "--format", "--output"], flags: ["--show"], paths: 1...1),
         "help": Rule(), "--help": Rule(), "version": Rule(), "--version": Rule(),
         "documents": Rule(), "doctor": Rule(), "status": Rule(), "diagnostics": Rule(), "save": Rule(values: ["--output"]), "history": Rule(),
         "read": Rule(values: ["--id", "--connection", "--file"]), "select": Rule(values: ["--file"]),
@@ -17,7 +17,7 @@ enum EditorCLIArguments {
         "writer-object": Rule(values: ["--id", "--wrap", "--lock", "--expected-sha256", "--target"]),
         "writer-view": Rule(values: ["--zoom", "--rulers", "--target"], flags: ["--fit"]),
         "logs": Rule(values: ["--tail"]),
-        "open": Rule(values: ["--id"], paths: 0...1), "resolve": Rule(values: ["--id"]),
+        "open": Rule(values: ["--id"], flags: ["--show"], paths: 0...1), "resolve": Rule(values: ["--id"]),
         "inspect": Rule(paths: 1...1),
         "build": Rule(values: ["--output", "--main"], flags: ["--scratch", "--submission-check"], paths: 1...1),
         "compile": Rule(flags: ["--scratch", "--submission-check"]),
@@ -88,6 +88,7 @@ enum EditorCLIArguments {
         } else if command == "open", positionals.isEmpty {
             throw Failure("Provide an absolute path or a local document ID.")
         }
+        if command == "open", !seen.contains("--show") { throw Failure("Add --show to open a document in the app.") }
         if command != "library-search", command != "reference", command != "overleaf", positionals.contains(where: { !$0.hasPrefix("/") }) { throw Failure("Provide absolute input paths.") }
         if command != "overleaf", values["--target"] != nil, !positionals.isEmpty { throw Failure("Choose a document path or --target, not both.") }
         if command == "library-search", let value = values["--offset"], Int(value).map({ $0 >= 0 && $0 <= Int.max - 201 }) != true { throw Failure("Use a non-negative search offset.") }
@@ -110,7 +111,8 @@ enum EditorCLIArguments {
             let allowed: Set<String>
             switch positionals.first {
             case "list": allowed = ["--query"]
-            case "show", "open": allowed = ["--id", "--connection", "--target"]
+            case "show": allowed = ["--id", "--connection", "--target"]
+            case "open": allowed = ["--id", "--connection", "--target", "--show"]
             case "read": allowed = ["--id", "--connection", "--target", "--file"]
             case "review": allowed = ["--id", "--connection", "--target", "--format", "--output"]
             default: throw Failure("Use overleaf list, show, open, read or review.")

@@ -10,6 +10,7 @@ enum OverleafGitSync {
     struct RemoteAdvanced: LocalizedError {
         let errorDescription: String? = "Overleaf changed during sync. Your work is kept and sync will retry."
     }
+    struct OlderSnapshot: Error {}
     struct Prepared: Sendable {
         let review: OverleafGit.Review
         let files: [String: Data]
@@ -59,6 +60,10 @@ enum OverleafGitSync {
                 try FileManager.default.removeItem(at: review.stage)
             }
             return prepared
+        }
+        if review.localChanges, try OverleafGit.restoresOlderTree(OverleafGit.head(review.stage), than: review.remoteHead, at: review.stage) {
+            try FileManager.default.removeItem(at: review.stage)
+            throw OlderSnapshot()
         }
         try OverleafSyncRecovery.checkCapacity(root: root, recovery: recovery)
         for change in review.changes where change.conflict {
@@ -124,8 +129,8 @@ enum OverleafGitSync {
             throw OverleafGit.Failure("The local Git history changed. Check changes before syncing.")
         }
         let local = review.transport.hasPrefix("/") ? ["-c", "protocol.file.allow=always"] : []
-        func fetch() throws -> String {
-            try OverleafGit.transfer(.confirm, local + ["fetch", "--no-tags", review.transport, "refs/heads/" + review.connection.branch], at: review.stage, credential: review.connection.profileID, record: record)
+        func fetch(_ phase: OverleafGit.Transfer.Phase = .confirm) throws -> String {
+            try OverleafGit.transfer(phase, local + ["fetch", "--no-tags", review.transport, "refs/heads/" + review.connection.branch], at: review.stage, credential: review.connection.profileID, record: record)
             return try OverleafGit.run(["rev-parse", "FETCH_HEAD"], at: review.stage).text.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         var observed: String?
@@ -137,9 +142,20 @@ enum OverleafGitSync {
             } else if remote != review.remoteHead {
                 if try OverleafGit.run(["merge-base", "--is-ancestor", review.remoteHead, remote], at: review.stage, allowFailure: true).status == 0 { throw RemoteAdvanced() }
                 throw ReviewRequired("Overleaf history changed while sync was interrupted. Review changes. Your local work and recovery copy are kept.")
-            } else if try OverleafGit.fingerprint(review.root) != review.fingerprint { throw OverleafGit.SnapshotChanged() }
+            }
         }
         if observed == nil, prepared.head != review.remoteHead {
+            if prepared.resumed, try OverleafGit.restoresOlderTree(prepared.localHead, than: review.remoteHead, at: review.stage) {
+                throw OlderSnapshot()
+            }
+            if !prepared.resumed {
+                let remote = try fetch(.verify)
+                if remote != review.remoteHead {
+                    if try OverleafGit.run(["merge-base", "--is-ancestor", review.remoteHead, remote], at: review.stage, allowFailure: true).status == 0 { throw RemoteAdvanced() }
+                    throw ReviewRequired("Overleaf history changed before publishing. Review changes. Your local work is kept.")
+                }
+            }
+            guard try OverleafGit.fingerprint(review.root) == review.fingerprint else { throw OverleafGit.SnapshotChanged() }
             do {
                 try OverleafGit.transfer(.push, local + ["push", review.transport, prepared.head + ":refs/heads/" + review.connection.branch], at: review.stage, credential: review.connection.profileID, record: record)
             } catch {

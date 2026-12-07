@@ -8,7 +8,7 @@ A small place for notes that can grow into something more.
 2. Use **Edit** for source, **Read** for the formatted page, or **Split** for both.
 3. Save your file. Use Export when you need a PDF.
 
-Source line numbers are on by default. Change **Settings → Markdown → Line numbers** to hide them.
+Source line numbers are on by default. Change **Settings → Advanced → Markdown → Line numbers** to hide them.
 
 ## Add a little structure
 
@@ -34,7 +34,7 @@ Use Outline to move between headings. Opening or closing it keeps the editor and
 
 ## Settle into the page
 
-**Settings → Markdown** controls source size, spelling, line numbers and live preview. The editor’s settings show the same preferences. [Writing assistance](../assistant.md) is available when you want another look at a passage.
+**Settings → Advanced → Markdown** controls source size, spelling, line numbers and live preview. The editor’s settings show the same preferences. [Writing assistance](../assistant.md) is available when you want another look at a passage.
 
 ## Buttons at a glance
 

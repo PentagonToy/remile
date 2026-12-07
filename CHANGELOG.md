@@ -2,6 +2,48 @@
 
 ## Unreleased
 
+- Filter recent documents and create drafts from Home. Use the same navigation in every workspace and return to the open editor after reading a Search or Reference result.
+- Browse project folders, collections or headings in the LaTeX and Overleaf navigator. Filter the file tree by name or path and open files with a double-click or Return.
+- See whether dropping an Overleaf project will add or move its tag. Return to the library when you close a project opened from there.
+- Browse more compact Overleaf cards. Tag names and project counts sit together, and selecting a tag starts its project list at the top.
+- Resize panes from anywhere along their divider. The LaTeX and Overleaf editors give Compile a labelled primary action when space allows.
+- Use a softer, warmer light theme with remile’s gold accent.
+- Find theme, updates, storage and AI in Settings. Editor and search options are under **Advanced**.
+- Resume recent work from Home. The window title follows the active document, and tour highlights fit inside the window.
+- Dismiss the missing-file alert to remove an unavailable local item from Recent. If macOS denies access, choose the file again from the alert.
+- See a consistent remile banner across editor and Reference sidebars. Home pairs the lighthouse with the remile tagline, and Reference gives more room to its library list.
+- Open PDFs directly from Reference’s right-click menu. Project and reference menus put reading and editing actions first. Source menus keep clipboard actions, spelling suggestions and relevant writing tools.
+- Check Overleaf sync from the control beside Compile. Offline status and changes that need review remain visible.
+- Restore local preferences from **Settings → Advanced → Interface**. Documents, accounts and storage stay in place.
+- Choose local storage or connect to your remile folder in iCloud Drive after the first-run tour. Use the same iCloud Drive or Dropbox folder on another Mac to reopen Reference and the Overleaf project list. Recent files and the search index stay local.
+
+- Download the files needed to open shared remile storage when you select its folder. On later launches, request online-only storage files in the background.
+- Regenerate or lock a citation key directly from a Reference entry’s right-click menu. Other Reference submenus stay available while the list updates.
+- Use **Update metadata…** to review corrections to existing authors, editors and publication details when the DOI matches.
+- Recover article titles and wrapped DOIs from PDFs with production metadata. Use verified author lists to replace corrupted PDF names.
+- Right-click a Reference entry and choose **Reveal in Finder** to locate its attached PDF.
+- Find the journal DOI and article title when an imported PDF has a repository cover page.
+- Double-click a misspelled word in Markdown or LaTeX to see spelling suggestions below it. Click a suggestion to replace the word.
+- Use GPT‑6.1 Terra by default when it is available on your ChatGPT account. remile keeps your saved model choice while it is available.
+- Complete words inline by default in Markdown and LaTeX. After three typed characters, remile uses matching phrases in the document and macOS writing suggestions to complete the current word. Press Tab to accept.
+- Open Overleaf projects from the latest remote version. remile reuses an up-to-date cache and discards unpublished changes left in the cache from a previous session.
+- Keep working with local files if the connection drops. Overleaf stays open and retries while you use other workspaces.
+- Move remile Storage from one setting and see a confirmation after the location changes. On another Mac, choose **Open Existing Folder…** once to connect both. Open Reference PDFs as needed while the cloud provider downloads them.
+- Drag a project card from an Overleaf tag to another tag in the sidebar to move it. Drag from **All projects** to add a tag. An eligible destination lights up and shows a drop arrow.
+- Keep the review highlight when revising an agent-edited passage.
+- Keep newly typed text unmarked when inserting it inside an AI- or CLI-highlighted passage.
+
+- Right-click a LaTeX project title or an Overleaf library item to rename it. Overleaf renames update both Overleaf and remile after confirmation. The editor title adapts to the window width.
+- Use `--show` when you want a CLI open command to switch the workspace. Inspection and edits in an existing session do not open new windows.
+- Prefer packages from the selected TeX installation over copies in your personal TeX folder when building a preview. Project files still take priority.
+- Use the project name as the suggested filename when exporting a PDF from LaTeX or Overleaf.
+- Recompile with another installed TeX Live or BasicTeX when it has the files missing from your current installation.
+- Open Overleaf tag folders from the library, or choose **All projects** for the selected account. The library remembers the last account and opens its projects directly when it has no tags. The sidebar gives the full height to account and tag navigation.
+- Right-click a tag to rename it or change its colour in Overleaf. Right-click an empty area to create a tag. Use **Edit Tags…** on a project to change its tags. Project and tag changes require a connected Overleaf account.
+- Select an Overleaf project immediately with one click and open it with two. Copy or cut a project, then paste it into another tag in the same account. Use **Duplicate…** to create a separate Overleaf project.
+- Use the drive icon in the Overleaf library and choose **Cloud Only** to free up space. Selected local copies move to Trash after a sync check, and the projects stay available in Overleaf.
+- Switch layouts and workspaces with shorter transitions. Keep PDF previews steady when opening side panels or reopening documents.
+
 ## 0.2.8 — 28 November 2026
 
 - Install from a DMG by opening remile.app and choosing **Install**. remile copies itself to Applications and opens, keeping your documents and settings.

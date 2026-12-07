@@ -14,7 +14,7 @@ Right-click a library or collection and choose **Rename…** to change its name.
 
 In current development builds, choose **Add → Find a paper…**. Paste a public HTTPS link or search by DOI or title. Choose **Add PDF to Library** when a PDF is ready, **Add without PDF** to save the paper’s citation, or **Add Web Page** to cite a website.
 
-To find a PDF for an existing reference, right-click it and choose **PDF → Find a paper…**. Choose **Attach PDF** when a match is ready. [PDF and link lookup →](details/reference.md#pdf-access)
+Right-click a reference and choose **Open PDF** to read an attachment. To find a PDF, choose **PDF → Find a paper…**, then **Attach PDF** when a match is ready. [PDF and link lookup →](details/reference.md#pdf-access)
 
 ## Connected notes and PDF storage
 
@@ -28,7 +28,7 @@ Opening a shared PDF gives that reference an independent editing path. APFS keep
 
 Libraries contains local libraries, reMarkable and imported Zotero sources, with Trash at the bottom. Collapse Libraries to hide the whole list. All references searches across these sources, excluding Trash. Select an individual library to narrow the results. New items added from All references go to My library. Search by the details you remember. Click a column heading to sort, then click again to reverse the order. Drag a heading's edge to adjust its width.
 
-PDFs are saved locally first. While online, remile uses a detected DOI or arXiv ID to fill missing details without AI. The airplane button pauses these lookups.
+PDFs are saved locally first. While online, remile uses a detected DOI or arXiv ID to fill missing details without AI.
 
 Double-click a metadata value or citation key to edit it. Click **Type** to choose a reference type. Expand **Abstract** below the dates to read an available abstract.
 
@@ -40,7 +40,7 @@ The interface uses **Thesis** for `mastersthesis` and **Dissertation** for `phdt
 
 In **Edit reference**, the **BibTeX** tab shows the current entry. Changes carry between **Details** and **BibTeX**.
 
-Right-click a reference and choose **Citation key → Lock citation key** to keep its key during regeneration. **Unlock citation key** allows regeneration again. Both actions work on a mixed selection of locked and unlocked references. You can still edit a locked key manually.
+Right-click a reference and choose **Regenerate citation key** to regenerate its key, or **Lock citation key** to keep it during regeneration. **Unlock citation key** allows regeneration again. Locking and unlocking work on a mixed selection of locked and unlocked references. You can still edit a locked key manually.
 
 Edited books can list editors instead of authors. **Author / Editor** shows their names with `(ed.)` or `(eds.)`. New citation keys use the first editor's surname when no author is recorded. [Names and keys →](details/reference.md#columns-and-keys)
 
@@ -83,7 +83,7 @@ Undo and Redo cover recent changes. Empty Trash permanently removes discarded re
 
 ## Storage and other Macs
 
-Keep the library in a local or synced folder. On another Mac, open the downloaded library read only first. [Set up shared storage →](storage.md#use-the-library-on-another-mac)
+Keep the library in a local or synced folder. On another Mac, open the same remile storage folder. Use **Edit on This Mac…** once folder sync is current. [Set up shared storage →](storage.md#connect-another-mac)
 
 ## Presets
 

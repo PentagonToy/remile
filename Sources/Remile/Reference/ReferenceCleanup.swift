@@ -6,6 +6,7 @@ enum ReferenceCleanup {
     struct Change: Identifiable, Sendable {
         let before: ReferenceRecord
         let after: ReferenceRecord
+        var requiresReview = false
         var id: UUID { before.id }
         var fields: [String] { (Set(before.fields.keys).union(after.fields.keys).filter { before.fields[$0] != after.fields[$0] } + (before.type != after.type ? ["@type"] : [])).sorted() }
     }
@@ -36,15 +37,45 @@ enum ReferenceCleanup {
         catch { try Task.checkCancellation(); return nil }
     }
     static func needsLookup(_ record: ReferenceRecord) -> Bool {
-        ReferenceRecognition.eligible(record) && (record.contributors.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || record.year.isEmpty || ReferencePDFMetadata.placeholderTitle(record.title, journal: record.fields["journal"]) || (record.fields["abstract"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        ReferenceRecognition.eligible(record) && (record.contributors.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || record.year.isEmpty || ReferencePDFMetadata.placeholderTitle(record.title, journal: record.fields["journal"]) || ReferencePDFMetadata.unreliableAuthor(record.authors, title: record.title) || (record.fields["abstract"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
     /// Preview only. Applying keeps the existing revision check and Undo boundary.
-    static func onlineChange(_ before: ReferenceRecord, local: ReferenceRecord, fetched: ReferenceRecord) throws -> Change? {
-        let after = try ReferenceRecognition.merged(local, with: fetched)
-        return after.fields == before.fields && after.type == before.type ? nil : Change(before: before, after: after)
+    static func onlineChange(_ before: ReferenceRecord, local: ReferenceRecord, fetched: ReferenceRecord, reviewExisting: Bool = false) throws -> Change? {
+        let filled = try ReferenceRecognition.merged(local, with: fetched, originalTitle: before.title)
+        var after = filled
+        let doi = ReferenceDuplicates.normaliseDOI(local.fields["doi"] ?? "")
+        if reviewExisting, doi.hasPrefix("10."), doi == ReferenceDuplicates.normaliseDOI(fetched.fields["doi"] ?? ""),
+           !(ReferenceMergePlan.published(local) && fetched.fields["entrysubtype"] == "preprint") {
+            for field in ["title", "author", "editor", "year", "journal", "booktitle", "publisher", "volume", "number", "pages"] {
+                guard let value = fetched.fields[field], !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      ReferenceText.display(value) != ReferenceText.display(after.fields[field] ?? "") else { continue }
+                if field == "author", ReferencePDFMetadata.unreliableAuthor(value, title: fetched.title) { continue }
+                after.fields[field] = value
+            }
+            if fetched.editors.isEmpty, after.authors != local.authors, !local.editors.isEmpty {
+                // A missing editor list only supports removing names that moved into the author list.
+                let promoted = Set(ReferenceText.authors(after.authors).map(personName))
+                    .subtracting(ReferenceText.authors(local.authors).map(personName))
+                let editors = ReferenceText.authors(local.editors)
+                let remaining = editors.filter { !promoted.contains(personName($0)) }
+                if remaining.count != editors.count {
+                    after.fields["editor"] = remaining.isEmpty ? nil : remaining.joined(separator: " and ")
+                }
+            }
+        }
+        guard after.fields != before.fields || after.type != before.type else { return nil }
+        return Change(before: before, after: after, requiresReview: after.fields != filled.fields)
+    }
+
+    private static func personName(_ source: String) -> String {
+        let name = ReferenceText.display(source)
+        let parts = name.split(separator: ",")
+        let ordered = parts.count == 2 ? parts.reversed().joined(separator: " ") : name
+        return ordered.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
     }
     static func proposals(_ records: [ReferenceRecord], repository: ReferenceRepository) throws -> [Change] {
-        var result: [Change] = [], cached: [UUID: [String: String]] = [:]
+        var result: [Change] = [], cached: [UUID: ReferencePDFMetadata.Extraction] = [:]
         for record in records where record.trashed == nil {
             try Task.checkCancellation()
             var next = record
@@ -60,20 +91,22 @@ enum ReferenceCleanup {
                     || next.title == attachment.name || next.title == (attachment.name as NSString).deletingPathExtension
                 let needsAuthors = singlePDFName == next.authors
                 guard needsFields || needsAuthors else { continue }
-                let fields: [String: String]
-                if let saved = cached[attachment.id] { fields = saved }
+                let extraction: ReferencePDFMetadata.Extraction
+                if let saved = cached[attachment.id] { extraction = saved }
                 else {
                     let url = repository.attachmentURL(attachment)
                     guard (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map({ $0 <= 200_000_000 }) == true, let pdf = PDFDocument(url: url), !pdf.isLocked else { continue }
-                    fields = ReferencePDFMetadata.fields(pdf, fallback: "")
-                    cached[attachment.id] = fields
+                    extraction = ReferencePDFMetadata.extract(pdf, fallback: "")
+                    cached[attachment.id] = extraction
                 }
+                let fields = extraction.fields
                 for (field, value) in fields where !value.isEmpty {
                     let replacesTitle = field == "title" && (ReferencePDFMetadata.placeholderTitle(next.title, journal: next.fields["journal"]) || next.title == attachment.name || next.title == (attachment.name as NSString).deletingPathExtension)
+                    let completesDOI = field == "doi" && extraction.truncatedDOI.map { next.fields["doi"] == $0 } == true
                     let completesAuthors = field == "author" && needsAuthors
                         && ReferencePaperLookup.matches(record, fields: fields)
                         && completesPDFAuthors(next.authors, with: value)
-                    if completesAuthors || (needsFields && (next.fields[field]?.isEmpty != false || replacesTitle)) {
+                    if completesDOI || completesAuthors || (needsFields && (next.fields[field]?.isEmpty != false || replacesTitle)) {
                         next.fields[field] = value
                     }
                 }

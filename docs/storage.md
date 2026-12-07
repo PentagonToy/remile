@@ -10,25 +10,23 @@ On another Mac, choose **Load preset** and review the import. Appearance, editin
 
 Accounts, credentials, document paths and the library location stay local. A preset transfers preferences when loaded. It does not synchronise them automatically.
 
-## Choose locations
+## Set up the first Mac
 
-**Settings → Storage → Locations** shows two paths. Folder changes take effect when you next open remile.
+After the first-run tour, choose **On This Mac** or **iCloud Drive**. The iCloud choice opens your existing `remile` folder or creates it if needed. Use **Settings → Storage → Change…** for Dropbox, another folder or a later move. remile keeps your previous files when you move storage through Settings and applies the change on restart.
 
-- **Storage folder** holds search indexes and Overleaf edit marks. **Move storage…** creates `remile-storage` in the chosen parent folder. Each Mac keeps its own search index and writes its own edit marks.
-- **Reference folder** holds the library catalogue and managed PDFs. **Move library…** creates `remile-reference` in the chosen parent folder and verifies the copy. Previous files remain available.
+| Data | Where it goes |
+| --- | --- |
+| Recent files and ordinary documents | Recent items are kept on this Mac. PDF, Markdown, Writer and local LaTeX files stay where you save them. |
+| Reference | The catalogue, attachments and PDF edits travel together in the same folder. |
+| Overleaf | Account labels, project names and tags travel with storage. Sign in or enter a Git token on each Mac. Overleaf syncs the manuscript through Git. |
+| Search and preferences | The search index is stored on this Mac. Use a preset to carry preferences to another Mac. |
 
-## Use the library on another Mac
+## Connect another Mac
 
-Move the **Reference folder** into Dropbox or iCloud Drive and let it finish syncing. Download the library on the other Mac, then choose **Reference folder → Change… → Open library…** and restart remile.
+On a new Mac, choose **iCloud Drive** after the tour to reconnect your existing iCloud storage. For Dropbox or another synced folder, use **Open Existing Folder…** in Storage, select the same remile folder and reopen the app. Reference metadata and the Overleaf list become available as the provider delivers the files. Reference PDF attachments download when you open them. For slower updates, remile briefly shows what it is waiting for while you can continue using other workspaces.
 
-Reference opens read only. To edit, turn off **Reference read only** on one Mac after sync finishes. Simultaneous Reference edits are not merged automatically.
+Reference opens read only on the newly connected Mac. When folder sync is current, use **Edit on This Mac…** in Reference to enable editing. Edit from one Mac at a time. In Overleaf, reconnect the account on the new Mac and open the project to download its local copy.
 
-## Use Overleaf edit marks on another Mac
-
-Move the **Storage folder** into Dropbox or iCloud Drive. On the other Mac, choose **Storage folder → Change… → Open storage…** and open the same folder. After the folder syncs, remile loads marks when you open the source or return to its window. It matches the Overleaf project and relative file path. The Overleaf website receives the usual source updates.
-
-## External drives
-
-Keep the drive connected while using remile. If it is unavailable, reconnect it. remile does not silently create replacement storage. Keep cloud storage downloaded for offline access.
+If the folder is unavailable, remile asks you to reconnect it. Keep the files you need downloaded before going offline.
 
 [Storage details](details/reference.md#storage-and-other-macs) · [Your files and privacy](privacy.md)

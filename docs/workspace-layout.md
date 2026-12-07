@@ -2,7 +2,7 @@
 
 A paper, a sentence, a thought worth keeping. Give each one a little room.
 
-Home brings your recent documents and tools together. Open a file to return to your work, or choose a workspace below.
+Home puts recent documents, creation and document tools in one place. Filter recent documents by name or location. Switch between Home, Search, Reference, Overleaf and Extensions from the bar at the top of the window. Your editor stays open while you browse or use the back button. Use its button in the bar to return. To close it, right-click its button and choose **Close Document**. Open a Search or Reference result in the same window and use its separate document button to return to the result.
 
 ## Find your place
 
@@ -30,6 +30,8 @@ Use **File → New Window** to work in a separate window. Save follows the activ
 
 ## Make it yours
 
-Choose a theme and text size in Settings. Save a [preset](storage.md#presets) to carry supported preferences to another Mac. Turn off Animations in General, or use macOS Reduce Motion, for a quieter view.
+Choose a theme in **General**. Manage your files in **Storage** and your assistant in **AI**. **Advanced** holds editor, PDF and search preferences. Use **Advanced → Interface → Animations** or macOS Reduce Motion to limit motion. Save a [preset](storage.md#presets) to carry supported preferences to another Mac.
+
+Choose **Restore Default Preferences…** under **Advanced → Interface** to reset the supported preferences on this Mac. Your documents, recent files, accounts and storage stay in place.
 
 [Panel behaviour and shortcuts](details/workspace-layout.md) · [All controls](details/features.md)

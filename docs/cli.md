@@ -20,7 +20,7 @@ Keep an existing command if that name is already in use. Homebrew manages its CL
 ## Open a document
 
 ```sh
-remile open /absolute/document.pdf
+remile open /absolute/document.pdf --show
 remile documents
 remile status --target TARGET_UUID
 ```
@@ -35,7 +35,7 @@ Use IDs returned by the preceding command in place of `LIBRARY_UUID`, `RECORD_UU
 
 ### Read a document or project by ID
 
-Copy the document or project ID from **Recently opened** or the Overleaf library. Give the ID to an agent that can run the `remile` CLI on this Mac.
+Copy the document or project ID from **Recent documents** or the Overleaf library. Give the ID to an agent that can run the `remile` CLI on this Mac.
 
 ```sh
 remile read --id local:UUID
@@ -45,7 +45,7 @@ remile read --id overleaf:PROJECT_ID --file contents/methods.tex
 
 `files` and `folders` list relative paths. For projects, `root` gives the local folder and `main` identifies the LaTeX entry point when known. Each entry in `sources` contains the full UTF-8 `source`, its `sha256` and its `origin` (`editor-buffer` or `disk`). Markdown returns one source. Projects list figures and other assets without returning their bytes.
 
-The command works with the app closed. An open editor supplies its current buffers, including unsaved changes. If the document is open in several windows, use `--target` from `documents`. If an Overleaf ID has several connections, use `--connection` from the response. Overleaf reads use the connected local copy and report `lastSyncedAt` and `remoteFreshness: not-checked`. The command does not open documents, compile or sync.
+The command works with the app closed. An open editor supplies its current buffers, including unsaved changes. If the document is open in several windows, use `--target` from `documents`. If an Overleaf ID has several connections, use `--connection` from the response. Download a **Cloud only** Overleaf project in the app before reading it from the CLI. Overleaf reads use the downloaded copy and report `lastSyncedAt` and `remoteFreshness: not-checked`. The command does not open documents, compile or sync.
 
 Reads are limited to 4 MB per source, 32 MB total and 2,000 text files. Use `--file` to read one source while still listing the project structure.
 
@@ -87,7 +87,7 @@ remile library-search "combustion" --no-boost
 remile pdf-read /absolute/paper.pdf --page 12
 ```
 
-Take the path and page number from the search response. `pdf-read` returns text without changing the editor. Search reports `searchScope` as `main-text` or `all-text`, following Settings → Search.
+Take the path and page number from the search response. `pdf-read` returns text without changing the editor. Search reports `searchScope` as `main-text` or `all-text`, following Settings → Advanced → Search.
 
 ### Add a paper and obtain its citation
 
@@ -153,7 +153,7 @@ Reference writes use the same transaction service as the native workspace:
 | --- | --- |
 | `reference collect --library UUID --source-file /path/document.pdf` | Save a PDF through the same deduplicating operation as Search |
 | `reference import --library UUID --source-file /path/records.bib` | Import BibTeX or a PDF into an explicit library or collection |
-| `reference recognise --id UUID --expected-revision UUID` | Fill missing metadata by DOI, arXiv ID or exact title through the running app. Respects Work offline and preserves existing fields |
+| `reference recognise --id UUID --expected-revision UUID` | Fill missing metadata by DOI, arXiv ID or exact title through the running app. Preserves existing fields |
 | `reference update --id UUID --expected-revision UUID --source-file /path/record.bib` | Replace metadata from one BibTeX entry, preserving the citation key and an omitted abstract |
 | `reference attach --id UUID --expected-revision UUID --source-file /path/paper.pdf` | Attach a managed PDF |
 | `reference detach --id UUID --expected-revision UUID --attachment UUID` | Remove an attachment link. Shared bytes remain until unused-file cleanup |
@@ -165,19 +165,19 @@ Read `show` immediately before a mutation and supply its revision. A stale revis
 
 ## Overleaf projects
 
-Start remile, then use **Copy project ID** in the Overleaf library or Recently opened. The same Overleaf ID works across Macs after the project has been connected there.
+Download the project in remile, then use **Copy project ID** in the Overleaf library or Recent documents. The same ID works on any Mac with a downloaded copy.
 
 ```sh
 remile overleaf list --query "remile-sample-4"
 remile overleaf show --id overleaf:PROJECT_ID
 remile overleaf read --id overleaf:PROJECT_ID --file main.tex
-remile overleaf open --id overleaf:PROJECT_ID
+remile overleaf open --id overleaf:PROJECT_ID --show
 remile overleaf review --id overleaf:PROJECT_ID --format json
 remile overleaf review --id overleaf:PROJECT_ID --format markdown --output /absolute/new-review.md
 remile overleaf review --id overleaf:PROJECT_ID --format bundle --output /absolute/new-review.zip
 ```
 
-Replace `PROJECT_ID` with the copied 24-character ID. `list` returns project names, persistent IDs, connection UUIDs and local roots. Several account connections to the same project require `--connection UUID`. Several open windows require `--target UUID` from `documents`.
+Replace `PROJECT_ID` with the copied 24-character ID. `list` returns project names, persistent IDs, connection UUIDs and local roots for copies on this Mac. Several account connections to the same project require `--connection UUID`. Several open windows require `--target UUID` from `documents`.
 
 `show` returns known sync status and the last recorded sync time. An open project includes `online` observations: Git transport, the chosen `online` or `on-device` mode, connection state, pending document count, review requirements and the last confirmed sync time. `online.confirmed` becomes false as soon as local typing is pending. The original `live` field remains an identical compatibility alias. A closed project returns both fields as `null`. For an open project it also returns the session target, source hashes, unsaved state and whether its PDF matches the current source. For a closed project, PDF currency is unknown. `read` returns an open editor buffer or the saved UTF-8 source, its SHA-256 and origin. It accepts project-relative text paths up to 4 MB and refuses paths outside the project. Unsaved buffers take precedence over disk files.
 
@@ -193,13 +193,13 @@ A review bundle contains `review.md`, `review.json`, text sources and a hash man
 
 Listing, showing and reading do not fetch remote changes. `remoteFreshness: not-checked` means these results cannot establish the latest Overleaf version. `observedAt` records local observation time. Read again after edits, and retain source hashes with review findings.
 
-`open` reuses a unique open session or opens the local project through the normal editor, which starts compilation. It refuses to replace unsaved work. Use the returned target with `read`, `pdf-read`, `logs` and other live commands. Opening is explicit. Read-only inspection does not open or compile a project. Research folders are supplied separately in the agent request.
+`overleaf open` reuses a unique open session. Add `--show` to open a closed project in the editor and compile its preview. It refuses to replace unsaved work. Use the returned target with `read`, `pdf-read`, `logs` and other live commands. To work on a closed project without switching the workspace, use `read --id` to inspect its saved source or `build` with its local path to compile it. Research folders are supplied separately in the agent request.
 
 ## Open editor
 
-Run `documents` to discover open document sessions, then pass `--target UUID` to a live document command. `status` also returns this identity. An explicit target never falls back to another window, and reopening a document gives it a new session identity. Without a target, commands retain active-window behaviour. Check the target status and buffer fingerprint before applying edits. An open request creates a window when none is open.
+Run `documents` to discover open document sessions, then pass `--target UUID` to a live document command. `status` also returns this identity. The editor and a document opened from Search or Reference have separate targets, even in the same window. Commands without a target use the foreground document when one is open. Reopening a document creates a new target. Check the target status and buffer fingerprint before applying edits. Only `open --show` and `overleaf open --show` can create a window.
 
-For a saved local LaTeX project or Markdown file, right-click its recent item and copy its ID. `remile resolve --id local:UUID` returns its path and kind while the app is closed. With remile running, `remile open --id local:UUID` opens it. IDs are stored on this Mac. Copy the ID again before moving or renaming a file that an editor has replaced during saving to refresh its bookmark. For buffer edits, get the current `--target` from `documents` after opening.
+For a saved local LaTeX project or Markdown file, right-click its recent item and copy its ID. `remile resolve --id local:UUID` returns its path and kind while the app is closed. With remile running, `remile open --id local:UUID --show` opens it. IDs are stored on this Mac. Copy the ID again before moving or renaming a file that an editor has replaced during saving to refresh its bookmark. For buffer edits, get the current `--target` from `documents` after opening.
 
 Use `files` to refresh the sidebar and list project-relative paths. Pass one of those paths to `move --file` and specify the new path with `--to`. The destination folder must already exist. Update any affected LaTeX references after the move.
 
@@ -264,7 +264,7 @@ For a connected Overleaf project, `comments` exports the latest snapshot from it
 
 Without a document path, `pdf-read` reads the current reader page, including unsaved annotation edits, and reports whether the document has unsaved changes. Text is capped at 64,000 characters, annotations at 500 and matches at 100 per page. The response flags truncated text. This command reads context without editing the PDF or changing its visible page.
 
-Start the app before using library search. Keywords use the local index. Questions can use optional Apple Intelligence refinement. `--no-boost`, Work offline and Manual keep it off. The response reports `engine` (`B0` for local ranking or `B-guided` after refinement), `expansionPhrases` and `searchScope`.
+Start the app before using library search. Keywords use the local index. Questions can use optional Apple Intelligence refinement. `--no-boost` and Manual keep it off. The response reports `engine` (`B0` for local ranking or `B-guided` after refinement), `expansionPhrases` and `searchScope`.
 
 Each response contains up to 200 matches. Pass the returned `nextOffset` as `--offset N` to continue while `hasMore` is true. Keep the query and library unchanged while paging. CLI search does not change the editor’s search field or document selection.
 

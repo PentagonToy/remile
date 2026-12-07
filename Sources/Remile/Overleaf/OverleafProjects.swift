@@ -26,7 +26,7 @@ struct OverleafProjects: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var account: OverleafLibrary.Account? { library.accounts.first { $0.id == accountID } ?? library.accounts.first }
     private var online: Bool { !network.offline && library.hasNetwork }
-    private var loadKey: CatalogueLoad { .init(profile: account?.id, revision: revision, online: online) }
+    private var loadKey: CatalogueLoad { .init(profile: account?.id, revision: revision, online: online, projectNameRevision: library.projectNameRevision) }
     @State private var completedLoad: CatalogueLoad?
     private var visibleCatalogue: [OverleafWebClient.Project] {
         catalogueProfile == account?.id ? catalogue : []
@@ -215,7 +215,7 @@ struct OverleafProjects: View {
                 catalogue = projects
             }
             completedLoad = key
-            library.rememberTags(projects, profile: profile)
+            try library.rememberCatalogue(projects, profile: profile)
         } catch {
             guard key == loadKey, !Task.isCancelled else { return }
             needsConnection = (error as? OverleafWebClient.Failure)?.needsConnection == true
@@ -231,7 +231,7 @@ struct OverleafProjects: View {
         let projectName = byLink ? name : item?.name ?? ""
         Task {
             await library.connect(url: projectURL, name: projectName, account: account.name, token: "")
-            if library.error == nil {
+            if online, !library.offlineMode, library.error == nil {
                 if !loading { library.rememberTags(catalogue, profile: account.id) }
                 library.presented = false
                 library.browsing = true
@@ -274,6 +274,7 @@ extension OverleafProjects {
         let profile: UUID?
         let revision: Int
         let online: Bool
+        var projectNameRevision = 0
 
         func shouldFetch(after completed: Self?) -> Bool {
             online && profile != nil && completed != self

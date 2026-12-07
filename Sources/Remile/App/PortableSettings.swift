@@ -60,5 +60,13 @@ enum PortableSettings {
         for (key, value) in snapshot.preferences { store.set(value.object, forKey: key) }
         if snapshot.preferences[ReferenceColumn.preference] != nil { store.set(true, forKey: "reference.columns.typeDefault") }
     }
+    static func restoreDefaults(in store: UserDefaults = .standard) {
+        for key in defaults.keys { store.removeObject(forKey: key) }
+        let panePrefix = WorkspaceLayout.key("")
+        for key in store.dictionaryRepresentation().keys where key.hasPrefix(panePrefix) {
+            store.removeObject(forKey: key)
+        }
+    }
+
     struct Failure: LocalizedError { let errorDescription: String?; init(_ text: String) { errorDescription = text } }
 }

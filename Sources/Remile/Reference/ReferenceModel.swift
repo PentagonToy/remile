@@ -112,9 +112,13 @@ import UniformTypeIdentifiers
     }
     func watch() async {
         do {
-            try repository.requireStorage()
-            try FileManager.default.createDirectory(at: repository.root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            let changes = try DirectoryChanges(repository.root)
+            let repository = repository
+            let changes = try await Task.detached(priority: .utility) {
+                try repository.requireStorage()
+                let root = repository.root
+                try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                return try DirectoryChanges(root)
+            }.value
             defer { changes.cancel() }
             for await _ in changes.events {
                 guard !Task.isCancelled else { return }
@@ -122,7 +126,7 @@ import UniformTypeIdentifiers
             }
         } catch { self.error = error.localizedDescription }
     }
-    private func reloadIfChanged() async {
+    func reloadIfChanged() async {
         guard !busy else { reloadRequested = true; return }
         let repository = repository
         let version = await Task.detached(priority: .utility) { repository.version() }.value
@@ -130,6 +134,17 @@ import UniformTypeIdentifiers
         guard !busy else { reloadRequested = true; return }
         if readingAttachment != nil || loadedVersion != version { load() }
     }
+    func allowEditsOnThisMac() async {
+        let library = repository
+        let root = library.root
+        do {
+            try await Task.detached(priority: .userInitiated) { _ = try library.snapshot() }.value
+            guard !Task.isCancelled, root == repository.root, StoragePaths.isReadOnly(root) else { return }
+            UserDefaults.standard.removeObject(forKey: StoragePaths.readOnlyPreference)
+            NotificationCenter.default.post(name: StoragePaths.changed, object: nil)
+        } catch { self.error = error.localizedDescription }
+    }
+
     func title(for url: URL) -> String? { records.first { record in record.attachments.contains { repository.attachmentURL($0).standardizedFileURL == url.standardizedFileURL } }?.title }
     func contextRecords(_ record: ReferenceRecord) -> [ReferenceRecord] { selectedIDs.contains(record.id) ? items.filter { selectedIDs.contains($0.id) } : [record] }
     func selectedDuplicates(_ record: ReferenceRecord) -> [ReferenceRecord]? {
@@ -143,7 +158,7 @@ import UniformTypeIdentifiers
         let initialiseSharing = loadedVersion == nil
         perform(preserveNotice: true, reuseUnchangedCatalogue: true) {
             if let attachment { try $0.refreshAttachment(attachment) }
-            if initialiseSharing { try? $0.sharePaperPDFs() }
+            if initialiseSharing, !StoragePaths.isCloudFile($0.root) { try? $0.sharePaperPDFs() }
             return nil
         }
     }
@@ -212,21 +227,39 @@ import UniformTypeIdentifiers
         let library = destinationLibrary
         perform(completion: completion, failure: failure) { try $0.addFetched(record, pdf: pdf, libraryID: library).id }
     }
+    @Published private(set) var openingAttachment = false
+
     func openAttachment(_ attachment: ReferenceAttachment, from record: ReferenceRecord, page: Int, openPDF: @escaping (URL, Int) -> Void) {
+        guard !openingAttachment, !busy else { return }
+        openingAttachment = true
         if showingTrash || record.trashed != nil || repository.isReadOnly {
-            openPDF(repository.attachmentURL(attachment), page)
+            let url = repository.attachmentURL(attachment)
+            Task {
+                defer { openingAttachment = false }
+                do {
+                    try await Task.detached { try StoragePaths.makeReadable(url) }.value
+                    openPDF(url, page)
+                } catch { self.error = error.localizedDescription }
+            }
             return
         }
         perform(completion: {
+            defer { self.openingAttachment = false }
             guard let saved = self.records.first(where: { $0.id == record.id })?.attachments.first(where: { $0.sha256 == attachment.sha256 }) else { return }
             self.readingAttachment = saved.id
             self.previewPages[saved.id] = page
             self.previewAttachments[record.id] = saved.id
             openPDF(self.repository.attachmentURL(saved), page)
-        }, selectResult: false, reuseUnchangedCatalogue: true) { repository in
+        }, failure: { self.openingAttachment = false }, selectResult: false, reuseUnchangedCatalogue: true) { repository in
+            try StoragePaths.makeReadable(repository.attachmentURL(attachment))
             _ = try repository.prepareAttachment(attachment, for: record)
             return nil
         }
+    }
+    func revealAttachment(_ attachment: ReferenceAttachment) {
+        let url = repository.attachmentURL(attachment)
+        guard FileManager.default.fileExists(atPath: url.path) else { error = "The attached PDF is missing."; return }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
     }
     func removeAttachments(_ ids: Set<UUID>, from record: ReferenceRecord, completion: @escaping () -> Void = {}) {
         perform(completion: completion) { try $0.removeAttachments(ids, from: record.id, expected: record.revision).id }
@@ -347,7 +380,7 @@ import UniformTypeIdentifiers
                     }
                     let snapshot = try repository.snapshot()
                     let records = snapshot.records, libraries = snapshot.libraries
-                    if before != previousVersion {
+                    if before != previousVersion, !StoragePaths.isCloudFile(repository.root) {
                         let previous = ReferenceRepository.activePDFs(records: previousRecords, libraries: previousLibraries)
                         let current = ReferenceRepository.activePDFs(records: records, libraries: libraries)
                         let added = current.subtracting(previous)

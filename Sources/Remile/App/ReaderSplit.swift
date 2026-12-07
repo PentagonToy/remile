@@ -7,7 +7,7 @@ enum ReaderSidebar {
     static func preferredWidth(in available: CGFloat) -> CGFloat { WorkspaceLayout.navigation(available) }
 }
 
-/// Only the central grip resizes a pane. The remaining divider is visual, not a drag target.
+/// The full divider resizes a pane and keeps the collapse control available at compact widths.
 struct ReaderSplit<Pane: View, Content: View>: View {
     enum Side { case leading, trailing }
     enum Sizing { case fixed, sidebar, equal, outline, files, results }
@@ -25,6 +25,7 @@ struct ReaderSplit<Pane: View, Content: View>: View {
     @ViewBuilder let pane: () -> Pane
     @ViewBuilder let content: () -> Content
     @StateObject private var state = SplitState()
+    @State private var hoveringDivider = false
     private final class SplitState: ObservableObject {
         @Published var width: CGFloat?
         var origin: CGFloat?
@@ -74,12 +75,17 @@ struct ReaderSplit<Pane: View, Content: View>: View {
                     if saved.isFinite, saved >= minimum, saved <= maximum { state.width = saved }
                 }
                 .onChange(of: revealToken) { state.collapsed = 0 }
+                .onReceive(NotificationCenter.default.publisher(for: WorkspaceLayout.didRestoreDefaults)) { _ in
+                    state.width = nil
+                    state.collapsed = 0
+                }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private func grip(width: CGFloat, available: CGFloat) -> some View {
         ZStack {
-            Rectangle().fill(RemileStyle.accent.opacity(0.16)).frame(width: 1).allowsHitTesting(false)
+            Rectangle().fill(hoveringDivider || state.origin != nil ? RemileStyle.accent : RemileStyle.ink.opacity(0.14))
+                .frame(width: 1).allowsHitTesting(false)
             let narrow = available < minimum + minimumContent + Self.handleWidth
             if state.collapsed != 0 || narrow {
                 let paneVisible = state.collapsed > 0 || (state.collapsed == 0 && preferPaneWhenNarrow)
@@ -94,29 +100,28 @@ struct ReaderSplit<Pane: View, Content: View>: View {
                         .contentShape(Rectangle())
                 }.buttonStyle(.plain).remileHelp(action).accessibilityLabel(action)
             } else {
-            HStack(spacing: 2) {
-                ForEach(0..<3) { _ in Capsule().fill(RemileStyle.accent.opacity(0.85)).frame(width: 1, height: 11) }
-            }.frame(width: 12, height: 40)
-                .background(RemileStyle.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 3))
-                .overlay(RoundedRectangle(cornerRadius: 3).stroke(RemileStyle.accent.opacity(0.30)))
-                .frame(width: Self.handleWidth, height: 60).contentShape(Rectangle().inset(by: -5))
-                .background(ResizeCursorRegion().allowsHitTesting(false))
-                .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .named("reader.split." + label)).onChanged { event in
-                    if state.origin == nil { state.origin = width }
-                    let delta = event.translation.width * (side == .leading ? 1 : -1)
-                    state.width = Self.constrained((state.origin ?? width) + delta, available: available, minimum: minimum, maximum: maximum, content: minimumContent)
-                }.onEnded { event in
-                    let proposed = (state.origin ?? width) + event.translation.width * (side == .leading ? 1 : -1)
-                    if proposed < minimum * 0.55 { state.collapsed = -1 }
-                    else if proposed > available - Self.handleWidth - minimumContent * 0.45 { state.collapsed = 1 }
-                    state.origin = nil
-                    if let width = state.width { saveWidth(width) }
-                })
-                .accessibilityElement().accessibilityLabel("Resize " + label).accessibilityValue("\(Int(width)) points")
-                .accessibilityAdjustableAction { direction in
-                    state.width = Self.constrained(width + (direction == .increment ? 20 : -20), available: available, minimum: minimum, maximum: maximum, content: minimumContent)
-                    if let width = state.width { saveWidth(width) }
-                }.accessibilityAction(named: "Collapse " + label) { state.collapsed = -1 }.remileHelp("Resize " + label)
+                Color.clear
+                    .frame(width: Self.handleWidth)
+                    .frame(maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .background(ResizeCursorRegion().allowsHitTesting(false))
+                    .onHover { hoveringDivider = $0 }
+                    .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .named("reader.split." + label)).onChanged { event in
+                        if state.origin == nil { state.origin = width }
+                        let delta = event.translation.width * (side == .leading ? 1 : -1)
+                        state.width = Self.constrained((state.origin ?? width) + delta, available: available, minimum: minimum, maximum: maximum, content: minimumContent)
+                    }.onEnded { event in
+                        let proposed = (state.origin ?? width) + event.translation.width * (side == .leading ? 1 : -1)
+                        if proposed < minimum * 0.55 { state.collapsed = -1 }
+                        else if proposed > available - Self.handleWidth - minimumContent * 0.45 { state.collapsed = 1 }
+                        state.origin = nil
+                        if let width = state.width { saveWidth(width) }
+                    })
+                    .accessibilityElement().accessibilityLabel("Resize " + label).accessibilityValue("\(Int(width)) points")
+                    .accessibilityAdjustableAction { direction in
+                        state.width = Self.constrained(width + (direction == .increment ? 20 : -20), available: available, minimum: minimum, maximum: maximum, content: minimumContent)
+                        if let width = state.width { saveWidth(width) }
+                    }.accessibilityAction(named: "Collapse " + label) { state.collapsed = -1 }.remileHelp("Resize " + label)
             }
         }.frame(width: Self.handleWidth).frame(maxHeight: .infinity)
     }

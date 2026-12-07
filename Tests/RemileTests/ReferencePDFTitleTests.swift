@@ -21,6 +21,108 @@ final class ReferencePDFTitleTests: XCTestCase {
         XCTAssertEqual(ReferencePDFMetadata.fields(ordinary, fallback: "File name")["title"], "A report on material ef0c03685")
     }
 
+    func testTeXProductionMetadataAndWrappedDOIAreRepairedWithoutChangingTheKey() throws {
+        let pdf = try makePDF(infoTitle: "AR266-FL38-17.tex", printedTitle: articleTitle, infoAuthor: "typesetter",
+                              body: ["doi: 10.1234/annurev.fluid.", "38.050304.092133", "Abstract"])
+        let extracted = ReferencePDFMetadata.fields(pdf, fallback: "File name")
+        let completeDOI = "10.1234/annurev.fluid.38.050304.092133"
+        XCTAssertEqual(extracted["title"], articleTitle)
+        XCTAssertEqual(extracted["doi"], completeDOI)
+        XCTAssertNil(extracted["author"])
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("download.pdf")
+        try XCTUnwrap(pdf.dataRepresentation()).write(to: file)
+        let repository = ReferenceRepository(root: root.appendingPathComponent("Library"))
+        var stored = try XCTUnwrap(repository.importFiles([file]).first)
+        stored.fields = ["title": "AR266-FL38-17.tex", "doi": "10.1234/annurev.fluid", "author": "typesetter"]
+        let recovered = try XCTUnwrap(ReferenceCleanup.proposals([stored], repository: repository).first?.after)
+        XCTAssertEqual(recovered.title, articleTitle)
+        XCTAssertEqual(recovered.fields["doi"], completeDOI)
+        let fetched = ReferenceRecord(fields: ["title": articleTitle, "doi": completeDOI, "author": "Example, Ada"])
+        let updated = try XCTUnwrap(ReferenceCleanup.onlineChange(stored, local: recovered, fetched: fetched)?.after)
+        XCTAssertEqual(updated.authors, "Example, Ada")
+        XCTAssertEqual(updated.citationKey, stored.citationKey)
+
+        stored.fields["doi"] = "10.1234/manually-set"
+        let curated = try XCTUnwrap(ReferenceCleanup.proposals([stored], repository: repository).first?.after)
+        XCTAssertEqual(curated.fields["doi"], stored.fields["doi"])
+    }
+
+    func testCorruptedPDFAuthorsCanBeReplacedAfterMatchingTheDOI() throws {
+        let corrupted = "L. NistaⰠ\u{FEFF}M. VivenzoⰠ\u{FEFF}C. D. K. SchumannⰠ整\u{2061}氮"
+        let pdf = try makePDF(infoTitle: articleTitle, infoAuthor: corrupted)
+        XCTAssertNil(ReferencePDFMetadata.fields(pdf, fallback: "File name")["author"])
+        let authors = "Nista, Ludovico and Vivenzo, Marco and Schumann, Christoph"
+        let fetched = ReferenceRecord(fields: ["title": articleTitle, "doi": "10.1234/paper", "author": authors])
+        var stored = ReferenceRecord(fields: ["title": articleTitle, "doi": "10.1234/paper", "author": corrupted])
+        XCTAssertEqual(try ReferenceRecognition.merged(stored, with: fetched).authors, authors)
+        stored.fields["author"] = "王小明 and Zoë Example"
+        XCTAssertEqual(try ReferenceRecognition.merged(stored, with: fetched).authors, stored.authors)
+        let valid = try makePDF(infoTitle: articleTitle, infoAuthor: stored.authors)
+        XCTAssertEqual(ReferencePDFMetadata.fields(valid, fallback: "File name")["author"], stored.authors)
+    }
+
+    func testRepositoryCoverRecoversPublishedMetadataOnImportAndDuringReview() throws {
+        let journalDOI = "10.1234/published.2025"
+        let cover = try makePDF(infoTitle: productionTitle, body: [
+            "Institutional repository", "Permanent link: https://doi.org/10.5678/archive", "Preprint: arXiv:2408.16709",
+            "Originally published in: Example Journal, https://doi.org/" + journalDOI
+        ])
+        let article = try makePDF(infoTitle: productionTitle, printedTitle: articleTitle, body: [
+            "doi: " + journalDOI, "Abstract", "Related work: 10.1234/unrelated"
+        ])
+        cover.insert(try XCTUnwrap(article.page(at: 0)), at: 1)
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("Reference 2 - downloaded paper.pdf")
+        let bytes = try XCTUnwrap(cover.dataRepresentation())
+        try bytes.write(to: file)
+        let repository = ReferenceRepository(root: root.appendingPathComponent("Library"))
+        let imported = try XCTUnwrap(repository.importFiles([file]).first)
+        XCTAssertEqual(imported.title, articleTitle)
+        XCTAssertEqual(imported.fields["doi"], journalDOI)
+        XCTAssertNil(imported.fields["eprint"])
+        XCTAssertTrue(ReferenceRecognition.automaticEligible(imported))
+        XCTAssertEqual(try Data(contentsOf: repository.attachmentURL(imported.attachments[0])), bytes)
+
+        var existing = imported
+        existing.fields = ["title": file.deletingPathExtension().lastPathComponent]
+        let proposal = try XCTUnwrap(ReferenceCleanup.proposals([existing], repository: repository).first?.after)
+        XCTAssertEqual(proposal.title, articleTitle)
+        XCTAssertEqual(proposal.fields["doi"], journalDOI)
+        XCTAssertEqual(proposal.key, existing.key)
+
+        existing.fields["title"] = "My edited title"
+        XCTAssertEqual(try ReferenceCleanup.proposals([existing], repository: repository).first?.after.title, existing.title)
+    }
+
+    func testRepositoryCoverRequiresAgreementAndOneArticleDOI() throws {
+        let cover = try makePDF(infoTitle: productionTitle, body: [
+            "Citation for the published version:", articleTitle, "Permanent link: https://doi.org/10.5678/archive"
+        ])
+        let unrelated = try makePDF(infoTitle: productionTitle, printedTitle: "An unrelated article on something else",
+                                    body: ["doi: 10.1234/unrelated", "Abstract"])
+        cover.insert(try XCTUnwrap(unrelated.page(at: 0)), at: 1)
+        XCTAssertNil(ReferencePDFMetadata.fields(cover, fallback: "File name")["doi"])
+        cover.removePage(at: 1)
+
+        let overprinted = try makePDF(infoTitle: productionTitle, printedTitle: articleTitle,
+                                      body: ["doi: 10.1234/one", "doi: 10.1234/two", "Abstract"])
+        cover.insert(try XCTUnwrap(overprinted.page(at: 0)), at: 1)
+        XCTAssertNil(ReferencePDFMetadata.fields(cover, fallback: "File name")["doi"])
+        cover.removePage(at: 1)
+
+        let matching = try makePDF(infoTitle: productionTitle, printedTitle: articleTitle,
+                                   body: ["doi: 10.1234/paper", "Abstract"])
+        cover.insert(try XCTUnwrap(matching.page(at: 0)), at: 1)
+        XCTAssertEqual(ReferencePDFMetadata.fields(cover, fallback: "File name")["doi"], "10.1234/paper")
+    }
+
     func testOrderedXMPCreatorsSurvivePDFImportAndBibTeXExport() throws {
         let expected = "Ada Example and Zoë Coauthor and {Research and Development Lab}"
         let pdf = try makePDF(infoTitle: articleTitle, infoAuthor: "Ada Example",
@@ -260,7 +362,7 @@ final class ReferencePDFTitleTests: XCTestCase {
         XCTAssertFalse(ReferencePublisherSource.isPDFResponse(try response(200, "application/octet-stream"), filename: "data.zip"))
     }
 
-    private func makePDF(infoTitle: String, xmpTitle: String? = nil, printedTitle: String? = nil, infoAuthor: String? = nil, creators: [String] = []) throws -> PDFDocument {
+    private func makePDF(infoTitle: String, xmpTitle: String? = nil, printedTitle: String? = nil, infoAuthor: String? = nil, creators: [String] = [], body: [String] = []) throws -> PDFDocument {
         let bytes = NSMutableData()
         var bounds = CGRect(x: 0, y: 0, width: 612, height: 792)
         var attributes = [kCGPDFContextTitle as String: infoTitle]
@@ -287,6 +389,11 @@ final class ReferencePDFTitleTests: XCTestCase {
         if let printedTitle {
             context.textPosition = CGPoint(x: 48, y: 700)
             let line = NSAttributedString(string: printedTitle, attributes: [.font: NSFont.systemFont(ofSize: 18)])
+            CTLineDraw(CTLineCreateWithAttributedString(line), context)
+        }
+        for (index, text) in body.enumerated() {
+            context.textPosition = CGPoint(x: 48, y: 670 - index * 24)
+            let line = NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 10)])
             CTLineDraw(CTLineCreateWithAttributedString(line), context)
         }
         context.endPDFPage()

@@ -85,7 +85,7 @@ enum OverleafGit {
         }
     }
     struct Transfer: Sendable {
-        enum Phase: String { case fetch, push, confirm }
+        enum Phase: String { case fetch, verify, push, confirm }
         let phase: Phase
         let milliseconds: Int
         let succeeded: Bool
@@ -106,6 +106,37 @@ enum OverleafGit {
         let result: String
         let conflict: Bool
         var id: String { path }
+    }
+    static func restoresOlderTree(_ commit: String, than remote: String, at root: URL) throws -> Bool {
+        let trees = try run(["show", "-s", "--format=%T", commit, remote], at: root).text.split(separator: "\n")
+        guard trees.count == 2, trees[0] != trees[1] else { return false }
+        let history = try run(["log", "--format=%T", remote], at: root).text
+        return history.split(separator: "\n").contains(trees[0])
+    }
+    static func refreshCache(_ connection: OverleafConnection, root: URL, transport: String?, record: RecordTransfer?) throws -> Bool {
+        let branch = "refs/heads/" + connection.branch
+        let checkedOut = try run(["symbolic-ref", "--quiet", "HEAD"], at: root, allowFailure: true)
+        guard checkedOut.text.trimmingCharacters(in: .newlines) == branch else {
+            throw Failure("Open the connected Overleaf branch before syncing.")
+        }
+        try excludePrivateFiles(root)
+        let remote = transport ?? connection.remote
+        let options = remote.hasPrefix("/") ? ["-c", "protocol.file.allow=always"] : []
+        try transfer(.fetch, options + ["fetch", "--no-tags", remote, branch], at: root, credential: connection.profileID, record: record)
+        let target = try run(["rev-parse", "--verify", "FETCH_HEAD^{commit}"], at: root).text.trimmingCharacters(in: .newlines)
+        let current = try head(root)
+        let dirty = try !run(["status", "--porcelain", "--untracked-files=normal"], at: root).data.isEmpty
+        if !dirty && current == target { return false }
+        let trees = try run(["rev-parse", current + "^{tree}", target + "^{tree}"], at: root).text.split(separator: "\n")
+        guard trees.count == 2 else { throw Failure("Could not verify the Overleaf version.") }
+        let needsReload = dirty || trees[0] != trees[1]
+        if needsReload {
+            _ = try run(["reset", "--hard", target], at: root)
+            _ = try run(["clean", "-fd"], at: root)
+        } else {
+            _ = try run(["reset", "--mixed", target], at: root)
+        }
+        return needsReload
     }
     struct Review: Sendable {
         let id = UUID()
@@ -206,6 +237,44 @@ enum OverleafGit {
         try excludePrivateFiles(root)
         return try run(["symbolic-ref", "--short", "HEAD"], at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
+    static func checkLocalCopyForRemoval(_ project: OverleafConnection, root: URL, recovery: URL) throws {
+        let manager = FileManager.default
+        let receipt = recovery.appendingPathComponent(project.id.uuidString.lowercased() + ".json")
+        guard !manager.fileExists(atPath: receipt.path),
+              !manager.fileExists(atPath: OverleafSyncRecovery.stage(project, recovery: recovery).path),
+              try run(["for-each-ref", "--format=%(refname)", OverleafSyncRecovery.pendingReference], at: root).data.isEmpty else {
+            throw Failure("Finish the pending sync before freeing space.")
+        }
+        let extraFiles = try run(["ls-files", "--others", "-z"], at: root).text.split(separator: "\0")
+        let indexed = try run(["ls-files", "-v", "-z"], at: root).text.split(separator: "\0")
+        guard extraFiles.allSatisfy({ $0.split(separator: "/").last == ".DS_Store" }),
+              indexed.allSatisfy({ $0.hasPrefix("H ") }),
+              try run(["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"], at: root).data.isEmpty else {
+            throw Failure("Local changes or extra files are still here. Sync or move them before freeing space.")
+        }
+        let references = try run(["for-each-ref", "--format=%(refname)"], at: root).text.split(separator: "\n")
+            .map(String.init).filter { !OverleafSyncRecovery.isManagedReference($0) }
+        let input = Data((references.joined(separator: "\n") + "\n").utf8)
+        guard try run(["rev-list", "--max-count=1", "--stdin", "^HEAD"], at: root, input: input).data.isEmpty else {
+            throw Failure("This copy contains other local Git history. Keep it or back up that history before freeing space.")
+        }
+    }
+
+    static func verifyRemovableCopy(_ project: OverleafConnection, root: URL, recovery: URL, transport: String? = nil) throws {
+        try checkLocalCopyForRemoval(project, root: root, recovery: recovery)
+        let initialHead = try head(root)
+        let branch = "refs/heads/" + project.branch
+        let options = transport == nil ? [] : ["-c", "protocol.file.allow=always"]
+        let remote = try run(options + ["ls-remote", "--exit-code", "--refs", "--", transport ?? project.remote, branch],
+                             at: root, credential: project.profileID).text
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard remote == initialHead + "\t" + branch else {
+            throw Failure("Sync with Overleaf before freeing space.")
+        }
+        try checkLocalCopyForRemoval(project, root: root, recovery: recovery)
+        guard try head(root) == initialHead else { throw Failure("The project changed. Sync and try again.") }
+    }
+
     private static func excludePrivateFiles(_ root: URL) throws {
         let path = root.appendingPathComponent(".git/info/exclude")
         let original = (try? String(contentsOf: path, encoding: .utf8)) ?? ""

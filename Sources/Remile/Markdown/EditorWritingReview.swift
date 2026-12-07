@@ -57,22 +57,42 @@ import AppKit
         }
     }
     func dismissSuggestion() { proofreadingTask?.cancel(); proofreadingTask = nil; suggestion?.close(); suggestion = nil }
+    func suggestSpelling(_ range: NSRange, in view: NSTextView, editor: MarkdownEditorController) -> Bool {
+        guard view.isEditable, editor.spellingEnabled, !view.hasMarkedText(),
+              range.location != NSNotFound, (1...128).contains(range.length) else { return false }
+        let expected = view.string, source = expected as NSString
+        guard NSMaxRange(range) <= source.length,
+              EditorSpellcheck.accepts(range, excluded: editor.spellingExclusions(in: expected)) else { return false }
+        let setting = UserDefaults.standard.string(forKey: "editor.language") ?? "Automatic"
+        let language = setting == "Automatic" ? nil : setting
+        let checker = NSSpellChecker.shared, tag = view.spellCheckerDocumentTag
+        let flagged = self.source == expected ? issues.first { $0.range == range && $0.message == "Spelling" } : nil
+        let choices: [String]
+        if let flagged {
+            choices = flagged.alternatives
+        } else {
+            let line = source.lineRange(for: range)
+            let selection = NSRange(location: range.location - line.location, length: range.length)
+            let text = source.substring(with: line)
+            let preceding = max(0, selection.location - 1)
+            let start = (text as NSString).rangeOfComposedCharacterSequence(at: preceding).location
+            let misspelling = checker.checkSpelling(of: text, startingAt: start, language: language, wrap: false, inSpellDocumentWithTag: tag, wordCount: nil)
+            guard misspelling == selection else { return false }
+            choices = Array((checker.guesses(forWordRange: selection, in: text, language: language, inSpellDocumentWithTag: tag) ?? []).prefix(3))
+        }
+        guard !choices.isEmpty else { return false }
+        dismissSuggestion()
+        let state = WritingWordState(); state.title = "Spelling"; state.choices = choices
+        return showSuggestion(state, range: range, in: view, editor: editor) != nil
+    }
+
     func proofread(_ range: NSRange, in view: NSTextView, editor: MarkdownEditorController) {
         guard range.location != NSNotFound, range.length > 0, range.length <= 2000, NSMaxRange(range) <= (view.string as NSString).length, WritingProofreading.enabled else { return }
         dismissSuggestion()
         let expected = view.string, selected = (view.string as NSString).substring(with: range)
         guard !selected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let state = WritingWordState(); state.title = "Grammar · " + WritingProofreading.provider; state.width = 360
-        let popover = NSPopover(); popover.behavior = .transient
-        popover.contentViewController = NSHostingController(rootView: WritingWordSuggestion(state: state) { [weak self, weak editor] replacement in
-            editor?.replaceWritingIssue(range, with: replacement, source: expected); self?.dismissSuggestion()
-        })
-        guard let layout = view.layoutManager, let container = view.textContainer else { return }
-        var anchor = layout.boundingRect(forGlyphRange: layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil), in: container)
-        anchor.origin.x += view.textContainerOrigin.x; anchor.origin.y += view.textContainerOrigin.y
-        anchor = anchor.intersection(view.visibleRect)
-        guard !anchor.isEmpty else { return }
-        suggestion = popover; popover.show(relativeTo: anchor, of: view, preferredEdge: .maxY)
+        guard let popover = showSuggestion(state, range: range, in: view, editor: editor) else { return }
         guard EditorSpellcheck.accepts(range, excluded: EditorSpellcheck.excluded(expected)) else { state.detail = "Select prose without code, maths or TeX commands."; return }
         state.loading = true
         proofreadingTask = Task { @MainActor [weak self, weak popover, weak view] in
@@ -91,6 +111,22 @@ import AppKit
         }
     }
 
+    private func showSuggestion(_ state: WritingWordState, range: NSRange, in view: NSTextView, editor: MarkdownEditorController) -> NSPopover? {
+        guard let layout = view.layoutManager, let container = view.textContainer, view.window != nil else { return nil }
+        var anchor = layout.boundingRect(forGlyphRange: layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil), in: container)
+        anchor.origin.x += view.textContainerOrigin.x; anchor.origin.y += view.textContainerOrigin.y
+        anchor = anchor.intersection(view.visibleRect)
+        guard !anchor.isEmpty else { return nil }
+        let expected = view.string
+        let popover = NSPopover(); popover.behavior = .transient
+        popover.contentViewController = NSHostingController(rootView: WritingWordSuggestion(state: state) { [weak self, weak editor, weak view] replacement in
+            if view?.isEditable == true { editor?.replaceWritingIssue(range, with: replacement, source: expected) }
+            self?.dismissSuggestion()
+        })
+        suggestion = popover
+        popover.show(relativeTo: anchor, of: view, preferredEdge: view.isFlipped ? .maxY : .minY)
+        return popover.isShown ? popover : nil
+    }
 }
 
 struct EditorWritingReviewButton: View {

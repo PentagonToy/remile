@@ -48,6 +48,40 @@ final class EditorEditMarksTests: XCTestCase {
         XCTAssertTrue(tracker.ranges.allSatisfy { NSIntersectionRange($0, middle).length == 0 })
     }
 
+    func testRevisingAnAgentSentenceRetainsItsReviewMark() {
+        let base = "Introduction. "
+        let generated = base + "The flame is stable."
+        let revised = base + "The jet remains attached."
+        var tracker = EditorProvenance.Tracker()
+        tracker.mark(before: base, after: generated)
+        tracker.transition(before: generated, after: revised)
+        XCTAssertEqual(tracker.ranges, [(revised as NSString).range(of: "The jet remains attached.")])
+
+        let expanded = revised + " An unrelated note."
+        tracker.transition(before: revised, after: expanded)
+        XCTAssertEqual(tracker.ranges, [(expanded as NSString).range(of: "The jet remains attached.")])
+        tracker.transition(before: expanded, after: base + " An unrelated note.")
+        XCTAssertTrue(tracker.ranges.isEmpty)
+    }
+
+    func testTypingBetweenAgentParagraphsKeepsTheNewTextUnmarked() {
+        let generated = first + "\n\n" + second
+        let expanded = first + "\nMy own note.\n" + second
+        var tracker = EditorProvenance.Tracker()
+        tracker.mark(before: "", after: generated)
+        tracker.transition(before: generated, after: expanded)
+
+        let text = expanded as NSString
+        let note = text.range(of: "My own note.")
+        XCTAssertTrue(tracker.ranges.allSatisfy { NSIntersectionRange($0, note).length == 0 })
+        for paragraph in [first, second] {
+            let range = text.range(of: paragraph)
+            XCTAssertTrue(tracker.ranges.contains { NSIntersectionRange($0, range) == range })
+        }
+        tracker.transition(before: expanded, after: generated)
+        XCTAssertEqual(tracker.ranges, [NSRange(location: 0, length: generated.utf16.count)])
+    }
+
     @MainActor func testLaTeXSaveMoveAndReopenRestoresBackgroundFileWithoutOpeningATab() throws {
         let folder = try makeFolder()
         defer { try? FileManager.default.removeItem(at: folder) }

@@ -42,7 +42,10 @@ struct ReferenceRepository: Sendable {
         }
         let values = try catalogue.resourceValues(forKeys: [.fileSizeKey])
         guard (values.fileSize ?? Int.max) <= 32_000_000 else { throw ReferenceFailure("The reference library is too large to read.") }
-        let stored = try JSONDecoder().decode(Catalogue.self, from: Data(contentsOf: catalogue))
+        let bytes = configuredRoot == nil && root.standardizedFileURL != StoragePaths.defaultReference.standardizedFileURL
+            ? try StoragePaths.readDocument(catalogue) : try Data(contentsOf: catalogue)
+        guard bytes.count <= 32_000_000 else { throw ReferenceFailure("The reference library is too large to read.") }
+        let stored = try JSONDecoder().decode(Catalogue.self, from: bytes)
         guard stored.schema == 1 else { throw ReferenceFailure("This reference library needs a newer version of remile.") }
         try validate(stored.records)
         return stored
@@ -664,6 +667,7 @@ struct ReferenceRepository: Sendable {
     }
     func catalogueTransaction<T>(historyMove: Bool? = nil, recordHistory: Bool = true, _ action: (inout Catalogue) throws -> T) throws -> T {
         try withLibraryLock {
+            let startingVersion = version()
             var catalogue = try readCatalogue()
             let before = catalogue
             let result = try action(&catalogue)
@@ -674,6 +678,7 @@ struct ReferenceRepository: Sendable {
             guard libraries.count <= 200, Set(libraries.map(\.id)).count == libraries.count, libraries.allSatisfy({ child in child.parentID == nil || libraries.contains { $0.id == child.parentID && $0.parentID == nil } }), catalogue.records.allSatisfy({ record in libraries.contains { $0.id == record.library } }) else { throw ReferenceFailure("Check the library identities before saving.") }
             let data = try JSONEncoder().encode(catalogue)
             guard data.count <= 32_000_000 else { throw ReferenceFailure("The reference catalogue is full.") }
+            guard startingVersion == version() else { throw ReferenceFailure("Reference changed while saving. Review the latest library and try again.") }
             try data.write(to: self.catalogue, options: .atomic)
             if let historyMove { history?.didMove(to: catalogue, redo: historyMove) }
             else if recordHistory { history?.record(before: before, after: catalogue) }

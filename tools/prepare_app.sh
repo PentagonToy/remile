@@ -21,7 +21,7 @@ binary_directory="$(swift build --build-system native --scratch-path "$output_di
 application="$output_directory/remile.app"
 mkdir -p "$application/Contents/MacOS" "$application/Contents/Resources"
 mkdir -p "$application/Contents/Resources/Brand"
-artwork=(others/brand/{icons,banners,wordmarks,scenes}/*.svg others/motion/airplane/*.svg others/symbols/{providers,reference}/*.svg)
+artwork=(others/brand/{icons,banners,wordmarks,scenes}/*.svg others/symbols/{providers,reference}/*.svg)
 cp "${artwork[@]}" "$application/Contents/Resources/Brand/"
 mkdir -p "$application/Contents/Resources/Templates/Help"
 cp others/templates/help/bubble.json "$application/Contents/Resources/Templates/Help/"
@@ -63,6 +63,14 @@ cat > "$application/Contents/Info.plist" <<PLIST
 </dict><dict>
 <key>UTTypeIdentifier</key><string>local.remile.tex-items</string>
 <key>UTTypeDescription</key><string>remile. source file reference</string>
+<key>UTTypeConformsTo</key><array><string>public.data</string></array>
+</dict><dict>
+<key>UTTypeIdentifier</key><string>local.remile.overleaf-clipboard</string>
+<key>UTTypeDescription</key><string>remile. Overleaf project selection</string>
+<key>UTTypeConformsTo</key><array><string>public.data</string></array>
+</dict><dict>
+<key>UTTypeIdentifier</key><string>local.remile.overleaf-project-drag</string>
+<key>UTTypeDescription</key><string>remile. Overleaf project drag</string>
 <key>UTTypeConformsTo</key><array><string>public.data</string></array>
 </dict></array>
 <key>CFBundleDocumentTypes</key><array><dict>
