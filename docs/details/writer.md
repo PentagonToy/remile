@@ -28,7 +28,7 @@ Colour opens four palettes and the native custom colour picker. The default is [
 
 PDF preserves the page layout and searchable body text. Writer's DOCX contains editable text and objects plus a verified editing snapshot. The export panel chooses the copy's format. Saving a working document uses DOCX.
 
-DOCX files open from Home, drop targets and the document chooser. The original filename and path are retained. Opening alone does not mark a document as edited or ask for a save when closing. Recently opened uses a muted rose DOCX badge, distinct from PDF gold.
+DOCX files open from Home, drop targets and the document chooser. The original filename and path are retained. Opening alone does not mark a document as edited or ask for a save when closing. Recent documents identifies these files as Word documents.
 
 Supported text-only edits to an external Word document can save in place. The original package, paragraph properties and unrelated parts are preserved. The current path is checked for external changes before writing. Edits that change paragraph structure, formatting or rich objects need a Writer DOCX copy instead. Save offers a separate name in that case. The original remains unchanged.
 

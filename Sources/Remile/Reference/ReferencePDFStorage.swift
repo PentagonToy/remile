@@ -36,7 +36,9 @@ extension ReferenceRepository {
                     continue
                 }
                 for file in source.attachments where record.detachedPDFs?.contains(file.sha256) != true {
-                    if verified[file.id] == nil { verified[file.id] = (try? verifiedBytes(file)) != nil }
+                    if verified[file.id] == nil {
+                        verified[file.id] = !StoragePaths.isPlaceholder(attachmentURL(file)) && (try? verifiedBytes(file)) != nil
+                    }
                     if verified[file.id] == true && !files.contains(where: { $0.sha256 == file.sha256 }) { files.append(file) }
                 }
             }

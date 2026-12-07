@@ -4,7 +4,7 @@ import Foundation
 final class NetworkAccessGate: NSObject, @unchecked Sendable {
     static let preference = "network.workOffline"
     static let changed = Notification.Name("remile.networkAccessChanged")
-    struct Offline: LocalizedError { var errorDescription: String? { "Offline mode is on. Turn it off to use online services." } }
+    struct Offline: LocalizedError { var errorDescription: String? { "Online services are unavailable." } }
     private let defaults: UserDefaults
     private let lock = NSLock()
     private var active: [UUID: () -> Void] = [:]

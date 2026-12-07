@@ -17,9 +17,12 @@ enum StorageLocation {
             throw CocoaError(.fileNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "Reconnect the drive containing your remile storage."])
         }
     }
-    static func search(defaults: UserDefaults = .standard) -> URL {
-        guard defaults.string(forKey: preference) != nil else { return support.appendingPathComponent("Search/library-v1.sqlite") }
-        return root(defaults: defaults).appendingPathComponent("Search/" + machineID(defaults: defaults) + "/library-v1.sqlite")
+    static var search: URL { support.appendingPathComponent("Search/library-local.sqlite") }
+    static var legacyLocalSearch: URL { support.appendingPathComponent("Search/library-v1.sqlite") }
+    static func legacySharedSearch(defaults: UserDefaults = .standard) -> URL? {
+        guard defaults.string(forKey: preference) != nil,
+              let machine = defaults.string(forKey: machinePreference).flatMap(UUID.init(uuidString:)) else { return nil }
+        return root(defaults: defaults).appendingPathComponent("Search/" + machine.uuidString + "/library-v1.sqlite")
     }
     static func machineID(defaults: UserDefaults = .standard) -> String {
         if let id = defaults.string(forKey: machinePreference).flatMap(UUID.init(uuidString:)) { return id.uuidString }

@@ -6,12 +6,13 @@ struct ReferenceWorkspace: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
     @ObservedObject var model: ReferenceModel
-    let goHome: () -> Void
+    let goHome: (() -> Void)?
     var openPDF: (URL, Int) -> Void = { _, _ in }
     @StateObject private var state = Presentation()
     @StateObject private var remarkable = RemarkableExtensionModel()
     @StateObject private var zotero = ZoteroExtensionModel()
     @State private var showRemarkable = false
+    @State private var enableEdits = false
     @AppStorage(RemarkableExtensionAccess.enabledKey) private var remarkableEnabled = false
     private final class Presentation: ObservableObject {
         @Published var paneReset = UUID()
@@ -56,8 +57,11 @@ struct ReferenceWorkspace: View {
     private var toolbar: some View {
         let hasRecords = model.hasActiveLibraryRecords
         return HStack(spacing: RemileControl.spacing) {
-            WorkspaceBackButton(title: "Back to Home", action: goHome)
+            if let goHome { WorkspaceBackButton(title: "Back to Home", action: goHome) }
             Text("Reference").font(RemileType.heading)
+            if model.repository.isReadOnly {
+                Button("Edit on This Mac…") { enableEdits = true }.remileHelp("Enable editing for this shared Reference library")
+            }
             Spacer()
             Menu {
                 if model.libraries.first(where: { $0.id == model.selectedLibrary })?.source == "remarkable" {
@@ -106,7 +110,6 @@ struct ReferenceWorkspace: View {
                     Button("Cancel") { remarkable.cancel(); zotero.cancel() }
                 }.padding(8).background(RemileStyle.editorBar)
             }
-            if model.busy { ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(8) }
             if let notice = model.notice {
                 HStack { Text(notice).font(RemileType.caption); Spacer(); Button("Dismiss") { model.notice = nil } }.padding(10)
             }
@@ -116,6 +119,16 @@ struct ReferenceWorkspace: View {
         }.focusedSceneValue(\.workspaceActions, WorkspaceActions(restorePanes: { state.paneReset = UUID() }))
         .font(RemileType.control).background(RemileStyle.background).tint(RemileStyle.accent)
             .overlay(Color.black.opacity(draggingFiles ? 0.10 : 0).allowsHitTesting(false))
+            .overlay(alignment: .bottomTrailing) {
+                if model.busy || model.openingAttachment {
+                    DeferredProgress {
+                        ProgressView(model.openingAttachment ? "Opening PDF…" : "Updating Reference…")
+                            .controlSize(.small).padding(10)
+                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: RemileRadius.control))
+                            .padding(12)
+                    }.allowsHitTesting(false)
+                }
+            }
             .animation(reduceMotion ? nil : RemileMotion.feedback, value: draggingFiles)
             .onDrop(of: [UTType.fileURL.identifier], isTargeted: $state.windowTarget) { receive($0) }
             .onChange(of: remarkable.error) { _, error in
@@ -129,6 +142,12 @@ struct ReferenceWorkspace: View {
             .onChange(of: savedWidths) { state.widths = ReferenceColumnWidths.decode(savedWidths) }
             .onAppear { ReferenceColumn.applyDefaults(); if !libraryDefaultApplied { libraryExpanded = true; libraryDefaultApplied = true } }
             .task(id: state.storageID) { await model.watch() }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                Task { await model.reloadIfChanged() }
+            }
+            .confirmationDialog("Edit this shared library?", isPresented: $enableEdits) {
+                Button("Enable Editing") { Task { await model.allowEditsOnThisMac() } }
+            } message: { Text("Wait for folder sync to finish and edit from one Mac at a time.") }
             .onReceive(NotificationCenter.default.publisher(for: StoragePaths.changed)) { _ in state.storageID = UUID(); model.load() }
             .animation(reduceMotion ? nil : RemileMotion.disclosure, value: libraryExpanded)
             .animation(reduceMotion ? nil : RemileMotion.disclosure, value: harbourExpanded)
@@ -228,7 +247,7 @@ struct ReferenceWorkspace: View {
         return VStack(spacing: 0) {
             GeometryReader { available in
             let harbourWidth = max(0, available.size.width - 40)
-            let harbourHeight = min(harbourWidth, max(0, available.size.height / 2 - 64))
+            let harbourHeight = min(170, harbourWidth, max(0, available.size.height / 2 - 64))
             VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
@@ -293,7 +312,7 @@ struct ReferenceWorkspace: View {
             }
             }
             Divider()
-            EditorSidebarFooter(compact: libraryExpanded || harbourExpanded, title: "Settings") { state.settings.toggle() }
+            EditorSidebarFooter(title: "Settings") { state.settings.toggle() }
                 .accessibilityLabel("Reference settings").remileHelp("Reference settings")
                 .popover(isPresented: $state.settings, arrowEdge: .trailing) { ReferenceSettings() }
         }.frame(maxWidth: .infinity, maxHeight: .infinity).background(RemileStyle.sidebar)
@@ -329,11 +348,10 @@ struct ReferenceWorkspace: View {
         }.buttonStyle(.plain).accessibilityAction(named: "Rename") { renameLibrary(library) }
         }
         }.contextMenu {
-            Button("Add library…", systemImage: "folder.badge.plus") { addLibrary() }
-            if library.parentID == nil { Button("Add collection…", systemImage: "folder.badge.plus") { addLibrary(parent: library.id) } }
             Button("Rename…", systemImage: "square.and.pencil") { renameLibrary(library) }
-            Divider()
+            if library.parentID == nil { Button("Add collection…", systemImage: "folder.badge.plus") { addLibrary(parent: library.id) } }
             if library.source == "remarkable" {
+                Divider()
                 Button("Update library") { remarkable.updateLibrary(library, python: RemarkableRuntime.python, to: model) }.disabled((count == 0 && library.remarkableFolders?.isEmpty != false) || library.remarkableFolders?.isEmpty == true || remarkable.busy || zotero.busy || !remarkableEnabled)
                 Button("Choose folders…") { showRemarkable = true }.disabled(!remarkableEnabled || remarkable.busy)
                 if library.remarkableFolders?.isEmpty == false {
@@ -341,18 +359,20 @@ struct ReferenceWorkspace: View {
                 }
                 Button("Connect to Libraries…") { state.connectingLibrary = library }.disabled(count == 0)
             } else if library.importedZoteroScope != nil {
+                Divider()
                 Button("Update library") { zotero.updateLibrary(library, to: model) }.disabled(zotero.busy || remarkable.busy)
             }
+            Divider()
+            Button("Copy as BibTeX", systemImage: "doc.on.clipboard") {
+                model.copy(model.contents(library.id).filter { $0.trashed == nil })
+            }.disabled(count == 0)
+            Button("Export as BibTeX…", systemImage: "square.and.arrow.up") {
+                model.export(model.contents(library.id).filter { $0.trashed == nil })
+            }.disabled(count == 0)
             Button(library.parentID == nil ? "Copy library ID" : "Copy collection ID") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(library.id.uuidString, forType: .string)
             }
-            Button("Copy library as BibTeX", systemImage: "doc.on.clipboard") {
-                model.copy(model.contents(library.id).filter { $0.trashed == nil })
-            }.disabled(count == 0)
-            Button("Export library as BibTeX…", systemImage: "square.and.arrow.up") {
-                model.export(model.contents(library.id).filter { $0.trashed == nil })
-            }.disabled(count == 0)
             Divider()
             Button(library.parentID == nil ? "Delete library…" : "Delete collection…", systemImage: "trash", role: .destructive) { state.deletingLibrary = library }
         }.disabled(model.busy)
@@ -421,9 +441,6 @@ struct ReferenceWorkspace: View {
         guard !model.busy else { return nil }
         let menu = NSMenu()
         let chosen = model.contextRecords(record)
-        ReferenceContextMenu.add("Copy BibTeX", to: menu, symbol: "doc.on.clipboard") { model.copy(chosen) }
-        ReferenceContextMenu.add("Export BibTeX…", to: menu, symbol: "square.and.arrow.up") { model.export(chosen) }
-        menu.addItem(.separator())
         if model.showingTrash || record.trashed != nil {
             if chosen.count == 1 {
                 ReferenceContextMenu.add("Restore", to: menu, symbol: "arrow.uturn.backward") {
@@ -433,15 +450,26 @@ struct ReferenceWorkspace: View {
                         model.trash(record, restore: true)
                     }
                 }
+                menu.addItem(.separator())
             }
+            addBibTeXActions(chosen, to: menu)
             return menu
+        }
+        if chosen.count == 1 {
+            addReadActions(record, to: menu)
+            menu.addItem(.separator())
+        }
+        addBibTeXActions(chosen, to: menu)
+        menu.addItem(.separator())
+        if chosen.count == 1 {
+            ReferenceContextMenu.add("Edit…", to: menu, symbol: "square.and.pencil") { model.error = nil; state.editor = Entry(record: record) }
         }
         ReferenceContextMenu.add("Update metadata…", to: menu, symbol: "arrow.triangle.2.circlepath") {
             model.error = nil
             state.metadata = MetadataSelection(records: chosen)
         }
         if chosen.count == 1 {
-            addSingleReferenceActions(record, to: menu)
+            addReferenceManagement(record, to: menu)
         } else {
             if let records = model.selectedDuplicates(record) {
                 ReferenceContextMenu.add("Merge selected…", to: menu, symbol: "square.stack") { state.duplicateReview = DuplicateGroup(records: records) }
@@ -451,32 +479,56 @@ struct ReferenceWorkspace: View {
         return menu
     }
 
-    private func addSingleReferenceActions(_ record: ReferenceRecord, to menu: NSMenu) {
-        ReferenceContextMenu.add("Edit…", to: menu, symbol: "square.and.pencil") { model.error = nil; state.editor = Entry(record: record) }
-        ReferenceContextMenu.submenu("PDF", in: menu) { pdf in
-            ReferenceContextMenu.add("Find a paper…", to: pdf, symbol: "doc.text.magnifyingglass") { model.error = nil; state.paperTarget = record; state.paperSearch = true }
-            ReferenceContextMenu.add("Attach PDF…", to: pdf, symbol: "paperclip") { model.chooseFiles(target: record) }
-            if !record.attachments.isEmpty {
-                ReferenceContextMenu.add(record.attachments.count == 1 ? "Remove attachment" : "Remove attachments…", to: pdf, symbol: "paperclip.badge.ellipsis") { removeAttachments(record) }
-            }
+    private func addBibTeXActions(_ records: [ReferenceRecord], to menu: NSMenu) {
+        ReferenceContextMenu.add("Copy BibTeX", to: menu, symbol: "doc.on.clipboard") { model.copy(records) }
+        ReferenceContextMenu.add("Export BibTeX…", to: menu, symbol: "square.and.arrow.up") { model.export(records) }
+    }
+
+    private func addReadActions(_ record: ReferenceRecord, to menu: NSMenu) {
+        func open(_ attachment: ReferenceAttachment) {
+            model.openAttachment(attachment, from: record, page: model.previewPages[attachment.id] ?? 0, openPDF: openPDF)
         }
-        if let attachment = record.attachments.first {
-            if record.attachments.count == 1 {
-                ReferenceContextMenu.add("Reveal in Finder", to: menu, symbol: "folder") { model.revealAttachment(attachment) }
-            } else {
-                ReferenceContextMenu.submenu("Reveal in Finder", in: menu, symbol: "folder") { finder in
-                    for attachment in record.attachments {
-                        ReferenceContextMenu.add(attachment.name, to: finder) { model.revealAttachment(attachment) }
-                    }
+        if record.attachments.count == 1, let attachment = record.attachments.first {
+            ReferenceContextMenu.add("Open PDF", to: menu, symbol: "doc.richtext") { open(attachment) }
+        } else if !record.attachments.isEmpty {
+            ReferenceContextMenu.submenu("Open PDF", in: menu, symbol: "doc.richtext") { pdf in
+                for attachment in record.attachments {
+                    ReferenceContextMenu.add(attachment.name, to: pdf) { open(attachment) }
                 }
             }
         }
         ReferenceContextMenu.add("View source", to: menu, symbol: "doc.text.magnifyingglass") { state.evidence = record }
+        if record.attachments.count == 1, let attachment = record.attachments.first {
+            ReferenceContextMenu.add("Reveal in Finder", to: menu, symbol: "folder") { model.revealAttachment(attachment) }
+        } else if !record.attachments.isEmpty {
+            ReferenceContextMenu.submenu("Reveal in Finder", in: menu, symbol: "folder") { finder in
+                for attachment in record.attachments {
+                    ReferenceContextMenu.add(attachment.name, to: finder) { model.revealAttachment(attachment) }
+                }
+            }
+        }
+    }
+
+    private func addReferenceManagement(_ record: ReferenceRecord, to menu: NSMenu) {
+        ReferenceContextMenu.submenu("PDF", in: menu) { pdf in
+            ReferenceContextMenu.add("Find a paper…", to: pdf, symbol: "doc.text.magnifyingglass") { model.error = nil; state.paperTarget = record; state.paperSearch = true }
+            ReferenceContextMenu.add("Attach PDF…", to: pdf, symbol: "paperclip") { model.chooseFiles(target: record) }
+            if !record.attachments.isEmpty {
+                pdf.addItem(.separator())
+                ReferenceContextMenu.add(record.attachments.count == 1 ? "Remove attachment" : "Remove attachments…", to: pdf, symbol: "paperclip.badge.ellipsis") { removeAttachments(record) }
+            }
+        }
+        if let ids = model.duplicates[record.id] {
+            ReferenceContextMenu.add("Review duplicates…", to: menu, symbol: "square.stack") {
+                state.duplicateReview = DuplicateGroup(records: model.records.filter { ids.contains($0.id) })
+            }
+        }
+        menu.addItem(.separator())
         ReferenceContextMenu.add("Duplicate", to: menu, symbol: "plus.square.on.square") { model.duplicate(record) }
         let libraries = model.activeLibraries
         let destinations = libraries.filter { $0.parentID == nil && $0.id != record.library }
         if !destinations.isEmpty {
-            ReferenceContextMenu.submenu("Add to library", in: menu) { destination in
+            ReferenceContextMenu.submenu("Copy to library", in: menu) { destination in
                 for library in destinations {
                     ReferenceContextMenu.add(library.name, to: destination) { model.duplicate(record, to: library.id) }
                 }
@@ -489,11 +541,6 @@ struct ReferenceWorkspace: View {
                 for collection in collections {
                     ReferenceContextMenu.add(collection.name, to: destination) { model.move(record, to: collection.id) }
                 }
-            }
-        }
-        if let ids = model.duplicates[record.id] {
-            ReferenceContextMenu.add("Review duplicates…", to: menu, symbol: "square.stack") {
-                state.duplicateReview = DuplicateGroup(records: model.records.filter { ids.contains($0.id) })
             }
         }
         menu.addItem(.separator())

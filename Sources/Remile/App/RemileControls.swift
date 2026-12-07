@@ -38,6 +38,23 @@ struct RemileActionStyle: ButtonStyle {
     }
 }
 
+/// Fast operations do not flash an activity indicator.
+struct DeferredProgress<Content: View>: View {
+    @State private var visible = false
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        Group {
+            if visible { content() }
+        }.task {
+            do {
+                try await Task.sleep(for: .milliseconds(350))
+                visible = true
+            } catch {}
+        }
+    }
+}
+
 /// A short, mutually exclusive choice. Real buttons retain focus, keyboard and accessibility support.
 struct RemileSegmentedControl<Selection: Hashable>: View {
     let title: String

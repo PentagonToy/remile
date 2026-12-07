@@ -1,16 +1,16 @@
 import AppKit
 
-/// The default follows the app appearance. Paper stays softly white.
+/// The default follows the app appearance. Paper keeps a warm light background.
 enum TeXEditorTheme: String, CaseIterable {
     case remile = "remile.", paper = "Paper"
     var title: String { self == .remile ? "Default" : "Paper" }
     struct Palette { let background: NSColor; let ink: NSColor; let command: NSColor; let comment: NSColor; let punctuation: NSColor }
     var palette: Palette {
-        let light = Palette(background: RemileStyle.paper, ink: RemileStyle.slate,
+        let light = Palette(background: RemileStyle.canvas(dark: false), ink: RemileStyle.text(dark: false),
                             command: NSColor(srgbRed: 0.20, green: 0.35, blue: 0.58, alpha: 1),
                             comment: NSColor(srgbRed: 0.29, green: 0.45, blue: 0.36, alpha: 1), punctuation: RemileStyle.gold)
-        if self == .paper { return Palette(background: RemileStyle.paper.blended(withFraction: 0.7, of: .white)!, ink: light.ink, command: light.command, comment: light.comment, punctuation: light.punctuation) }
-        let dark = Palette(background: RemileStyle.slate, ink: RemileStyle.ivory,
+        if self == .paper { return Palette(background: RemileStyle.paper, ink: light.ink, command: light.command, comment: light.comment, punctuation: light.punctuation) }
+        let dark = Palette(background: RemileStyle.canvas(dark: true), ink: RemileStyle.text(dark: true),
                            command: NSColor(srgbRed: 0.62, green: 0.75, blue: 0.96, alpha: 1),
                            comment: RemileStyle.sage, punctuation: RemileStyle.amber)
         func adaptive(_ key: KeyPath<Palette, NSColor>) -> NSColor {

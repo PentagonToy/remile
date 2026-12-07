@@ -3,12 +3,6 @@
   "format": "Native SF Symbols names; resolve on the target macOS, do not redistribute Apple artwork.",
   "symbols": [
     {
-      "name": "airplane",
-      "sources": [
-        "Sources/Remile/App/NetworkAccessControls.swift"
-      ]
-    },
-    {
       "name": "apple.intelligence",
       "sources": [
         "Sources/Remile/Assistant/AIControls.swift"
@@ -61,8 +55,7 @@
     {
       "name": "arrow.triangle.2.circlepath",
       "sources": [
-        "Sources/Remile/Overleaf/OverleafViews.swift",
-        "Sources/Remile/Reference/ReferenceWorkspace.swift"
+        "Sources/Remile/Overleaf/OverleafViews.swift"
       ]
     },
     {
@@ -122,7 +115,7 @@
     {
       "name": "book.closed",
       "sources": [
-        "Sources/Remile/Home/HomeWorkspace.swift",
+        "Sources/Remile/Home/WorkspaceNavigation.swift",
         "Sources/Remile/Reference/ReferenceKind.swift"
       ]
     },
@@ -130,7 +123,6 @@
       "name": "books.vertical",
       "sources": [
         "Sources/Remile/App/WorkspaceCommands.swift",
-        "Sources/Remile/Home/HomeWorkspace.swift",
         "Sources/Remile/Overleaf/OverleafLibraryWorkspace.swift",
         "Sources/Remile/Reference/ReferencePicker.swift",
         "Sources/Remile/Reference/ReferenceWorkspace.swift"
@@ -159,6 +151,7 @@
     {
       "name": "checkmark.circle",
       "sources": [
+        "Sources/Remile/App/RemileApp.swift",
         "Sources/Remile/Assistant/ChatGPTSettings.swift",
         "Sources/Remile/Convert/ConvertWorkspace.swift",
         "Sources/Remile/LaTeX/TeXSetupGuide.swift",
@@ -180,11 +173,15 @@
       ]
     },
     {
+      "name": "checkmark.icloud",
+      "sources": [
+        "Sources/Remile/Overleaf/OverleafViews.swift"
+      ]
+    },
+    {
       "name": "chevron.down",
       "sources": [
         "Sources/Remile/Home/CombineWorkspace.swift",
-        "Sources/Remile/Home/HomeWorkspace.swift",
-        "Sources/Remile/LaTeX/TeXProjectSidebar.swift",
         "Sources/Remile/LaTeX/TeXWorkspace.swift",
         "Sources/Remile/Markdown/EditorFind.swift",
         "Sources/Remile/PDF/PDFWorkspace.swift",
@@ -210,8 +207,6 @@
       "sources": [
         "Sources/Remile/Assistant/AIControls.swift",
         "Sources/Remile/Convert/ConvertWorkspace.swift",
-        "Sources/Remile/Home/HomeWorkspace.swift",
-        "Sources/Remile/LaTeX/TeXProjectSidebar.swift",
         "Sources/Remile/Reference/ReferenceCleanupReview.swift",
         "Sources/Remile/Reference/ReferencePreview.swift",
         "Sources/Remile/Search/LibrarySearchView.swift"
@@ -260,14 +255,9 @@
       ]
     },
     {
-      "name": "clock.badge.xmark",
-      "sources": [
-        "Sources/Remile/Home/HomeWorkspace.swift"
-      ]
-    },
-    {
       "name": "cloud",
       "sources": [
+        "Sources/Remile/LaTeX/TeXWorkspace.swift",
         "Sources/Remile/Overleaf/OverleafLibraryWorkspace.swift"
       ]
     },
@@ -282,7 +272,6 @@
     {
       "name": "doc.badge.plus",
       "sources": [
-        "Sources/Remile/Home/HomeWorkspace.swift",
         "Sources/Remile/PDF/PDFWorkspace.swift"
       ]
     },
@@ -312,6 +301,7 @@
       "sources": [
         "Sources/Remile/Convert/ConvertWorkspace.swift",
         "Sources/Remile/Home/CombineWorkspace.swift",
+        "Sources/Remile/Home/WorkspaceNavigation.swift",
         "Sources/Remile/LaTeX/TeXHistoryPanel.swift",
         "Sources/Remile/LaTeX/TeXWorkspace.swift",
         "Sources/Remile/Reference/ReferenceAttachments.swift",
@@ -324,9 +314,6 @@
       "sources": [
         "Sources/Remile/Convert/ConvertWorkspace.swift",
         "Sources/Remile/Home/CombineWorkspace.swift",
-        "Sources/Remile/Home/HomeWorkspace.swift",
-        "Sources/Remile/Home/RecentReadingRow.swift",
-        "Sources/Remile/LaTeX/TeXProjectSidebar.swift",
         "Sources/Remile/PDF/PDFWorkspace.swift",
         "Sources/Remile/Reference/ReferenceKind.swift",
         "Sources/Remile/Search/SearchCover.swift"
@@ -336,7 +323,6 @@
       "name": "doc.text.magnifyingglass",
       "sources": [
         "Sources/Remile/Reference/ReferencePicker.swift",
-        "Sources/Remile/Reference/ReferenceWorkspace.swift",
         "Sources/Remile/Review/ManuscriptReviewPanel.swift",
         "Sources/Remile/Search/LibrarySearchView.swift",
         "Sources/Remile/Search/SearchPDFPreview.swift"
@@ -346,11 +332,10 @@
       "name": "ellipsis",
       "sources": [
         "Sources/Remile/Extensions/ExtensionsWorkspace.swift",
-        "Sources/Remile/Home/HomeWorkspace.swift",
+        "Sources/Remile/Home/HomeDashboard.swift",
         "Sources/Remile/LaTeX/TeXWorkspace.swift",
         "Sources/Remile/Markdown/MarkdownWorkspace.swift",
         "Sources/Remile/Overleaf/OverleafLibraryWorkspace.swift",
-        "Sources/Remile/Overleaf/OverleafViews.swift",
         "Sources/Remile/PDF/PDFDocumentMenu.swift",
         "Sources/Remile/Reference/ReferencePaperSearch.swift",
         "Sources/Remile/Reference/ReferencePublisherAccess.swift"
@@ -405,8 +390,9 @@
         "Sources/Remile/App/StorageSettings.swift",
         "Sources/Remile/Extensions/RemarkableFolderPicker.swift",
         "Sources/Remile/Extensions/ZoteroExtension.swift",
-        "Sources/Remile/Home/HomeWorkspace.swift",
+        "Sources/Remile/Home/HomeDashboard.swift",
         "Sources/Remile/LaTeX/TeXFileTree.swift",
+        "Sources/Remile/Overleaf/OverleafLibraryWorkspace.swift",
         "Sources/Remile/Reference/ReferenceWorkspace.swift",
         "Sources/Remile/Search/LibraryManager.swift",
         "Sources/Remile/Search/LibrarySearchView.swift",
@@ -421,16 +407,10 @@
       ]
     },
     {
-      "name": "folder.fill",
-      "sources": [
-        "Sources/Remile/Overleaf/OverleafLibraryWorkspace.swift"
-      ]
-    },
-    {
       "name": "gearshape",
       "sources": [
-        "Sources/Remile/App/EditorSidebarBrand.swift",
-        "Sources/Remile/Home/HomeWorkspace.swift",
+        "Sources/Remile/App/RemileBrandCard.swift",
+        "Sources/Remile/Home/WorkspaceNavigation.swift",
         "Sources/Remile/Search/LibrarySearchView.swift"
       ]
     },
@@ -454,9 +434,22 @@
       ]
     },
     {
-      "name": "house",
+      "name": "icloud",
       "sources": [
-        "Sources/Remile/Home/HomeWorkspace.swift"
+        "Sources/Remile/App/StorageSetup.swift",
+        "Sources/Remile/Overleaf/OverleafViews.swift"
+      ]
+    },
+    {
+      "name": "icloud.and.arrow.down",
+      "sources": [
+        "Sources/Remile/Reference/ReferencePreview.swift"
+      ]
+    },
+    {
+      "name": "icloud.slash",
+      "sources": [
+        "Sources/Remile/Overleaf/OverleafViews.swift"
       ]
     },
     {
@@ -485,15 +478,15 @@
       ]
     },
     {
-      "name": "leaf",
+      "name": "laptopcomputer",
       "sources": [
-        "Sources/Remile/Home/EditorButtons.swift"
+        "Sources/Remile/App/StorageSetup.swift"
       ]
     },
     {
-      "name": "leaf.fill",
+      "name": "leaf",
       "sources": [
-        "Sources/Remile/Home/RecentReadingRow.swift"
+        "Sources/Remile/Home/EditorButtons.swift"
       ]
     },
     {
@@ -549,7 +542,8 @@
     {
       "name": "magnifyingglass",
       "sources": [
-        "Sources/Remile/Home/HomeWorkspace.swift",
+        "Sources/Remile/Home/HomeDashboard.swift",
+        "Sources/Remile/LaTeX/TeXProjectSidebar.swift",
         "Sources/Remile/Markdown/MarkdownWorkspace.swift",
         "Sources/Remile/PDF/PDFWorkspace.swift",
         "Sources/Remile/Search/LibrarySearchView.swift"
@@ -592,14 +586,7 @@
       "name": "paperclip",
       "sources": [
         "Sources/Remile/Reference/ReferencePaperSearch.swift",
-        "Sources/Remile/Reference/ReferencePreview.swift",
-        "Sources/Remile/Reference/ReferenceWorkspace.swift"
-      ]
-    },
-    {
-      "name": "paperclip.badge.ellipsis",
-      "sources": [
-        "Sources/Remile/Reference/ReferenceWorkspace.swift"
+        "Sources/Remile/Reference/ReferencePreview.swift"
       ]
     },
     {
@@ -642,18 +629,6 @@
         "Sources/Remile/PDF/PDFDocumentTabs.swift",
         "Sources/Remile/Reference/ReferenceWorkspace.swift",
         "Sources/Remile/Writer/WriterWorkspace.swift"
-      ]
-    },
-    {
-      "name": "plus.square.on.square",
-      "sources": [
-        "Sources/Remile/Reference/ReferenceWorkspace.swift"
-      ]
-    },
-    {
-      "name": "puzzlepiece.extension",
-      "sources": [
-        "Sources/Remile/Home/HomeWorkspace.swift"
       ]
     },
     {
@@ -757,7 +732,7 @@
     {
       "name": "square.and.pencil",
       "sources": [
-        "Sources/Remile/Home/HomeWorkspace.swift",
+        "Sources/Remile/Home/WorkspaceNavigation.swift",
         "Sources/Remile/PDF/PDFWorkspace.swift",
         "Sources/Remile/Reference/ReferenceWorkspace.swift"
       ]
@@ -770,16 +745,9 @@
       ]
     },
     {
-      "name": "square.stack",
-      "sources": [
-        "Sources/Remile/Reference/ReferenceWorkspace.swift"
-      ]
-    },
-    {
       "name": "square.stack.3d.up",
       "sources": [
-        "Sources/Remile/LaTeX/TeXFileTree.swift",
-        "Sources/Remile/LaTeX/TeXProjectSidebar.swift"
+        "Sources/Remile/LaTeX/TeXFileTree.swift"
       ]
     },
     {
@@ -798,12 +766,6 @@
       "name": "terminal",
       "sources": [
         "Sources/Remile/LaTeX/TeXWorkspace.swift"
-      ]
-    },
-    {
-      "name": "text.alignleft",
-      "sources": [
-        "Sources/Remile/Home/HomeWorkspace.swift"
       ]
     },
     {
@@ -870,8 +832,7 @@
     {
       "name": "tray.and.arrow.up",
       "sources": [
-        "Sources/Remile/App/RemileControls.swift",
-        "Sources/Remile/LaTeX/TeXProjectSidebar.swift"
+        "Sources/Remile/App/RemileControls.swift"
       ]
     },
     {
@@ -908,6 +869,8 @@
     {
       "name": "xmark.circle.fill",
       "sources": [
+        "Sources/Remile/Home/HomeDashboard.swift",
+        "Sources/Remile/LaTeX/TeXProjectSidebar.swift",
         "Sources/Remile/PDF/PDFWorkspace.swift",
         "Sources/Remile/Search/LibrarySearchView.swift"
       ]

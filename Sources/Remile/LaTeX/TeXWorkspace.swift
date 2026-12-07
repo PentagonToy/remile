@@ -4,14 +4,19 @@ import PDFKit
 struct TeXWorkspace: View {
     @ObservedObject var project: TeXProject
     let close: () -> Void
+    let backTitle: String
     var title = "LaTeX"
     var projectTags: [OverleafWebClient.Tag] = []
     var freeOverleaf = false
     var overleafConnection: OverleafConnection?
+    let overleafLibrary: OverleafLibrary?
+    let connectionFailed: () -> Void
+    let windowTitleChanged: (String) -> Void
     var reviewArchiveChanged: (OverleafThreadArchive) -> Void = { _ in }
-    @MainActor init(project: TeXProject, close: @escaping () -> Void, title: String = "LaTeX", projectTags: [OverleafWebClient.Tag] = [], freeOverleaf: Bool = false, overleafConnection: OverleafConnection? = nil, previewCanvas: PDFCanvasReuse<TeXPreviewPDFView>? = nil, reviewArchiveChanged: @escaping (OverleafThreadArchive) -> Void = { _ in }) {
-        self.project = project; self.close = close; self.title = title; self.projectTags = projectTags
+    @MainActor init(project: TeXProject, close: @escaping () -> Void, backTitle: String = "Back to workspace", title: String = "LaTeX", projectTags: [OverleafWebClient.Tag] = [], freeOverleaf: Bool = false, overleafConnection: OverleafConnection? = nil, overleafLibrary: OverleafLibrary? = nil, previewCanvas: PDFCanvasReuse<TeXPreviewPDFView>? = nil, connectionFailed: @escaping () -> Void = {}, windowTitleChanged: @escaping (String) -> Void = { _ in }, reviewArchiveChanged: @escaping (OverleafThreadArchive) -> Void = { _ in }) {
+        self.project = project; self.close = close; self.backTitle = backTitle; self.title = title; self.projectTags = projectTags
         self.freeOverleaf = freeOverleaf; self.overleafConnection = overleafConnection; self.reviewArchiveChanged = reviewArchiveChanged
+        self.overleafLibrary = overleafLibrary; self.connectionFailed = connectionFailed; self.windowTitleChanged = windowTitleChanged
         self._editor = StateObject(wrappedValue: project.sourceEditor)
         self._preview = StateObject(wrappedValue: TeXPDFController(canvas: previewCanvas))
     }
@@ -23,6 +28,7 @@ struct TeXWorkspace: View {
     @StateObject private var presentation = Presentation()
     private final class Presentation: ObservableObject {
         @Published var paneReset = UUID(); @Published var evidence: ReferenceRecord?; @Published var references = false; @Published var review = false; @Published var writingTool: EditorToolsPanel.Tool?; @Published var notice = false; @Published var renameProject = false; @Published var renameSource = false; @Published var files = false; @Published var pane = "Source" }
+    @Environment(\.workspaceForeground) private var workspaceForeground
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("latex.fontSize") private var fontSize = 17
     @AppStorage(TeXMathPreviewState.preference) private var equationPreview = true
@@ -43,8 +49,9 @@ struct TeXWorkspace: View {
                     presentation.review = false; presentation.files = true; presentation.paneReset = UUID()
                 }
             }
-        }.focusedSceneValue(\.workspaceActions, WorkspaceActions(ask: { project.showsAssistant.toggle() }, references: { presentation.references = true }, restorePanes: { presentation.paneReset = UUID() }, logs: toggleLogs, find: { presentation.pane = "Source"; editor.find($0) }, complete: { presentation.pane = "Source"; editor.complete() }, nextTab: project.openFiles.count > 1 ? { project.cycleFileTab(forward: true) } : nil, previousTab: project.openFiles.count > 1 ? { project.cycleFileTab(forward: false) } : nil))
-        .font(RemileType.control).background(RemileStyle.background).navigationTitle(project.displayName + (project.dirty ? " •" : ""))
+        }.focusedSceneValue(\.workspaceActions, workspaceForeground ? WorkspaceActions(ask: { project.showsAssistant.toggle() }, references: { presentation.references = true }, restorePanes: { presentation.paneReset = UUID() }, logs: toggleLogs, find: { presentation.pane = "Source"; editor.find($0) }, complete: { presentation.pane = "Source"; editor.complete() }, nextTab: project.openFiles.count > 1 ? { project.cycleFileTab(forward: true) } : nil, previousTab: project.openFiles.count > 1 ? { project.cycleFileTab(forward: false) } : nil) : nil)
+        .font(RemileType.control).background(RemileStyle.background)
+        .onChange(of: project.displayName + (project.dirty ? " •" : ""), initial: true) { _, title in windowTitleChanged(title) }
     }
     private var workspaceContent: some View {
         ReaderSplit(side: .trailing, isPresented: project.showsAssistant, animatesResizing: false, initial: 330, minimum: 240, maximum: 420, minimumContent: 400, preferPaneWhenNarrow: true, label: "LaTeX Ask", revealToken: presentation.paneReset.uuidString, pane: {
@@ -247,13 +254,16 @@ struct TeXWorkspace: View {
     private var toolbar: some View {
         VStack(spacing: 2) {
             GeometryReader { geometry in
+            let compactNavigation = geometry.size.width < 720
             ZStack {
             HStack(alignment: .center, spacing: 8) {
-                Button(action: close) { SymbolIcon(systemName: "chevron.left") }.remileHelp("Home")
-                Text(title).font(RemileType.heading).fixedSize()
-                Divider().frame(height: 18)
-                Button { project.goBack() } label: { SymbolIcon(systemName: "arrow.backward") }.disabled(project.backFiles.isEmpty).remileHelp("Return to the previous source location")
-                Button { project.goForward() } label: { SymbolIcon(systemName: "arrow.forward") }.disabled(project.forwardFiles.isEmpty).remileHelp("Go to the next source location")
+                Button(action: close) { SymbolIcon(systemName: "chevron.left") }.remileHelp(backTitle).accessibilityLabel(backTitle)
+                if !compactNavigation {
+                    Text(title).font(RemileType.heading).fixedSize()
+                    Divider().frame(height: 18)
+                    Button { project.goBack() } label: { SymbolIcon(systemName: "arrow.backward") }.disabled(project.backFiles.isEmpty).remileHelp("Return to the previous source location")
+                    Button { project.goForward() } label: { SymbolIcon(systemName: "arrow.forward") }.disabled(project.forwardFiles.isEmpty).remileHelp("Go to the next source location")
+                }
                 if geometry.size.width >= 900 {
                 Button { presentation.writingTool = .focus } label: {
                     SymbolIcon(systemName: "wand.and.stars")
@@ -263,6 +273,11 @@ struct TeXWorkspace: View {
                 Button { project.captureHistory(file: project.selected); project.showsHistory.toggle(); project.showsLog = false; presentation.pane = "Preview" } label: { SymbolIcon(systemName: "clock.arrow.circlepath") }.remileHelp(RemileHints.history(project.showsHistory))
                 } else {
                     Menu {
+                        if compactNavigation {
+                            Button("Previous source location") { project.goBack() }.disabled(project.backFiles.isEmpty)
+                            Button("Next source location") { project.goForward() }.disabled(project.forwardFiles.isEmpty)
+                            Divider()
+                        }
                         Button("Writing tools…") { presentation.writingTool = .focus }
                         Button(showExternalEdits ? "Hide AI and CLI edits" : "Show AI and CLI edits") { showExternalEdits.toggle() }
                         Button("History") { project.captureHistory(file: project.selected); project.showsHistory.toggle(); project.showsLog = false; presentation.pane = "Preview" }
@@ -310,8 +325,11 @@ struct TeXWorkspace: View {
                     SymbolIcon(systemName: "circle.dashed").foregroundStyle(RemileStyle.warning).frame(width: RemileControl.toolHit, height: RemileControl.toolHit)
                         .remileHelp("Source changed. Compile to update the PDF.").accessibilityLabel("PDF needs compiling")
                 }
-                if project.compiling { ProgressView().controlSize(.small).frame(width: RemileControl.toolHit, height: RemileControl.toolHit); Button { project.stop() } label: { SymbolIcon(systemName: "stop.fill") }.accessibilityLabel("Stop compilation").remileHelp("Stop compilation") }
-                else { Button { project.compile(); presentation.pane = "Preview" } label: { HStack(alignment: .center, spacing: 6) { SymbolIcon(systemName: "play.fill").frame(width: 18, height: 20);  }.frame(height: 32).foregroundStyle(RemileStyle.accent) }.accessibilityLabel("Compile PDF").keyboardShortcut(.return, modifiers: [.command]).remileHelp("Compile PDF · ⌘Return") }
+                if let overleafConnection, let overleafLibrary {
+                    OverleafSyncControl(library: overleafLibrary, project: project, connection: overleafConnection,
+                                        compact: geometry.size.width < 900, connectionFailed: connectionFailed)
+                }
+                compileButton(compact: geometry.size.width < 900)
                 compileOptions
             }.frame(height: 32)
 
@@ -319,6 +337,29 @@ struct TeXWorkspace: View {
             }.frame(height: 32)
         }.font(RemileType.control).buttonStyle(RemileToolStyle()).padding(.horizontal, 12).padding(.vertical, 5)
             .sheet(item: $presentation.writingTool) { EditorToolsPanel(project: project, tool: $0) }
+    }
+
+    @ViewBuilder private func compileButton(compact: Bool) -> some View {
+        if project.compiling {
+            ProgressView().controlSize(.small).frame(width: RemileControl.toolHit, height: RemileControl.toolHit)
+                .accessibilityLabel("Compiling PDF")
+            Button { project.stop() } label: { SymbolIcon(systemName: "stop.fill") }
+                .accessibilityLabel("Stop compilation").remileHelp("Stop compilation")
+        } else {
+            Button {
+                project.compile()
+                presentation.pane = "Preview"
+            } label: {
+                HStack(spacing: 5) {
+                    SymbolIcon(systemName: "play.fill")
+                    if !compact { Text("Compile").fixedSize() }
+                }
+            }
+            .buttonStyle(RemileActionStyle(emphasis: .primary))
+            .accessibilityLabel("Compile PDF")
+            .keyboardShortcut(.return, modifiers: [.command])
+            .remileHelp("Compile PDF · ⌘Return")
+        }
     }
 
     private var compileOptions: some View {
@@ -412,7 +453,7 @@ struct TeXSettings: View {
                 RemileSettingsStepper(title: "History comparison", value: $historyMinutes, range: 1...30, formatted: "Every \(historyMinutes) min")
                 Toggle("Tool completion sounds", isOn: $toolSounds)
                 Picker("Source background", selection: $theme) { ForEach(TeXEditorTheme.allCases, id: \.rawValue) { Text($0.title).tag($0.rawValue) } }
-                Toggle("Sidebar artwork", isOn: $sidebarArtwork)
+                Toggle("Workspace artwork", isOn: $sidebarArtwork)
             }
             Section("AI") { AISettingsRow() }
             Section("Typesetting") {

@@ -3,6 +3,30 @@ import XCTest
 @testable import Remile
 
 final class EditorSpellingSuggestionTests: XCTestCase {
+    @MainActor func testSourceMenuKeepsEditingAndSpellingActions() throws {
+        _ = NSApplication.shared
+        let view = MarkdownSourceTextView(frame: .zero)
+        view.string = "An example"
+        let selection = NSRange(location: 3, length: 7)
+        view.setSelectedRange(selection)
+        let nativeItems = [
+            NSMenuItem(title: "Ask Siri", action: nil, keyEquivalent: ""),
+            NSMenuItem(title: "examples", action: #selector(NSTextCheckingController.changeSpelling(_:)), keyEquivalent: "")
+        ]
+        for markdown in [true, false] {
+            view.markdownMode = markdown
+            let menu = view.sourceMenu(near: selection, spelling: nativeItems)
+            XCTAssertEqual(Array(menu.items.filter { !$0.isSeparatorItem }.prefix(4).map(\.title)),
+                           ["examples", "Cut", "Copy", "Paste"])
+            XCTAssertNil(menu.item(withTitle: "Ask Siri"))
+            XCTAssertNil(menu.item(withTitle: "Complete Math Command"))
+            XCTAssertTrue(try XCTUnwrap(menu.item(withTitle: "Copy")).target === view)
+        }
+        view.isEditable = false
+        let menu = view.sourceMenu(near: selection)
+        XCTAssertEqual(menu.items.map(\.title), ["Copy"])
+    }
+
     @MainActor func testShowsCorrectionOnlyForEditableProse() throws {
         _ = NSApplication.shared
         let defaults = UserDefaults.standard

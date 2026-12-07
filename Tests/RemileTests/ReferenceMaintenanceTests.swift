@@ -8,6 +8,8 @@ final class ReferenceMaintenanceTests: XCTestCase {
         let workspace = ReferenceWorkspace(model: ReferenceModel(repository: ReferenceRepository(root: root)), goHome: {})
         var record = ReferenceRecord(fields: ["title": "An example reference"])
         let menu = try XCTUnwrap(workspace.referenceMenu(for: record))
+        XCTAssertNil(menu.item(withTitle: "Open PDF"))
+        XCTAssertEqual(menu.items.last?.title, "Move to Trash")
         let regenerate = try XCTUnwrap(menu.item(withTitle: "Regenerate citation key"))
         XCTAssertNotNil(regenerate.target)
         XCTAssertNotNil(menu.item(withTitle: "Lock citation key"))
@@ -20,6 +22,15 @@ final class ReferenceMaintenanceTests: XCTestCase {
         XCTAssertNil(updated.item(withTitle: "Lock citation key"))
         XCTAssertNotNil(menu.item(withTitle: "Lock citation key"))
         XCTAssertTrue(menu.item(withTitle: "PDF")?.submenu === pdf)
+
+        record.attachments = [.init(name: "Paper.pdf", sha256: "", bytes: 0)]
+        let withPDF = try XCTUnwrap(workspace.referenceMenu(for: record))
+        XCTAssertEqual(withPDF.items.first?.title, "Open PDF")
+        XCTAssertNotNil(withPDF.item(withTitle: "Reveal in Finder")?.target)
+        record.trashed = Date()
+        let trash = try XCTUnwrap(workspace.referenceMenu(for: record))
+        XCTAssertEqual(trash.items.first?.title, "Restore")
+        XCTAssertNil(trash.item(withTitle: "Move to Trash"))
     }
 
     func testMetadataReviewCorrectsExistingFieldsForMatchingDOI() throws {

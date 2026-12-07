@@ -63,8 +63,8 @@ enum EditorBridge {
                             // A pending CLI command may need the first window to finish registering.
                             var home: HomeModel?
                             if let target = request.target {
-                                home = RemileWindows.shared.models.first { $0.automationTarget == target }
-                                if home == nil, currentHome()?.automationTarget == target { home = currentHome() }
+                                home = RemileWindows.shared.models.first { $0.containsAutomationTarget(target) }
+                                if home == nil, currentHome()?.containsAutomationTarget(target) == true { home = currentHome() }
                             } else { home = currentHome() }
                             if home == nil, request.target == nil, request.opensWindow {
                                 home = showHome()
@@ -77,7 +77,7 @@ enum EditorBridge {
                             let response: [String: Any]
                             if request.operation == "overleaf" { response = await OverleafCommands.handle(request, homes: homes, current: currentHome()) }
                             else if request.operation == "read-id" { response = await readByID(request, homes: homes, current: currentHome()) }
-                            else if request.operation == "documents" { response = ["ok": true, "documents": homes.compactMap { $0.automationDescription }] }
+                            else if request.operation == "documents" { response = ["ok": true, "documents": homes.flatMap(\.automationDocuments)] }
                             else if let home { response = await handle(request, home: home) }
                             else if request.target != nil { response = ["ok": false, "error": "The target document is no longer open. Run documents again."] }
                             else { response = ["ok": false, "error": "The document window is not ready. Try again."] }
@@ -115,34 +115,36 @@ enum EditorBridge {
             let document = try LocalDocumentIDs.resolve(id)
             var models = homes
             if let current, !models.contains(where: { $0 === current }) { models.append(current) }
-            let matches = models.filter { model in
-                guard model.page != .writer,
-                      request.target == nil || model.automationTarget == request.target else { return false }
+            typealias Match = (project: TeXProject?, reader: ReadingSession?, target: UUID)
+            let matches = models.flatMap { model -> [Match] in
                 switch document.kind {
                 case .latex:
-                    return model.texProject?.root.resolvingSymlinksInPath().standardizedFileURL.path == document.url.path
+                    guard let project = model.texProject, project.root.resolvingSymlinksInPath().standardizedFileURL.path == document.url.path,
+                          request.target == nil || request.target == project.identity else { return [] }
+                    return [(project, nil, project.identity)]
                 case .markdown:
-                    guard model.texProject == nil, case .markdown = model.reader.document.content else { return false }
-                    return model.reader.url?.resolvingSymlinksInPath().standardizedFileURL.path == document.url.path
+                    return [model.reader, model.libraryReader].compactMap { reader in
+                        guard case .markdown = reader.document.content,
+                              reader.url?.resolvingSymlinksInPath().standardizedFileURL.path == document.url.path,
+                              request.target == nil || request.target == reader.identity else { return nil }
+                        return (nil, reader, reader.identity)
+                    }
                 }
             }
             guard request.target == nil || matches.count == 1 else {
                 throw EditorSourceRead.Failure("The target is not an open session of this document. Run documents again.")
             }
             guard matches.count <= 1 else {
-                throw EditorSourceRead.Failure("This document is open in several windows. Choose --target from documents.")
+                throw EditorSourceRead.Failure("This document is open in several sessions. Choose --target from documents.")
             }
-            let home = matches.first
-            let project = document.kind == .latex ? home?.texProject : nil
+            let match = matches.first
+            let project = match?.project
             let markdown: String?
-            if document.kind == .markdown, let home, case .markdown(let source) = home.reader.document.content {
-                markdown = source
-            } else {
-                markdown = nil
-            }
+            if case .markdown(let source) = match?.reader?.document.content { markdown = source }
+            else { markdown = nil }
             let buffers = project?.buffers ?? [:], main = project?.main
-            let dirty = project?.dirty ?? home?.reader.dirty ?? false
-            let target = home?.automationTarget
+            let dirty = project?.dirty ?? match?.reader?.dirty ?? false
+            let target = match?.target
             var result = try await Task.detached(priority: .utility) {
                 try EditorSourceRead.local(id: id, url: document.url, kind: document.kind, file: request.file,
                                            markdown: markdown, buffers: buffers, main: main, dirty: dirty)
@@ -155,7 +157,7 @@ enum EditorBridge {
     }
 
     @MainActor private static func handle(_ request: Request, home: HomeModel) async -> [String: Any] {
-        if let target = request.target, home.automationTarget != target { return ["ok": false, "error": "The target document changed. Run documents again."] }
+        if let target = request.target, !home.containsAutomationTarget(target) { return ["ok": false, "error": "The target document changed. Run documents again."] }
         if request.operation == "reference-recognise" {
             do {
                 try NetworkAccess.requireOnline()
@@ -176,10 +178,14 @@ enum EditorBridge {
             guard let path = request.file, path.hasPrefix("/"), FileManager.default.fileExists(atPath: path) else { return ["ok": false, "error": "Provide an existing absolute path."] }
             home.open(URL(fileURLWithPath: path)); return ["ok": home.error == nil, "message": home.error ?? "", "opening": home.opening]
         }
-        if request.operation == "save", request.output != nil, home.texProject?.isDraft != true { return ["ok": false, "error": "--output is only supported for a new LaTeX draft."] }
-        if home.page == .writer, let writer = home.writer, ["status", "read", "replace", "save", "export", "writer-view", "writer-page", "writer-object"].contains(request.operation) { return WriterCommands.handle(request, model: writer) }
+        let useLibraryDocument = request.target.map { $0 == home.libraryReader.identity } ?? home.showsLibraryDocument
+        let reader = useLibraryDocument ? home.libraryReader : home.reader
+        let project = useLibraryDocument ? nil : home.texProject
+        if request.operation == "save", request.output != nil, project?.isDraft != true { return ["ok": false, "error": "--output is only supported for a new LaTeX draft."] }
+        if !useLibraryDocument, let writer = home.writer, ["status", "read", "replace", "save", "export", "writer-view", "writer-page", "writer-object"].contains(request.operation) { return WriterCommands.handle(request, model: writer) }
         if request.operation == "status" {
-            return ["ok": true, "projectID": home.automationProjectID, "target": home.automationTarget?.uuidString ?? "", "kind": home.texProject == nil ? "document" : "latex-local", "path": home.texProject?.root.path ?? home.reader.url?.path ?? "", "dirty": home.texProject?.dirty ?? home.reader.dirty, "compiling": home.texProject?.compiling ?? false, "selected": home.texProject?.selected ?? "", "pages": home.texProject?.pdf?.pageCount ?? home.reader.pdfSession?.document?.pageCount ?? 0, "currentPage": home.texProject == nil ? (home.reader.pdfSession?.currentPage ?? 0) : 0, "errors": home.texProject?.diagnostics.filter { $0.severity == .error }.count ?? 0, "warnings": home.texProject?.diagnostics.filter { $0.severity == .warning }.count ?? 0, "historyMinutes": TeXHistory.intervalMinutes, "aiSuggestions": false, "inlineWordCompletion": EditorAssistance.isEnabled, "draft": home.texProject?.isDraft ?? false, "compileCurrent": home.texProject?.outputCurrent ?? false]
+            let target = useLibraryDocument ? reader.identity : home.automationTarget
+            return ["ok": true, "projectID": useLibraryDocument ? "" : home.automationProjectID, "target": target?.uuidString ?? "", "kind": project == nil ? "document" : "latex-local", "path": project?.root.path ?? reader.url?.path ?? "", "dirty": project?.dirty ?? reader.dirty, "compiling": project?.compiling ?? false, "selected": project?.selected ?? "", "pages": project?.pdf?.pageCount ?? reader.pdfSession?.document?.pageCount ?? 0, "currentPage": project == nil ? (reader.pdfSession?.currentPage ?? 0) : 0, "errors": project?.diagnostics.filter { $0.severity == .error }.count ?? 0, "warnings": project?.diagnostics.filter { $0.severity == .warning }.count ?? 0, "historyMinutes": TeXHistory.intervalMinutes, "aiSuggestions": false, "inlineWordCompletion": EditorAssistance.isEnabled, "draft": project?.isDraft ?? false, "compileCurrent": project?.outputCurrent ?? false]
         }
         if request.operation == "library-search" {
             do {
@@ -195,27 +201,27 @@ enum EditorBridge {
         }
         if request.operation == "pdf-read" {
             do {
-                guard home.texProject == nil, let inspect = home.reader.pdfInspection else { return ["ok": false, "error": "Open a PDF in the reader first, or supply an absolute PDF path."] }
+                guard project == nil, let inspect = reader.pdfInspection else { return ["ok": false, "error": "Open a PDF in the reader first, or supply an absolute PDF path."] }
                 var result = try inspect(request.start, request.source, request.output)
-                result["path"] = home.reader.url?.path ?? ""; result["dirty"] = home.reader.dirty
+                result["path"] = reader.url?.path ?? ""; result["dirty"] = reader.dirty
                 return result
             } catch { return ["ok": false, "error": error.localizedDescription] }
         }
         if request.operation == "comments" {
             do {
-                if let root = home.texProject?.root, let project = home.overleaf.connection(for: root) {
+                if let root = project?.root, let project = home.overleaf.connection(for: root) {
                     guard let archive = home.overleaf.comments[project.id] else { return ["ok": false, "error": "Open Review and read this project's comments first."] }
                     return try archive.response(format: PDFCommentExport.format(named: request.kind, output: request.output), output: request.output)
                 }
-                guard home.texProject == nil, case .pdf = home.reader.document.content, let export = home.reader.commentsExport else { return ["ok": false, "error": "Open a PDF to read its comments."] }
+                guard project == nil, case .pdf = reader.document.content, let export = reader.commentsExport else { return ["ok": false, "error": "Open a PDF to read its comments."] }
                 let archive = try export(), format = try PDFCommentExport.format(named: request.kind, output: request.output)
                 return try PDFCommentExport.response(archive, format: format, output: request.output)
             } catch { return ["ok": false, "error": error.localizedDescription] }
         }
-        if home.texProject == nil, home.reader.url != nil, case .markdown(let source) = home.reader.document.content {
-            return await markdown(request, reader: home.reader, source: source)
+        if project == nil, reader.url != nil, case .markdown(let source) = reader.document.content {
+            return await markdown(request, reader: reader, source: source)
         }
-        guard let project = home.texProject else { return ["ok": false, "error": "Open a local LaTeX project first."] }
+        guard let project else { return ["ok": false, "error": "Open a local LaTeX project first."] }
         let file = request.file ?? project.selected
         switch request.operation {
         case "submission-compare":

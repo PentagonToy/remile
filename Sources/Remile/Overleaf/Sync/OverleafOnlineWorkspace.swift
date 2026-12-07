@@ -46,12 +46,6 @@ import SwiftUI
     }
     var connectionRetriesExhausted: Bool { failures >= 3 && !requiresGitReview }
 
-    func finishBeforeOffline() async -> Bool {
-        guard hasUnconfirmedEdits else { return true }
-        guard !loadingRemote, !requiresGitReview, !reviewing else { return false }
-        await retry()
-        return connected && !hasUnconfirmedEdits && issue == nil
-    }
     var automationStatus: [String: Any] {
         let pending = pendingDocumentCount
         return ["transport": "git", "mode": enabled ? "online" : "on-device", "enabled": enabled, "connected": connected, "connecting": connecting,

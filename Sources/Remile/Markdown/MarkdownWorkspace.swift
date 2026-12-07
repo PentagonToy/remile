@@ -22,6 +22,7 @@ struct MarkdownWorkspace: View {
     @AppStorage("markdown.livePreview") private var livePreview = true
     @AppStorage("markdown.fontSize") private var fontSize = 18.0
     @AppStorage("reader.markdownSerif") private var serif = false
+    @Environment(\.workspaceForeground) private var workspaceForeground
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.undoManager) private var undoManager
     init(source: Binding<String>, mode: Mode = .read, fileURL: URL? = nil, session: ReadingSession? = nil) {
@@ -66,7 +67,7 @@ struct MarkdownWorkspace: View {
                 ReaderThemeButton()
             }.font(RemileType.caption).foregroundStyle(.secondary).padding(.horizontal, 12).frame(height: 32).background(RemileStyle.editorBar)
         }
-        .focusedSceneValue(\.workspaceActions, WorkspaceActions(ask: { presentation.ask.toggle() }, references: { presentation.references = true }, restorePanes: { presentation.paneReset = UUID() }, find: find, complete: presentation.mode == .read ? nil : { editor.complete() }))
+        .focusedSceneValue(\.workspaceActions, workspaceForeground ? WorkspaceActions(ask: { presentation.ask.toggle() }, references: { presentation.references = true }, restorePanes: { presentation.paneReset = UUID() }, find: find, complete: presentation.mode == .read ? nil : { editor.complete() }) : nil)
         .sheet(isPresented: $presentation.references) {
             ReferencePicker(format: .markdown, insert: presentation.mode == .read ? nil : { record, _ in
                 guard let view = editor.textView, !view.hasMarkedText(), view.string == source else { throw ReferenceFailure("Open the Markdown editor before inserting a citation.") }
@@ -207,7 +208,7 @@ struct MarkdownWorkspace: View {
             }
             if !presentation.expanded || preview.sections.isEmpty { Spacer(minLength: 0) }
             Divider()
-            EditorSidebarFooter(compact: presentation.expanded, title: "Settings") { presentation.settings = true }.accessibilityLabel("Markdown settings").remileHelp("Markdown settings")
+            EditorSidebarFooter(title: "Settings") { presentation.settings = true }.accessibilityLabel("Markdown settings").remileHelp("Markdown settings")
         }.frame(maxHeight: .infinity, alignment: .top).background(RemileStyle.sidebar)
             .animation(reduceMotion ? nil : RemileMotion.disclosure, value: presentation.expanded)
     }

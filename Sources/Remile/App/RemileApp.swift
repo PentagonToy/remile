@@ -19,7 +19,9 @@ final class RemileDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) { automationTask?.cancel() }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         for home in RemileWindows.shared.models {
-            if home.writer?.confirmLeaving() == false || !home.pdfSearchEditing.confirmLeaving() || home.texProject?.confirmLeaving() == false || !home.reader.confirmLeaving() { return .terminateCancel }
+            if !home.libraryReader.confirmLeaving() || !home.reader.confirmLeaving() ||
+                home.writer?.confirmLeaving() == false || !home.pdfSearchEditing.confirmLeaving() ||
+                home.texProject?.confirmLeaving() == false { return .terminateCancel }
         }
         return .terminateNow
     }
@@ -45,10 +47,15 @@ struct RemileEntry {
     }
 
     @MainActor static func main() {
+        UserDefaults.standard.removeObject(forKey: NetworkAccessGate.preference)
         if CommandLine.arguments.dropFirst().first == "--cli" { exit(EditorCLI.run(Array(CommandLine.arguments.dropFirst(2)))) }
         if AppInstallation.runIfNeeded() { return }
         do { try LegacyMigration.run() }
         catch { let alert = NSAlert(); alert.messageText = "Could not migrate your library"; alert.informativeText = error.localizedDescription + " Your previous data is unchanged."; alert.runModal(); return }
+        if UserDefaults.standard.data(forKey: StoragePaths.pendingFolder)?.isEmpty == false ||
+            UserDefaults.standard.string(forKey: StorageLocation.pendingPreference) != nil {
+            try? StoragePaths.restoreLocalSearch(to: StorageLocation.search)
+        }
         if let change = UserDefaults.standard.data(forKey: StoragePaths.pendingFolder), !change.isEmpty {
             applyStorageChange("remile", keys: [StoragePaths.pendingFolder]) {
                 try StoragePaths.applyPendingFolder()
@@ -130,6 +137,17 @@ private struct RemileCommands: Commands {
 
 private struct HomeCommands: Commands {
     @ObservedObject var model: HomeModel
+    @ObservedObject private var overleaf: OverleafLibrary
+    @ObservedObject private var reader: ReadingSession
+    @ObservedObject private var libraryReader: ReadingSession
+
+    init(model: HomeModel) {
+        self.model = model
+        overleaf = model.overleaf
+        reader = model.reader
+        libraryReader = model.libraryReader
+    }
+
     var body: some Commands {
         CommandGroup(replacing: .help) {
             Button("remile. User Guide") { model.guidePresented = true }
@@ -145,30 +163,49 @@ private struct HomeCommands: Commands {
         }
         CommandGroup(after: .importExport) {
             Button("Convert to PDF…") { model.presentConversion() }
-            Button("Compress PDF…") { model.presentCompression(!model.reader.dirty && model.reader.url?.pathExtension.lowercased() == "pdf" ? model.reader.url : nil) }
+            Button("Compress PDF…") { model.presentCompression(!model.foregroundReader.dirty && model.foregroundReader.url?.pathExtension.lowercased() == "pdf" ? model.foregroundReader.url : nil) }
             Button("Combine PDFs…") { model.create(.combine, open: model.open) }
         }
         CommandGroup(replacing: .printItem) {
-            Button("Print…") { if model.page == .writer { model.writer?.printDocument() } else { NotificationCenter.default.post(name: Notification.Name("remile.print"), object: model.reader) } }.keyboardShortcut("p")
+            Button("Print…") {
+                if model.showsEditor, let writer = model.writer { writer.printDocument() }
+                else { NotificationCenter.default.post(name: Notification.Name("remile.print"), object: model.foregroundReader) }
+            }.keyboardShortcut("p").disabled(!hasReadableDocument)
         }
         CommandGroup(replacing: .saveItem) {
-            Button("Save") { if model.page == .writer { model.writer?.save() } else if let project = model.texProject { project.save() } else { model.reader.save() } }.keyboardShortcut("s")
-            Button(model.page == .writer ? "Save As…" : "Save a Copy…") { if model.page == .writer, let writer = model.writer { writer.saveAs() } else { model.reader.saveCopy() } }.keyboardShortcut("s", modifiers: [.command, .shift]).disabled(model.texProject != nil)
+            Button("Save") {
+                if model.showsEditor, let writer = model.writer { writer.save() }
+                else if model.showsEditor, let project = model.texProject { project.save() }
+                else { model.foregroundReader.save() }
+            }.keyboardShortcut("s").disabled(!model.showsEditor && !model.showsLibraryDocument)
+            Button(model.showsEditor && model.writer != nil ? "Save As…" : "Save a Copy…") {
+                if model.showsEditor, let writer = model.writer { writer.saveAs() }
+                else { model.foregroundReader.saveCopy() }
+            }.keyboardShortcut("s", modifiers: [.command, .shift]).disabled(!hasReadableDocument)
         }
         CommandGroup(after: .saveItem) {
-            Button(model.texProject == nil ? "Close Document" : "Close Tab") {
-                if model.page == .writer { if model.writer?.confirmLeaving() != false { model.writer = nil; model.page = .home } }
-                else if let project = model.texProject { if !project.closeSelectedFileTab() { model.closeTeX() } }
-                else if model.reader.url != nil { model.reader.close() }
+            Button(model.showsEditor && model.texProject != nil ? "Close Tab" : "Close Document") {
+                if model.showsLibraryDocument { model.closeLibraryDocument() }
+                else if model.showsEditor, model.writer != nil { model.closeWriter() }
+                else if model.showsEditor, let project = model.texProject {
+                    if !project.closeSelectedFileTab() { model.closeTeXEditor() }
+                }
+                else if model.showsEditor, model.reader.url != nil { model.reader.close() }
                 else { NSApp.keyWindow?.performClose(nil) }
             }.keyboardShortcut("w")
         }
         CommandGroup(after: .textEditing) {
-            Button("Toggle Comment") { NotificationCenter.default.post(name: Notification.Name("remile.toggleComment"), object: model.texProject) }.keyboardShortcut("/").disabled(model.texProject == nil)
+            Button("Toggle Comment") { NotificationCenter.default.post(name: Notification.Name("remile.toggleComment"), object: model.texProject) }
+                .keyboardShortcut("/").disabled(!model.showsEditor || model.texProject == nil)
         }
         CommandGroup(after: .newItem) {
-            Button("Home") { guard model.closeTeX(), model.reader.close() else { return }; model.page = .home }.keyboardShortcut("h", modifiers: [.command, .shift])
-            Button("Search Library") { guard model.closeTeX(), model.reader.close() else { return }; model.page = .search }.keyboardShortcut("f", modifiers: [.command, .shift])
+            Button("Home") { model.showWorkspace(.home) }.keyboardShortcut("h", modifiers: [.command, .shift])
+            Button("Search Library") { model.showWorkspace(.search) }.keyboardShortcut("f", modifiers: [.command, .shift])
         }
     }
+
+    private var hasReadableDocument: Bool {
+        model.showsLibraryDocument || (model.showsEditor && (model.writer != nil || model.reader.url != nil))
+    }
+
 }

@@ -4,18 +4,18 @@ remile checks Overleaf before opening an editor. Git fetches missing data and re
 
 | If you see | What to do |
 | --- | --- |
-| **Saved** | Keep working. Hover to see when Overleaf last confirmed a sync. |
-| **Offline** or **Sync delayed** | Wait for sync to resume before editing. |
-| **Couldn’t save** | Hover over the message to see why the local save failed. |
-| **Review needed** | Open **Review changes**. remile keeps recovery copies when it cannot merge safely. |
+| Cloud with a check mark | Hover to see when Overleaf last confirmed a sync. |
+| **Offline** | Wait for the connection to return. |
+| Warning icon | Hover to see why sync paused or why a local save failed. |
+| **Review changes** | Compare versions. remile keeps recovery copies when it cannot merge safely. |
 
 ## When changes sync
 
-remile queues edits after five seconds of quiet or twenty seconds of continuous typing. Automatic requests stay at least fifteen seconds apart. Open, idle projects check for changes every thirty to sixty seconds. Recent remote edits keep that interval at fifteen seconds for two minutes. Hidden workspaces pause automatic checks. Use **Sync now** for an immediate check.
+remile queues edits after five seconds of quiet or twenty seconds of continuous typing. Automatic requests stay at least fifteen seconds apart. Open, idle projects check for changes every thirty to sixty seconds. Recent remote edits keep that interval at fifteen seconds for two minutes. Projects in another window pause automatic checks. An editor that stays open while you browse in the same window keeps syncing. For an immediate check, choose **Sync now** from the sync control beside **Compile**.
 
 Connection failures trigger retries. Rate limits pause automatic attempts for at least five minutes. Reconnecting brings network retries forward while respecting the server cooldown.
 
-After repeated failures, you can wait or return to your workspace if your edits have synced. If Overleaf is still waiting for edits, remile keeps the project open. The **Work offline** toolbar button asks before closing Overleaf and waits for pending edits to be confirmed.
+If the connection drops, the project stays open while remile retries. You can continue working in another workspace and return to the project from the navigation bar.
 
 ## If work is interrupted
 

@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import SwiftUI
 import XCTest
 @testable import Remile
@@ -106,6 +107,135 @@ final class StorageLocationsTests: XCTestCase {
         try StoragePaths.applyPendingFolder(defaults: defaults)
         XCTAssertEqual(StoragePaths.reference(defaults: defaults), library.resolvingSymlinksInPath())
         XCTAssertTrue(StoragePaths.isReadOnly(StoragePaths.reference(defaults: defaults), defaults: defaults))
+    }
+
+    func testICloudConnectsExistingStorageWithoutWaitingForRelaunch() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let shared = root.appendingPathComponent("remile")
+        let storage = shared.appendingPathComponent("remile-storage")
+        let library = shared.appendingPathComponent("remile-reference")
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data(#"{"schema":1}"#.utf8).write(to: storage.appendingPathComponent("remile-storage.json"))
+        try Data(#"{"schema":1,"records":[]}"#.utf8).write(to: library.appendingPathComponent("library.json"))
+        let suite = "remile.test.storage." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        XCTAssertTrue(StorageFolderPicker.shouldOfferSetup(defaults: defaults))
+        try StoragePaths.useICloudDrive(root, defaults: defaults)
+        XCTAssertFalse(StorageFolderPicker.shouldOfferSetup(defaults: defaults))
+        XCTAssertNil(defaults.data(forKey: StoragePaths.pendingFolder))
+        try StoragePaths.useICloudDrive(root, defaults: defaults)
+        XCTAssertEqual(StoragePaths.reference(defaults: defaults), library.resolvingSymlinksInPath())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: shared.appendingPathComponent("Search").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: shared.appendingPathComponent("Documents").path))
+    }
+
+    func testICloudCreatesStorageAndKeepsTheOriginalReferenceCatalogue() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let local = root.appendingPathComponent("Local")
+        let reference = local.appendingPathComponent("Reference")
+        let drive = root.appendingPathComponent("Cloud")
+        let suite = "remile.test.storage." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        try FileManager.default.createDirectory(at: reference, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: drive, withIntermediateDirectories: true)
+        let records = Data(#"{"schema":1,"records":[]}"#.utf8)
+        try records.write(to: reference.appendingPathComponent("library.json"))
+        try Data(#"{"schema":1}"#.utf8).write(to: local.appendingPathComponent("remile-storage.json"))
+        defaults.set(local.path, forKey: StorageLocation.preference)
+        defaults.set(reference.path, forKey: StoragePaths.referencePreference)
+
+        try StoragePaths.useICloudDrive(drive, defaults: defaults)
+        let shared = drive.appendingPathComponent("remile").resolvingSymlinksInPath()
+        let current = StoragePaths.reference(defaults: defaults)
+        XCTAssertEqual(current.path, shared.appendingPathComponent("remile-reference").path)
+        XCTAssertEqual(try Data(contentsOf: current.appendingPathComponent("library.json")), records)
+        XCTAssertEqual(try Data(contentsOf: reference.appendingPathComponent("library.json")), records)
+        XCTAssertFalse(StoragePaths.isReadOnly(current, defaults: defaults))
+        XCTAssertNil(defaults.data(forKey: StoragePaths.pendingFolder))
+    }
+
+    @MainActor func testStorageSetupRendersBothChoices() throws {
+        _ = NSApplication.shared
+        for dark in [false, true] {
+            let view = NSHostingView(rootView: StorageSetup(iCloud: FileManager.default.temporaryDirectory)
+                .environment(\.colorScheme, dark ? .dark : .light))
+            let frame = NSRect(origin: .zero, size: view.fittingSize)
+            let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            window.contentView = view
+            view.frame = frame
+            view.layoutSubtreeIfNeeded()
+            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            if let capture = ProcessInfo.processInfo.environment["REMILE_STORAGE_SETUP_CAPTURES"] {
+                let name = dark ? "storage-setup-dark.png" : "storage-setup-light.png"
+                try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: capture).appendingPathComponent(name))
+            }
+        }
+    }
+
+    func testSearchMigrationCopiesWALToLocalStorageWithoutChangingTheSharedCopy() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = "remile.test.storage." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        defaults.set(root.appendingPathComponent("Cloud").path, forKey: StorageLocation.preference)
+        _ = StorageLocation.machineID(defaults: defaults)
+        let source = try XCTUnwrap(StorageLocation.legacySharedSearch(defaults: defaults))
+        try FileManager.default.createDirectory(at: source.deletingLastPathComponent(), withIntermediateDirectories: true)
+        var writer: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(source.path, &writer), SQLITE_OK)
+        defer { sqlite3_close(writer) }
+        XCTAssertEqual(sqlite3_exec(writer, "PRAGMA journal_mode=WAL; CREATE TABLE sample(value); INSERT INTO sample VALUES(42);", nil, nil, nil), SQLITE_OK)
+
+        let local = root.appendingPathComponent("Local/library.sqlite")
+        try StoragePaths.restoreLocalSearch(to: local, defaults: defaults, legacyLocal: root.appendingPathComponent("unused.sqlite"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
+        var migrated: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(local.path, &migrated, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
+        defer { sqlite3_close(migrated) }
+        var query: OpaquePointer?
+        XCTAssertEqual(sqlite3_prepare_v2(migrated, "SELECT value FROM sample", -1, &query, nil), SQLITE_OK)
+        defer { sqlite3_finalize(query) }
+        XCTAssertEqual(sqlite3_step(query), SQLITE_ROW)
+        XCTAssertEqual(sqlite3_column_int(query, 0), 42)
+    }
+
+    func testSharedOverleafListSeparatesMachineFilesAndDropsLocalIdentifiers() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let first = UUID().uuidString, second = UUID().uuidString, third = UUID().uuidString
+        let profile = OverleafLibrary.Account(id: UUID(), name: "University")
+        let projectID = "abcdef012345abcdef012345"
+        let tag = OverleafWebClient.Tag(id: "tag", name: "Papers", color: nil)
+        let connected = OverleafWebClient.Project(id: projectID, name: "Draft", tags: [tag], downloadID: UUID(), localName: "Local title")
+        let portable = SharedOverleafCatalogue.portableProjects([connected])
+        let firstSnapshot = SharedOverleafCatalogue.Profile(account: profile, projects: portable, catalogueUpdated: Date(timeIntervalSince1970: 1))
+        XCTAssertTrue(try SharedOverleafCatalogue.exchange([firstSnapshot], in: folder, machine: first).isEmpty)
+        let received = try SharedOverleafCatalogue.exchange([], in: folder, machine: second)
+        XCTAssertEqual(received, [firstSnapshot])
+        XCTAssertNil(received.first?.projects.first?.downloadID)
+        XCTAssertNil(received.first?.projects.first?.localName)
+        XCTAssertEqual(received.first?.projects.first?.tags, [tag])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent(second + ".json").path))
+
+        let tokenOnly = SharedOverleafCatalogue.Profile(account: profile, projects: [])
+        _ = try SharedOverleafCatalogue.exchange([tokenOnly], in: folder, machine: second)
+        XCTAssertEqual(try SharedOverleafCatalogue.exchange([], in: folder, machine: third), [firstSnapshot])
+        _ = try SharedOverleafCatalogue.exchange([], in: folder, machine: first)
+        _ = try SharedOverleafCatalogue.exchange([], in: folder, machine: second)
+        XCTAssertTrue(try SharedOverleafCatalogue.exchange([], in: folder, machine: third).isEmpty)
     }
 
     func testStartupWarmsOnlyConfiguredStorageFilesWhenOnline() throws {

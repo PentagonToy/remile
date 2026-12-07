@@ -45,6 +45,50 @@ enum StoragePaths {
             && parent.path == reference.deletingLastPathComponent().path ? parent : nil
     }
 
+    static func useICloudDrive(_ drive: URL, defaults: UserDefaults = .standard) throws {
+        gate.lock(); defer { gate.unlock() }
+        let drive = drive.resolvingSymlinksInPath().standardizedFileURL
+        guard (try? drive.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else {
+            throw Failure("iCloud Drive is unavailable. Check your iCloud settings and try again.")
+        }
+        let folder = drive.appendingPathComponent("remile", isDirectory: true)
+        let current = commonFolder(storage: StorageLocation.root(defaults: defaults), reference: reference(defaults: defaults))
+        if current?.standardizedFileURL.path == folder.path { return }
+        let exists = FileManager.default.fileExists(atPath: folder.path)
+        var scheduled = false
+        defer { if scheduled { defaults.removeObject(forKey: pendingFolder) } }
+        do {
+            try scheduleFolder(exists ? folder : drive, opening: exists, defaults: defaults)
+            scheduled = true
+            try applyPendingFolder(defaults: defaults)
+        } catch {
+            // iCloud may deliver an existing folder after the initial check.
+            guard !exists, FileManager.default.fileExists(atPath: folder.path) else { throw error }
+            try scheduleFolder(folder, opening: true, defaults: defaults)
+            scheduled = true
+            try applyPendingFolder(defaults: defaults)
+        }
+    }
+
+    static func isCloudFile(_ url: URL) -> Bool {
+        FileManager.default.isUbiquitousItem(at: url) ||
+            url.path.hasPrefix(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/CloudStorage").path + "/")
+    }
+
+    static func readDocument(_ url: URL) throws -> Data {
+        guard isCloudFile(url) else {
+            return try Data(contentsOf: url, options: .mappedIfSafe)
+        }
+        var error: NSError?
+        var result: Result<Data, Error>?
+        NSFileCoordinator().coordinate(readingItemAt: url, options: .withoutChanges, error: &error) { file in
+            result = Result { try prepareCloudFile(file); return try Data(contentsOf: file) }
+        }
+        if let error { throw error }
+        guard let result else { throw Failure("Could not read the file. Check folder sync and try again.") }
+        return try result.get()
+    }
+
     static func scheduleFolder(_ selected: URL, opening: Bool, defaults: UserDefaults = .standard) throws {
         let selected = selected.resolvingSymlinksInPath().standardizedFileURL
         let destination = opening ? selected : selected.appendingPathComponent("remile", isDirectory: true)
@@ -74,10 +118,10 @@ enum StoragePaths {
         let suite = "local.remile.storage-move." + UUID().uuidString
         guard let working = UserDefaults(suiteName: suite) else { throw Failure("Could not prepare the folder change.") }
         let keys = [StorageLocation.preference, referencePreference, readOnlyPreference, StorageLocation.machinePreference]
-        working.setVolatileDomain(Dictionary(uniqueKeysWithValues: keys.compactMap { key in
-            defaults.object(forKey: key).map { (key, $0) }
-        }), forName: UserDefaults.registrationDomain)
         defer { working.removePersistentDomain(forName: suite) }
+        for key in keys {
+            if let value = defaults.object(forKey: key) { working.set(value, forKey: key) }
+        }
         let stage = destination.deletingLastPathComponent().appendingPathComponent(".remile-move-" + UUID().uuidString)
         var ownsStage = false
         defer { if ownsStage { try? manager.removeItem(at: stage) } }
@@ -103,6 +147,12 @@ enum StoragePaths {
             try scheduleReference(stage, opening: false, defaults: working)
             try applyPendingReference(defaults: working)
             readOnly = isReadOnly(reference(defaults: working), defaults: working)
+            if let previous = commonFolder(storage: StorageLocation.root(defaults: defaults), reference: reference(defaults: defaults)) {
+                let catalogue = previous.appendingPathComponent("Overleaf Library", isDirectory: true)
+                if manager.fileExists(atPath: catalogue.path) {
+                    try manager.copyItem(at: catalogue, to: stage.appendingPathComponent("Overleaf Library", isDirectory: true))
+                }
+            }
             try manager.moveItem(at: stage, to: destination)
         }
         defaults.set(storage.path, forKey: StorageLocation.preference)
@@ -131,13 +181,15 @@ enum StoragePaths {
         return catalogueReady
     }
 
-    private static func warmIfNeeded(_ file: URL) -> Bool {
+    static func isPlaceholder(_ file: URL) -> Bool {
         var attributes = stat()
         guard stat(file.path, &attributes) == 0 else { return false }
-        let dataless = attributes.st_flags & UInt32(SF_DATALESS) != 0
-        let cloudStatus = try? file.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]).ubiquitousItemDownloadingStatus
-        guard dataless || cloudStatus == .notDownloaded else { return false }
-        return (try? downloadFolderFile(file)) != nil
+        if attributes.st_flags & UInt32(SF_DATALESS) != 0 { return true }
+        return (try? file.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]).ubiquitousItemDownloadingStatus) == .notDownloaded
+    }
+
+    private static func warmIfNeeded(_ file: URL) -> Bool {
+        isPlaceholder(file) && (try? downloadFolderFile(file)) != nil
     }
 
     private static func downloadFolderFile(_ file: URL) throws {
@@ -303,7 +355,6 @@ enum StoragePaths {
         let parent = destination.deletingLastPathComponent()
         guard manager.fileExists(atPath: parent.path) else { throw Failure("Reconnect the destination drive and try again.") }
         let oldReference = reference(defaults: defaults)
-        let oldSearch = StorageLocation.search(defaults: defaults)
         let stage = parent.appendingPathComponent(".remile-storage-" + UUID().uuidString)
         let existing = manager.fileExists(atPath: destination.path)
         let target = existing ? destination : stage
@@ -329,22 +380,6 @@ enum StoragePaths {
             try manager.copyItem(at: oldMarks, to: incoming)
             try manager.moveItem(at: incoming, to: newMarks)
         }
-        let newSearch = target.appendingPathComponent("Search/" + machine + "/library-v1.sqlite")
-        if manager.fileExists(atPath: oldSearch.path), !manager.fileExists(atPath: newSearch.path) {
-            try manager.createDirectory(at: newSearch.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try snapshotSearch(from: oldSearch, to: newSearch)
-            for suffix in ["body-rank", "all-rank"] {
-                let source = oldSearch.deletingPathExtension().appendingPathExtension(suffix)
-                let copy = newSearch.deletingPathExtension().appendingPathExtension(suffix)
-                if manager.fileExists(atPath: source.path) {
-                    // Rebuildable cache failures must not prevent moving the catalogue.
-                    do {
-                        try manager.copyItem(at: source, to: copy)
-                        if try digest(source) != digest(copy) { try? manager.removeItem(at: copy) }
-                    } catch { try? manager.removeItem(at: copy) }
-                }
-            }
-        }
         if !existing { try manager.moveItem(at: stage, to: destination); published = true }
         defaults.set(oldReference.path, forKey: referencePreference)
         defaults.set(destination.path, forKey: StorageLocation.preference)
@@ -358,6 +393,21 @@ enum StoragePaths {
             throw Failure("Choose an existing remile storage folder.")
         }
     }
+    /// Reuse this Mac’s saved index once. Ranking caches rebuild locally as needed.
+    static func restoreLocalSearch(to destination: URL, defaults: UserDefaults = .standard, legacyLocal: URL = StorageLocation.legacyLocalSearch) throws {
+        gate.lock(); defer { gate.unlock() }
+        let manager = FileManager.default
+        guard !manager.fileExists(atPath: destination.path) else { return }
+        let candidates = [StorageLocation.legacySharedSearch(defaults: defaults), legacyLocal].compactMap { $0 }
+        guard let source = candidates.first(where: { manager.fileExists(atPath: $0.path) }) else { return }
+        let parent = destination.deletingLastPathComponent()
+        try manager.createDirectory(at: parent, withIntermediateDirectories: true)
+        let temporary = parent.appendingPathComponent(".search-" + UUID().uuidString)
+        defer { try? manager.removeItem(at: temporary) }
+        try snapshotSearch(from: source, to: temporary)
+        try manager.moveItem(at: temporary, to: destination)
+    }
+
     private static func snapshotSearch(from source: URL, to destination: URL) throws {
         var input: OpaquePointer?, output: OpaquePointer?
         var complete = false
@@ -371,7 +421,7 @@ enum StoragePaths {
         let result = sqlite3_backup_step(backup, -1)
         let finished = sqlite3_backup_finish(backup)
         guard result == SQLITE_DONE, finished == SQLITE_OK else { throw Failure("The search index is busy. Quit other remile instances and try again.") }
-        // Publish a self-contained database. Normal opening re-enables WAL later.
+        // Keep a self-contained database until the next open enables WAL.
         guard sqlite3_exec(output, "PRAGMA journal_mode=DELETE", nil, nil, nil) == SQLITE_OK else {
             throw Failure("Could not finish the copied search index.")
         }

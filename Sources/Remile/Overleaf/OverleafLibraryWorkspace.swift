@@ -8,6 +8,7 @@ struct OverleafLibraryWorkspace: View {
     let prepareRemoval: (URL) -> Bool
     let isOpen: (URL) -> Bool
     let didRemove: (URL) -> Void
+    var showsWorkspaceBack = true
     @StateObject private var state = Presentation()
     @State private var tagDropTarget: String?
     @State private var draggedProject: ProjectDrag?
@@ -107,7 +108,7 @@ struct OverleafLibraryWorkspace: View {
                         account: project.account, tags: library.tags[project.id], local: project)
         }
         var seen = Set(cards.map(\.projectID))
-        for item in library.catalogue[account.id] ?? [] where seen.insert(item.id).inserted {
+        for item in library.projectsForLibrary(account.id) where seen.insert(item.id).inserted {
             cards.append(Card(profile: account.id, projectID: item.id, name: item.localName ?? item.name, account: account.name,
                               tags: item.tagsLoaded || !item.tags.isEmpty ? item.tags : nil, local: nil))
         }
@@ -196,6 +197,7 @@ struct OverleafLibraryWorkspace: View {
             guard !Task.isCancelled, request == catalogueRequest else { return }
             state.connectedAccount = accountID
             try library.rememberCatalogue(listed, profile: accountID)
+            await library.syncSharedCatalogue()
             if let labels, state.accountTags[accountID] != labels { state.accountTags[accountID] = labels }
         } catch {
             guard !Task.isCancelled, request == catalogueRequest else { return }
@@ -211,27 +213,33 @@ struct OverleafLibraryWorkspace: View {
         let projects = accountProjects(account)
         let tags = tags(for: projects, account: account)
         let untaggedCount = projects.lazy.filter(untagged).count
-        let showFolders = state.selectedTag == "folders" && state.query.isEmpty && !tags.isEmpty
+        let browsingTags = state.selectedTag == "folders" && !tags.isEmpty
+        let showFolders = browsingTags && state.query.isEmpty
         let visible = showFolders ? [] : visibleProjects(in: projects)
         let request = catalogueRequest
         let folder = tags.first { $0.id == state.selectedTag }
         let title = folder?.tag.name ?? (state.selectedTag == "untagged" ? "Untagged" : nil)
         return VStack(spacing: 0) {
-            header(folderTitle: title).padding(.horizontal, 16).padding(.vertical, 6)
+            header(folderTitle: title, showingTags: browsingTags).padding(.horizontal, 16).padding(.vertical, 6)
             Divider()
             ReaderSplit(sizing: .sidebar, minimum: ReaderSidebar.minimum, maximum: ReaderSidebar.maximum, minimumContent: 320, label: "Overleaf tags", pane: { tagList(tags, projects: projects, untaggedCount: untaggedCount, account: account) }, content: { projectList(visible, folders: tags, destination: folder, untaggedCount: untaggedCount, hasProjects: !projects.isEmpty, showFolders: showFolders, account: account) })
         }.frame(maxWidth: .infinity, maxHeight: .infinity).font(RemileType.control).background(RemileStyle.background)
-            .navigationTitle("Overleaf library")
             .sheet(isPresented: $state.managingAccounts, onDismiss: { state.tokenAccount = nil }) {
                 OverleafAccountManager(library: library, selected: state.tokenAccount ?? account?.id,
                                        requestGitToken: state.tokenAccount != nil, prepareRemoval: prepareRemoval) {
                     state.managingAccounts = false
                 }
             }
-            .onChange(of: account?.id, initial: true) { _, id in
+            .onChange(of: account?.id, initial: true) { previous, id in
                 let savedID = id?.uuidString ?? ""
                 if lastAccount != savedID { lastAccount = savedID }
-                selectFolder("folders")
+                if previous == id, let position = library.browserPosition, position.profile == id {
+                    state.selectedTag = position.tag
+                    state.query = position.query
+                    state.selection = position.selection
+                } else {
+                    selectFolder("folders")
+                }
             }
             .onChange(of: tags.map { $0.tag.id }) { _, ids in
                 if !["folders", "all", "untagged", "unknown"].contains(state.selectedTag), !ids.contains(state.selectedTag) {
@@ -239,6 +247,11 @@ struct OverleafLibraryWorkspace: View {
                 }
             }
             .onAppear { library.watchReachability() }
+            .task { await library.syncSharedCatalogue() }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                Task { await library.syncSharedCatalogue() }
+            }
+            .onDisappear(perform: rememberPosition)
             .task(id: request) { await refreshCatalogue(request) }
             .sheet(item: $state.connection) { account in
                 OverleafSignIn(profile: account.id, catalogue: true, onConnected: { state.refresh += 1 }) { state.connection = nil }
@@ -303,20 +316,30 @@ struct OverleafLibraryWorkspace: View {
         state.managingSpace = true
     }
 
-    private func header(folderTitle: String?) -> some View {
-        HStack(spacing: RemileControl.spacing) {
-            WorkspaceBackButton(title: folderTitle == nil ? "Return to workspace" : "Back to tags") {
-                if folderTitle == nil { library.browsing = false }
-                else { selectFolder("folders") }
+    private func header(folderTitle: String?, showingTags: Bool) -> some View {
+        let heading = folderTitle ?? (showingTags ? "Tags" : "Overleaf library")
+        return HStack(spacing: RemileControl.spacing) {
+            if showsWorkspaceBack || folderTitle != nil {
+                WorkspaceBackButton(title: folderTitle == nil ? "Return to workspace" : "Back to tags") {
+                    if folderTitle == nil { library.browsing = false }
+                    else { selectFolder("folders") }
+                }
             }
-            Text(folderTitle ?? "Overleaf library").font(RemileType.heading)
+            Text(heading).font(RemileType.heading)
                 .lineLimit(1).accessibilityAddTraits(.isHeader)
-                .help(folderTitle ?? "Overleaf library")
+                .help(heading)
             Spacer(minLength: 8)
             if let label = state.projectOperation {
                 ProgressView().controlSize(.small).accessibilityLabel(label).help(label)
-            } else if state.loading {
-                ProgressView().controlSize(.small).accessibilityLabel("Refreshing Overleaf projects")
+            } else {
+                Color.clear.frame(width: RemileControl.iconSlot, height: RemileControl.iconSlot)
+                    .overlay {
+                        if state.loading || library.syncingSharedCatalogue {
+                            DeferredProgress {
+                                ProgressView().controlSize(.small).accessibilityLabel("Refreshing Overleaf projects")
+                            }
+                        }
+                    }
             }
             HStack(spacing: RemileControl.spacing / 2) {
                 Button { state.refresh += 1 } label: { SymbolIcon(systemName: "arrow.clockwise") }
@@ -372,8 +395,8 @@ struct OverleafLibraryWorkspace: View {
         let eligible = draggedProject.map { canDrop($0, into: folder, projects: projects) } ?? false
         let highlight = targeted && eligible
         return tagButton(folder.tag.name, id: folder.id, count: folder.count,
-                         color: OverleafTagMark.tint(folder.tag.color), targeted: highlight)
-            .animation(animations && !reduceMotion ? RemileMotion.feedback : nil, value: highlight)
+                         color: OverleafTagMark.tint(folder.tag.color),
+                         dropAction: highlight ? (draggedProject?.sourceTag == nil ? "Add" : "Move") : nil)
             .onDrop(of: [Self.projectDragType], isTargeted: Binding(get: { targeted }, set: { targeted in
                 if targeted {
                     tagDropTarget = folder.id
@@ -409,37 +432,36 @@ struct OverleafLibraryWorkspace: View {
         return true
     }
 
-    private func tagButton(_ name: String, id: String, count: Int, color: Color? = nil, selected: Bool = false, targeted: Bool = false) -> some View {
+    private func tagButton(_ name: String, id: String, count: Int, color: Color? = nil, selected: Bool = false, dropAction: String? = nil) -> some View {
         let isSelected = selected || state.selectedTag == id
+        let isTargeted = dropAction != nil
         let shape = RoundedRectangle(cornerRadius: RemileRadius.control)
         return Button { selectFolder(id) } label: {
             HStack(spacing: RemileControl.spacing) {
                 if let color { Capsule().fill(color).frame(width: 3, height: 18) }
                 Text(name).lineLimit(1)
                 Spacer(minLength: 4)
-                Text("\(count)").font(RemileType.caption).foregroundStyle(RemileStyle.secondaryInk)
-                    .opacity(targeted ? 0 : 1)
-                    .overlay {
-                        SymbolIcon(systemName: "arrow.down")
-                            .foregroundStyle(RemileStyle.accent)
-                            .opacity(targeted ? 1 : 0)
-                            .accessibilityHidden(true)
-                    }
+                Text(dropAction ?? "\(count)").font(RemileType.small)
+                    .foregroundStyle(isTargeted ? RemileStyle.accent : RemileStyle.secondaryInk)
+                    .lineLimit(1).fixedSize()
             }
             .padding(10)
-            .background(RemileStyle.accent.opacity(targeted ? 0.26 : isSelected ? 0.14 : 0), in: shape)
-            .overlay { shape.strokeBorder(RemileStyle.accent, lineWidth: 2).opacity(targeted ? 1 : 0).allowsHitTesting(false) }
+            .background {
+                shape.fill(RemileStyle.accent.opacity(isTargeted ? 0.18 : isSelected ? 0.12 : 0))
+                    .animation(selectionMotion, value: isSelected)
+            }
+            .overlay { shape.strokeBorder(RemileStyle.accent, lineWidth: 1).opacity(isTargeted ? 1 : 0).allowsHitTesting(false) }
             .contentShape(Rectangle())
-        }.buttonStyle(.plain)
-            .accessibilityValue(targeted ? "Drop project here" : isSelected ? "Selected" : "")
+        }.buttonStyle(RemilePressStyle()).modifier(RemilePointerFeedback())
+            .accessibilityValue(dropAction.map { $0 + " project here" } ?? (isSelected ? "Selected" : ""))
     }
     private func projectList(_ visible: [Card], folders: [TagFolder], destination: TagFolder?, untaggedCount: Int, hasProjects: Bool, showFolders: Bool, account: OverleafLibrary.Account?) -> some View {
         GeometryReader { geometry in
             let inset: CGFloat = 20
-            let width = geometry.size.width - 2 * inset - ScrollContentSpacing.gutter
+            let width = min(1440, max(0, geometry.size.width - 2 * inset - ScrollContentSpacing.gutter))
             let grid = listLayout ? [GridItem(.flexible())] :
-                cardColumns(width: width, minimum: 270, maximum: 350, limit: 4, spacing: 14)
-            let folderGrid = cardColumns(width: width, minimum: 202, maximum: 252, limit: 7, spacing: 20)
+                cardColumns(width: width, minimum: 270, limit: 4, spacing: 14)
+            let folderGrid = cardColumns(width: width, minimum: 218, limit: 6, spacing: 12)
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .trailing, spacing: RemileControl.spacing) {
                     projectSearch
@@ -453,7 +475,7 @@ struct OverleafLibraryWorkspace: View {
                 }
                 if showFolders {
                     ScrollView {
-                        LazyVGrid(columns: folderGrid, alignment: .leading, spacing: 22) {
+                        LazyVGrid(columns: folderGrid, alignment: .leading, spacing: 12) {
                             ForEach(folders) { folder in
                                 folderButton(folder.tag.name, id: folder.id, count: folder.count, color: OverleafTagMark.tint(folder.tag.color))
                                     .contextMenu { tagActions(folder) }
@@ -464,26 +486,17 @@ struct OverleafLibraryWorkspace: View {
                     }.smoothScrolling()
                 } else {
                     projectCards(visible, grid: grid, destination: destination, hasProjects: hasProjects, account: account)
-                        .keyframeAnimator(initialValue: 1.0, trigger: layoutMotion) { cards, opacity in
-                            cards.opacity(opacity)
-                        } keyframes: { _ in
-                            if layoutMotion != nil {
-                                MoveKeyframe(0.76)
-                                LinearKeyframe(1.0, duration: 0.16)
-                            } else {
-                                MoveKeyframe(1.0)
-                            }
-                        }
                 }
-            }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(inset)
+            }.frame(width: width + ScrollContentSpacing.gutter, alignment: .leading)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(inset)
                 .contentShape(Rectangle())
                 .contextMenu { newTagAction(account) }
         }
     }
 
-    private func cardColumns(width: CGFloat, minimum: CGFloat, maximum: CGFloat, limit: Int, spacing: CGFloat) -> [GridItem] {
+    private func cardColumns(width: CGFloat, minimum: CGFloat, limit: Int, spacing: CGFloat) -> [GridItem] {
         let count = max(1, min(limit, Int(max(0, width + spacing) / (minimum + spacing))))
-        let tileWidth = min(maximum, max(0, (width - CGFloat(count - 1) * spacing) / CGFloat(count)))
+        let tileWidth = max(0, (width - CGFloat(count - 1) * spacing) / CGFloat(count))
         return Array(repeating: GridItem(.fixed(tileWidth), spacing: spacing), count: count)
     }
 
@@ -492,12 +505,17 @@ struct OverleafLibraryWorkspace: View {
             if visible.isEmpty {
                 emptyState(hasProjects: hasProjects)
             } else {
-                ScrollView {
-                    LazyVGrid(columns: grid, alignment: .leading, spacing: listLayout ? 8 : 14) {
-                        ForEach(visible) { item in card(item, visible: visible) }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.bottom, 12).scrollContentGutter()
-                }.smoothScrolling()
+                ScrollViewReader { scroll in
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            Color.clear.frame(height: 0).id(Self.destinationFocus)
+                            LazyVGrid(columns: grid, alignment: .leading, spacing: listLayout ? 8 : 14) {
+                                ForEach(visible) { item in card(item, visible: visible) }
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+                        }.padding(.bottom, 12).scrollContentGutter()
+                    }.smoothScrolling()
+                        .onChange(of: state.selectedTag) { scroll.scrollTo(Self.destinationFocus, anchor: .top) }
+                }
             }
         }
         .focusable()
@@ -514,8 +532,8 @@ struct OverleafLibraryWorkspace: View {
             }
         }
         .contextMenu {
-            if let destination {
-                Button("Paste") { paste(into: destination) }.disabled(!canPaste(into: destination))
+            if let destination, canPaste(into: destination) {
+                Button("Paste Project") { paste(into: destination) }
                 Divider()
             }
             newTagAction(account)
@@ -533,29 +551,33 @@ struct OverleafLibraryWorkspace: View {
 
     private func folderButton(_ name: String, id: String, count: Int, color: Color? = nil) -> some View {
         Button { selectFolder(id) } label: {
-            VStack(alignment: .leading, spacing: 8) {
-                SymbolIcon(systemName: "folder.fill", slot: RemileSymbol.emptySlot)
-                    .font(.system(size: RemileSymbol.emptySize)).foregroundStyle(color ?? RemileStyle.accent)
-                    .accessibilityHidden(true)
-                Text(name).font(RemileType.heading).lineLimit(2, reservesSpace: true)
-                Text(count == 1 ? "1 project" : "\(count) projects").font(RemileType.caption)
-                    .foregroundStyle(RemileStyle.secondaryInk)
-            }.padding(.horizontal, 18).padding(.vertical, 16)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: RemileControl.spacing) {
+                SymbolIcon(systemName: "folder")
+                    .foregroundStyle(color ?? RemileStyle.secondaryInk).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(name).font(RemileType.control.weight(.semibold)).lineLimit(2)
+                    Text(count == 1 ? "1 project" : "\(count) projects").font(RemileType.caption)
+                        .monospacedDigit().foregroundStyle(RemileStyle.secondaryInk)
+                }
+            }.padding(.horizontal, 12)
+                .frame(maxWidth: .infinity, alignment: .leading).frame(height: 70)
                 .background(RemileStyle.surface, in: RoundedRectangle(cornerRadius: RemileRadius.card))
                 .contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityElement(children: .combine).help(name)
+        }.buttonStyle(RemilePressStyle()).modifier(RemilePointerFeedback())
+            .accessibilityElement(children: .combine).remileHelp(name)
     }
 
     @ViewBuilder private func tagActions(_ folder: TagFolder) -> some View {
+        if canPaste(into: folder) {
+            Button("Paste Project") { paste(into: folder) }
+            Divider()
+        }
         Button("Rename Tag…") {
             state.renameDraft = folder.tag.name
             state.renamingTag = folder
         }.disabled(!canEditMetadata(folder.profile) || state.savingTagName)
         Button("Tag Color…") { state.tagPalette = TagPalette(profile: folder.profile, tag: folder.tag) }
             .disabled(!canEditMetadata(folder.profile) || state.savingTagName)
-        Divider()
-        Button("Paste") { paste(into: folder) }.disabled(!canPaste(into: folder))
     }
 
     @ViewBuilder private func newTagAction(_ account: OverleafLibrary.Account?) -> some View {
@@ -658,7 +680,7 @@ struct OverleafLibraryWorkspace: View {
         return state.selection
     }
 
-    private var layoutMotion: Bool? { animations && !reduceMotion ? listLayout : nil }
+    private var selectionMotion: Animation? { animations && !reduceMotion ? RemileMotion.feedback : nil }
 
     private var projectSearch: some View {
         TextField("Find a project", text: $state.query).textFieldStyle(.roundedBorder)
@@ -677,8 +699,9 @@ struct OverleafLibraryWorkspace: View {
             let selected = visible.first { $0.id == selectedProjectID }
             Menu {
                 if let selected { actions(selected, visible: visible) }
-                if let destination {
-                    Button("Paste") { paste(into: destination) }.disabled(!canPaste(into: destination))
+                if let destination, canPaste(into: destination) {
+                    if selected != nil { Divider() }
+                    Button("Paste Project") { paste(into: destination) }
                 }
             } label: { SymbolIcon(systemName: "ellipsis") }
                 .accessibilityLabel("Project actions").disabled(selected == nil && (destination.map { !canPaste(into: $0) } ?? true))
@@ -686,8 +709,9 @@ struct OverleafLibraryWorkspace: View {
     }
 
     @ViewBuilder private func emptyState(hasProjects: Bool) -> some View {
-        if state.loading {
-            ProgressView("Finding projects…").frame(maxWidth: .infinity, maxHeight: .infinity)
+        if state.loading || library.syncingSharedCatalogue {
+            DeferredProgress { ProgressView("Finding projects…") }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if library.accounts.isEmpty {
             ContentUnavailableView {
                 Label("No Overleaf accounts", systemImage: "books.vertical")
@@ -792,20 +816,20 @@ struct OverleafLibraryWorkspace: View {
 
     @ViewBuilder private func actions(_ item: Card, visible: [Card]) -> some View {
         Button("Open") { activate(item) }.disabled(library.busy || !canConnect)
+        if let url = URL(string: "https://www.overleaf.com/project/" + item.projectID), canConnect {
+            Button("Open in Overleaf") { NSWorkspace.shared.open(url) }
+        }
+        if let project = item.local {
+            Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([library.root(project)]) }
+        }
+        Divider()
         Button("Rename…") { state.renameDraft = item.name; state.renaming = item }
             .disabled(!canEditMetadata(item.profile))
         Button("Edit Tags…") { state.editingTags = item }.disabled(!canEditMetadata(item.profile))
-        Divider()
-        Button("Cut") { copy(item, cut: true) }.disabled(sourceTag(item) == nil)
-        Button("Copy") { copy(item, cut: false) }
         Button("Duplicate…") { prepareDuplicate(item) }.disabled(!canDuplicate(item))
-        Divider()
         if let project = item.local {
-            OverleafProjectIDButton(project: project)
-            Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([library.root(project)]) }
             let local = visible.compactMap(\.local)
             if let index = local.firstIndex(where: { $0.id == project.id }) {
-                Divider()
                 if index > 0 {
                     Button("Move earlier") { sort = "Manual"; _ = library.moveProject(project.id, before: local[index - 1].id) }
                 }
@@ -813,12 +837,15 @@ struct OverleafLibraryWorkspace: View {
                     Button("Move later") { sort = "Manual"; _ = library.moveProject(project.id, before: index + 2 < local.count ? local[index + 2].id : nil) }
                 }
             }
+        }
+        Divider()
+        if sourceTag(item) != nil { Button("Cut from Tag") { copy(item, cut: true) } }
+        Button("Copy Project") { copy(item, cut: false) }
+        if let project = item.local {
+            OverleafProjectIDButton(project: project)
             Divider()
             Button("Free Up Space…") { manageSpace(project) }
                 .disabled(library.busy || !canConnect || project.liveOnly == true)
-        }
-        if let url = URL(string: "https://www.overleaf.com/project/" + item.projectID), canConnect {
-            Button("Open in Overleaf") { NSWorkspace.shared.open(url) }
         }
     }
 
@@ -918,6 +945,7 @@ struct OverleafLibraryWorkspace: View {
 
     private func cardContent(_ item: Card) -> some View {
         let labels = item.tags ?? []
+        let otherTags = labels.filter { $0.id != state.selectedTag }.map(\.name).joined(separator: " · ")
         let selected = selectedProjectID == item.id
         let cut = state.clipboard?.cut == true && state.clipboard?.profile == item.profile && state.clipboard?.projectID == item.projectID && state.clipboard?.data == clipboardData
         let status = state.downloading == item.id ? "Downloading…" : item.local == nil ? "Cloud only" : "Cached on this Mac"
@@ -925,15 +953,11 @@ struct OverleafLibraryWorkspace: View {
             OverleafTagMark(tags: labels)
             VStack(alignment: .leading, spacing: 6) {
                 Text(item.name).font(RemileType.heading).lineLimit(listLayout ? 1 : 2, reservesSpace: !listLayout)
-                if listLayout {
-                    Text(([item.account] + labels.map(\.name)).joined(separator: " · ")).font(RemileType.caption)
+                if !otherTags.isEmpty {
+                    Text(otherTags).font(RemileType.caption)
                         .foregroundStyle(RemileStyle.secondaryInk).lineLimit(1)
-                } else {
-                    Text(item.account).font(RemileType.caption).foregroundStyle(RemileStyle.secondaryInk)
-                    if !labels.isEmpty {
-                        Text(labels.map(\.name).joined(separator: " · ")).font(RemileType.small)
-                            .foregroundStyle(RemileStyle.secondaryInk).lineLimit(1)
-                    }
+                }
+                if !listLayout {
                     Spacer(minLength: 0)
                     HStack {
                         Spacer(minLength: 0)
@@ -946,9 +970,9 @@ struct OverleafLibraryWorkspace: View {
                 storageIcon(item, status: status).fixedSize()
             }
         }
-        .padding(listLayout ? 12 : 16)
+        .padding(12)
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .frame(height: listLayout ? 64 : 150, alignment: listLayout ? .center : .topLeading)
+        .frame(height: listLayout ? 58 : 120, alignment: listLayout ? .center : .topLeading)
         .background(RemileStyle.surface, in: RoundedRectangle(cornerRadius: RemileRadius.card))
         .overlay {
             RoundedRectangle(cornerRadius: RemileRadius.card)
@@ -958,7 +982,9 @@ struct OverleafLibraryWorkspace: View {
                         .strokeBorder(selected ? RemileStyle.accent : .clear, lineWidth: 1)
                 }
                 .allowsHitTesting(false)
+                .animation(selectionMotion, value: selected)
         }
+        .modifier(RemilePointerFeedback())
         .opacity(cut ? 0.70 : 1)
         .contentShape(Rectangle())
         .onTapGesture(count: 2) { selectProject(item); activate(item) }
@@ -985,8 +1011,8 @@ struct OverleafLibraryWorkspace: View {
     }
 
     private func selectProject(_ item: Card) {
-        state.selection = item.id
-        projectFocus = item.id
+        if state.selection != item.id { state.selection = item.id }
+        if projectFocus != item.id { projectFocus = item.id }
     }
 
     @ViewBuilder private func storageIcon(_ item: Card, status: String) -> some View {
@@ -997,6 +1023,17 @@ struct OverleafLibraryWorkspace: View {
         }.foregroundStyle(RemileStyle.secondaryInk)
     }
 
+    private func openFromLibrary(_ project: OverleafConnection) {
+        rememberPosition()
+        open(library.root(project))
+    }
+
+    private func rememberPosition() {
+        guard let account else { return }
+        library.browserPosition = .init(profile: account.id, tag: state.selectedTag,
+                                        query: state.query, selection: state.selection)
+    }
+
     private func activate(_ item: Card) {
         guard !library.busy, state.downloading == nil else { return }
         guard canConnect else {
@@ -1004,7 +1041,7 @@ struct OverleafLibraryWorkspace: View {
             return
         }
         if let project = item.local {
-            open(library.root(project))
+            openFromLibrary(project)
             return
         }
         guard library.allowsGit(item.profile) else {
@@ -1020,10 +1057,10 @@ struct OverleafLibraryWorkspace: View {
         Task {
             defer { state.downloading = nil }
             await library.connect(url: "https://www.overleaf.com/project/" + item.projectID, name: item.name, account: item.account, token: "", profile: item.profile)
-            library.rememberTags(library.catalogue[item.profile] ?? [], profile: item.profile)
+            library.rememberTags(library.projectsForLibrary(item.profile), profile: item.profile)
             if library.browsing, library.error == nil,
                let project = library.projects.first(where: { $0.profileID == item.profile && $0.projectID == item.projectID }) {
-                open(library.root(project))
+                openFromLibrary(project)
             }
         }
     }

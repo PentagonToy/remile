@@ -1,33 +1,53 @@
 import AppKit
 import SwiftUI
 
-/// Canonical colours from the user's remile. SVG artwork.
+/// sRGB identity and semantic colours shared by workspaces and AppKit controls.
 enum RemileStyle {
-    static let slate = NSColor(srgbRed: 32/255, green: 44/255, blue: 53/255, alpha: 1)
-    static let paper = NSColor(srgbRed: 243/255, green: 239/255, blue: 231/255, alpha: 1)
-    static let ivory = NSColor(srgbRed: 243/255, green: 234/255, blue: 219/255, alpha: 1)
-    static let gold = NSColor(srgbRed: 146/255, green: 107/255, blue: 50/255, alpha: 1)
-    static let amber = NSColor(srgbRed: 214/255, green: 183/255, blue: 119/255, alpha: 1)
-    static let navy = NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(srgbRed: 166/255, green: 179/255, blue: 187/255, alpha: 1) : NSColor(srgbRed: 86/255, green: 104/255, blue: 115/255, alpha: 1) }
-    static let sage = NSColor(srgbRed: 0.53, green: 0.68, blue: 0.60, alpha: 1)
-    private static func adaptive(light: NSColor, dark: NSColor) -> Color {
-        Color(nsColor: NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light })
+    static let slate = rgb(0x202C35)
+    static let paper = rgb(0xF3EFE7)
+    static let ivory = rgb(0xF3EADB)
+    static let gold = rgb(0x926B32)
+    static let amber = rgb(0xD6B777)
+    static let sage = rgb(0x87AD99)
+    static let navy = NSColor(name: nil) {
+        $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? rgb(0xA6B3BB) : rgb(0x566873)
     }
-    static let background = adaptive(light: paper, dark: slate)
-    static let ink = adaptive(light: NSColor(srgbRed: 41/255, green: 57/255, blue: 68/255, alpha: 1), dark: ivory)
-    static let secondaryInk = adaptive(light: NSColor(srgbRed: 90/255, green: 100/255, blue: 107/255, alpha: 1), dark: NSColor(srgbRed: 188/255, green: 190/255, blue: 187/255, alpha: 1))
-    // Darken the light UI accent slightly for small text on paper. Artwork keeps its canonical gold.
-    static let accent = adaptive(light: NSColor(srgbRed: 138/255, green: 100/255, blue: 46/255, alpha: 1), dark: amber)
-    static let onAccent = adaptive(light: .white, dark: slate)
+
+    private static let canvasColors: (light: UInt32, dark: UInt32) = (0xECE6DB, 0x1B222B)
+    private static let textColors: (light: UInt32, dark: UInt32) = (0x263645, 0xF3EADB)
+
+    static let background = adaptive(light: canvasColors.light, dark: canvasColors.dark)
+    static let surface = adaptive(light: 0xF3EDE2, dark: 0x242E39)
+    static let sidebar = adaptive(light: 0xE4DDD1, dark: 0x151C24)
+    static let editorBar = adaptive(light: 0xE8E1D5, dark: 0x202A35)
+    static let ink = adaptive(light: textColors.light, dark: textColors.dark)
+    static let secondaryInk = adaptive(light: 0x52616D, dark: 0xB4C0CA)
+    static let accent = adaptive(light: 0x805B24, dark: 0xD6B777)
+    static let onAccent = adaptive(light: 0xFFF4DC, dark: 0x202C35)
+    static let success = adaptive(light: 0x3B7059, dark: 0x87AD99)
+    static let deletion = adaptive(light: 0xB03838, dark: 0xE87A75)
+    static let warning = adaptive(light: 0x9E541F, dark: 0xD4945C)
     static let brand = accent
     static let sourceLinked = accent
     static let sourceUnverified = ink.opacity(0.5)
-    static let success = adaptive(light: NSColor(srgbRed: 0.25, green: 0.46, blue: 0.36, alpha: 1), dark: sage)
-    static let deletion = adaptive(light: NSColor(srgbRed: 0.69, green: 0.22, blue: 0.22, alpha: 1), dark: NSColor(srgbRed: 0.91, green: 0.48, blue: 0.46, alpha: 1))
-    static let warning = adaptive(light: NSColor(srgbRed: 0.65, green: 0.35, blue: 0.16, alpha: 1), dark: NSColor(srgbRed: 0.83, green: 0.58, blue: 0.36, alpha: 1))
-    static let surface = adaptive(light: paper.blended(withFraction: 0.4, of: .white)!, dark: slate.blended(withFraction: 0.06, of: ivory)!)
-    static let sidebar = adaptive(light: paper.blended(withFraction: 0.045, of: slate)!, dark: slate.blended(withFraction: 0.13, of: .black)!)
-    static let editorBar = adaptive(light: paper.blended(withFraction: 0.025, of: slate)!, dark: slate.blended(withFraction: 0.035, of: ivory)!)
+
+    static func canvas(dark: Bool) -> NSColor { rgb(dark ? canvasColors.dark : canvasColors.light) }
+    static func text(dark: Bool) -> NSColor { rgb(dark ? textColors.dark : textColors.light) }
+    static func canvasCSS(dark: Bool) -> String { String(format: "#%06X", dark ? canvasColors.dark : canvasColors.light) }
+    static func textCSS(dark: Bool) -> String { String(format: "#%06X", dark ? textColors.dark : textColors.light) }
+
+    private static func rgb(_ hex: UInt32) -> NSColor {
+        NSColor(srgbRed: CGFloat((hex >> 16) & 255) / 255,
+                green: CGFloat((hex >> 8) & 255) / 255,
+                blue: CGFloat(hex & 255) / 255, alpha: 1)
+    }
+
+    private static func adaptive(light: UInt32, dark: UInt32) -> Color {
+        let lightColor = rgb(light), darkColor = rgb(dark)
+        return Color(nsColor: NSColor(name: nil) {
+            $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? darkColor : lightColor
+        })
+    }
 }
 
 enum ReaderAppearance: String, CaseIterable {
@@ -73,7 +93,6 @@ enum RemileArtwork {
         case "icon": return "brand/icons"
         case "wordmark": return "brand/wordmarks"
         case "lighthouse", "harbour", "harbour-focus": return "brand/scenes"
-        case "airplane": return "motion/airplane"
         default: return "brand/banners"
         }
     }

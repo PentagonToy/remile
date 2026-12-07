@@ -596,32 +596,61 @@ final class MarkdownSourceTextView: NSTextView {
         }
     }
     override func menu(for event: NSEvent) -> NSMenu? {
-        guard let menu = super.menu(for: event) else { return nil }
+        // Let AppKit resolve the click and spelling candidates before building the source menu.
+        let nativeMenu = super.menu(for: event)
         let clickedRange = NSRange(location: characterIndexForInsertion(at: convert(event.locationInWindow, from: nil)), length: 0)
+        return sourceMenu(near: clickedRange, spelling: nativeMenu?.items ?? [])
+    }
+
+    func sourceMenu(near clickedRange: NSRange, spelling: [NSMenuItem] = []) -> NSMenu {
+        let menu = NSMenu()
+        let hasSelection = selectedRange().length > 0
+        let corrections = spelling.filter { $0.action == #selector(NSTextCheckingController.changeSpelling(_:)) }
+        for correction in corrections.prefix(4) {
+            if let item = correction.copy() as? NSMenuItem { menu.addItem(item) }
+        }
+        func add(_ title: String, _ action: Selector, beginsGroup: Bool = false) {
+            if beginsGroup && !menu.items.isEmpty { menu.addItem(.separator()) }
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            menu.addItem(item)
+        }
+        if !menu.items.isEmpty && (hasSelection || isEditable) { menu.addItem(.separator()) }
+        if hasSelection {
+            if isEditable { add("Cut", #selector(cut(_:))) }
+            add("Copy", #selector(copy(_:)))
+        }
+        if isEditable { add("Paste", #selector(paste(_:))) }
+
         if inspectCitation != nil, let key = ReferenceEvidence.key(in: string, selection: clickedRange) {
-            let source = NSMenuItem(title: "View reference source", action: #selector(inspectSelectedCitation(_:)), keyEquivalent: "")
-            source.target = self; source.representedObject = key
-            menu.insertItem(source, at: 0); menu.insertItem(.separator(), at: 1)
+            add("View Reference Source", #selector(inspectSelectedCitation(_:)), beginsGroup: true)
+            menu.items.last?.representedObject = key
         }
-        if selectedRange().length > 0 {
-            let proofread = NSMenuItem(title: WritingProofreading.provider == "ChatGPT" ? "Proofread with ChatGPT" : "Proofread with Apple Intelligence", action: #selector(proofreadSelectedText(_:)), keyEquivalent: "")
-            proofread.target = self; proofread.toolTip = "Review a grammar suggestion before applying it."
-            menu.insertItem(proofread, at: 0); menu.insertItem(.separator(), at: 1)
+        if isEditable {
+            let mathAction = #selector(completeMathCommand(_:))
+            let completeMath = validateMenuItem(NSMenuItem(title: "", action: mathAction, keyEquivalent: ""))
+            if completeMath { add("Complete Math Command", mathAction, beginsGroup: true) }
+            if equationTemplatesEnabled { addEquationTemplateMenu(to: menu, beginsGroup: !completeMath) }
+            let proofreadAction = #selector(proofreadSelectedText(_:))
+            if validateMenuItem(NSMenuItem(title: "", action: proofreadAction, keyEquivalent: "")) {
+                let provider = WritingProofreading.provider == "ChatGPT" ? "ChatGPT" : "Apple Intelligence"
+                add("Proofread with " + provider, proofreadAction, beginsGroup: true)
+            }
         }
-        if equationTemplatesEnabled { addEquationTemplateMenu(to: menu) }
-        menu.addItem(.separator())
-        let item = NSMenuItem(title: "Complete Math Command", action: #selector(completeMathCommand(_:)), keyEquivalent: "")
-        item.target = self; item.toolTip = "Inside a formula, type a TeX command and press Option-Escape."
-        menu.addItem(item)
         return menu
     }
-    private func addEquationTemplateMenu(to menu: NSMenu) {
+    private func addEquationTemplateMenu(to menu: NSMenu, beginsGroup: Bool) {
         let templates = TeXEquationTemplate.read()
+        let saveAction = #selector(saveEquationTemplate(_:))
+        let canSave = validateMenuItem(NSMenuItem(title: "", action: saveAction, keyEquivalent: ""))
+        guard canSave || !templates.isEmpty else { return }
         let actions = NSMenu(title: "Equation Templates")
-        let save = actions.addItem(withTitle: "Save Selection as Template…", action: #selector(saveEquationTemplate(_:)), keyEquivalent: "")
-        save.target = self
+        if canSave {
+            let save = actions.addItem(withTitle: "Save Selection as Template…", action: saveAction, keyEquivalent: "")
+            save.target = self
+        }
         if !templates.isEmpty {
-            actions.addItem(.separator())
+            if canSave { actions.addItem(.separator()) }
             let remove = NSMenu(title: "Remove Template")
             for template in templates {
                 let insert = actions.addItem(withTitle: template.name, action: #selector(insertEquationTemplate(_:)), keyEquivalent: "")
@@ -634,6 +663,7 @@ final class MarkdownSourceTextView: NSTextView {
             let removeItem = actions.addItem(withTitle: "Remove Template", action: nil, keyEquivalent: "")
             removeItem.submenu = remove
         }
+        if beginsGroup && !menu.items.isEmpty { menu.addItem(.separator()) }
         let item = menu.addItem(withTitle: "Equation Templates", action: nil, keyEquivalent: "")
         item.submenu = actions
     }

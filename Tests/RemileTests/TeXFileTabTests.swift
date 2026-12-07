@@ -120,8 +120,24 @@ import SwiftUI
         editorToCommit.string = "Artwork"
         XCTAssertTrue(window.makeFirstResponder(outline))
         XCTAssertEqual(project.treeFolders, ["Artwork"])
-        XCTAssertNotNil(row("Artwork/after.svg"))
-        XCTAssertEqual(project.openFiles, ["main.tex"])
+        let renamedRow = try XCTUnwrap(row("Artwork/after.svg"))
+        outline.selectRowIndexes(IndexSet(integer: renamedRow), byExtendingSelection: false)
+        XCTAssertEqual(project.openFiles, ["main.tex"], "Selecting alone must not open another tab.")
+        let coordinator = try XCTUnwrap(outline.delegate as? TeXFileTree.Coordinator)
+        coordinator.activateSelection()
+        XCTAssertEqual(project.selected, "Artwork/after.svg")
+        XCTAssertEqual(project.openFiles, ["main.tex", "Artwork/after.svg"])
+    }
+
+    @MainActor func testFileFilterKeepsAncestorsAndCollectionMembership() {
+        let files = ["main.tex", "sections/Methods.tex", "sections/Results.tex"]
+        let group = TeXCollections.Group(name: "Manuscript", paths: ["sections/Methods.tex"])
+        let physical = TeXFileTree.Coordinator.makeRoots(files: files, folders: [], collections: [], filter: "methods")
+        XCTAssertEqual(physical.map(\.file), ["sections"])
+        XCTAssertEqual(physical.first?.children.map(\.file), ["sections/Methods.tex"])
+        let collections = TeXFileTree.Coordinator.makeRoots(files: files, folders: [], collections: [group], filter: "methods")
+        XCTAssertEqual(collections.map(\.group), [group.id])
+        XCTAssertEqual(collections.first?.children.map(\.file), ["sections/Methods.tex"])
     }
 
     func testFileTreeOrdersFoldersAndKeepsEmptyAndInferredDirectories() {

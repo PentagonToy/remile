@@ -29,15 +29,20 @@ final class WelcomeTourProgress: ObservableObject {
         Step(target: "writer", title: "Start with a blank page", detail: "Write a document. Adjust its page layout as you go."),
         Step(target: "markdown", title: "Write in Markdown", detail: "Write a note. Switch to reading when you’re ready."),
         Step(target: "latex", title: "Work with LaTeX", detail: "Edit your source. Compile a PDF. Follow errors to the line."),
-        Step(target: "overleaf", title: "Keep Overleaf within reach", detail: "Connect a project. Local edits sync automatically. Remote changes wait for review."),
+        Step(target: "overleaf", title: "Keep Overleaf within reach", detail: "Open a project and edit as usual. remile syncs changes and flags overlaps that need your input."),
         Step(target: "tools", title: "A few useful tools", detail: "Convert, compress or combine your documents."),
         Step(target: "settings", title: "Make it yours", detail: "Choose your appearance, storage and workspace preferences."),
         Step(target: "guide", title: RemileBrand.tagline, detail: "Return here whenever you need a hand.")
     ]
     @AppStorage(AnimationPolicy.preference) private var animations = true
-    @AppStorage("welcome.tourCompleted.v1") private var completed = false
+    static let completedPreference = "welcome.tourCompleted.v1"
+    @AppStorage(WelcomeTour.completedPreference) private var completed = false
     @StateObject private var state: WelcomeTourProgress
-    init(enabled: Bool, openGuide: @escaping () -> Void, progress: WelcomeTourProgress? = nil) { self.enabled = enabled; self.openGuide = openGuide; _state = StateObject(wrappedValue: progress ?? WelcomeTourProgress()) }
+    let onFirstFinish: () -> Void
+    init(enabled: Bool, openGuide: @escaping () -> Void, progress: WelcomeTourProgress? = nil, onFirstFinish: @escaping () -> Void = {}) {
+        self.enabled = enabled; self.openGuide = openGuide; self.onFirstFinish = onFirstFinish
+        _state = StateObject(wrappedValue: progress ?? WelcomeTourProgress())
+    }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let enabled: Bool
     let openGuide: () -> Void
@@ -46,16 +51,16 @@ final class WelcomeTourProgress: ObservableObject {
             if enabled && (!completed || state.replay) {
                 GeometryReader { proxy in
                     let item = Self.steps[min(state.step, Self.steps.count - 1)]
-                    let resolved = anchors[item.target].map { proxy[$0].insetBy(dx: -5, dy: -5) }
-                    let visible = resolved.map { $0.intersects(CGRect(origin: .zero, size: proxy.size)) } ?? false
-                    let target = visible ? resolved! : CGRect(x: proxy.size.width / 2, y: proxy.size.height / 2, width: 0, height: 0)
+                    let viewport = CGRect(origin: .zero, size: proxy.size)
+                    let highlight = anchors[item.target].flatMap { Self.highlightRect(for: proxy[$0], in: viewport) }
+                    let target = highlight ?? CGRect(x: viewport.midX, y: viewport.midY, width: 0, height: 0)
                     Group {
                         let width = min(340.0, max(240.0, proxy.size.width - 32))
                         let x = min(max(width / 2 + 16, target.midX), proxy.size.width - width / 2 - 16)
                         let y = target.maxY + 260 < proxy.size.height ? target.maxY + 132 : max(140, target.minY - 132)
                         ZStack(alignment: .topLeading) {
-                            SpotlightShape(hole: visible ? target : .zero).fill(.black.opacity(0.56), style: FillStyle(eoFill: true)).contentShape(Rectangle()).onTapGesture {}
-                            RoundedRectangle(cornerRadius: 10).stroke(visible ? RemileStyle.accent : .clear, lineWidth: 2).frame(width: target.width, height: target.height).position(x: target.midX, y: target.midY).allowsHitTesting(false)
+                            SpotlightShape(hole: highlight ?? .zero).fill(.black.opacity(0.56), style: FillStyle(eoFill: true)).contentShape(Rectangle()).onTapGesture {}
+                            RoundedRectangle(cornerRadius: 10).strokeBorder(highlight == nil ? .clear : RemileStyle.accent, lineWidth: 2).frame(width: target.width, height: target.height).position(x: target.midX, y: target.midY).allowsHitTesting(false)
                             VStack(alignment: .leading, spacing: 14) {
                                 HStack { Text("\(state.step + 1) of \(Self.steps.count)").foregroundStyle(.secondary).accessibilityIdentifier("tour.step"); Spacer(); Button("Skip") { finish() }.buttonStyle(.plain).keyboardShortcut(.cancelAction) }.font(RemileType.caption)
                                 Text(item.title).font(RemileType.heading).contentTransition(.opacity)
@@ -81,7 +86,17 @@ final class WelcomeTourProgress: ObservableObject {
         }
         .onReceive(NotificationCenter.default.publisher(for: .remileReplayTour)) { _ in state.step = 0; state.replay = true }
     }
-    private func finish() { state.transitioning = false; completed = true; state.replay = false; state.step = 0 }
+    static func highlightRect(for target: CGRect, in viewport: CGRect) -> CGRect? {
+        guard target.intersects(viewport), !target.isEmpty else { return nil }
+        let visible = target.insetBy(dx: -5, dy: -5).intersection(viewport.insetBy(dx: 1, dy: 1))
+        return visible.isEmpty ? nil : visible
+    }
+
+    private func finish() {
+        let isFirstFinish = !completed
+        state.transitioning = false; completed = true; state.replay = false; state.step = 0
+        if isFirstFinish { onFirstFinish() }
+    }
 }
 private struct SpotlightShape: Shape {
     var hole: CGRect

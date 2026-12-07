@@ -19,7 +19,7 @@ For an existing entry with one author, **Update metadata…** can recover the re
 | **Automatic PDF import lookup** | A detected DOI or arXiv ID for an attached PDF that needs metadata. | Fill missing fields and replace recognised placeholder titles after an identifier match. Keep the PDF and citation key. |
 | **Update metadata…** | Attached PDFs, then online lookup by DOI, arXiv ID or one exact title match. | Review the changes for one or more selected references, then apply the checked rows together. |
 
-With **Work offline** on, **Update metadata…** reads attached PDFs. Online, remile sends the identifier or title to the lookup service to fill missing fields and abstracts. PDF files stay on this Mac.
+**Update metadata…** reads attached PDFs when offline. Online, remile sends the identifier or title to the lookup service to fill missing fields and abstracts. PDF files stay on this Mac.
 
 When the DOI matches, **Update metadata…** also shows proposed corrections to existing titles, contributors and publication details. These proposals open unchecked. Select the rows you want to apply.
 
@@ -43,7 +43,7 @@ To find a PDF for an existing record, right-click it and choose **PDF → Find a
 
 An advertised PDF link may return a sign-in page, another paper or a chapter. remile checks that the file is readable. It also compares the extracted identifier or title when attaching to an existing reference or when the article page declares a DOI. Whole books need a matching book title. **Choose PDF…** lets you select a downloaded copy for the same checks.
 
-Each public PDF search tries up to eight candidate URLs within 90 seconds. The file limit is 25 MiB. **Cancel** stops the lookup. Work offline blocks online retrieval.
+Each public PDF search tries up to eight candidate URLs within 90 seconds. The file limit is 25 MiB. **Cancel** stops the lookup.
 
 ### PDF access
 
@@ -55,7 +55,7 @@ If the publisher page cannot open in remile, choose **More actions → Open in b
 
 ### Libraries and selection
 
-Right-click the sidebar to create a library or a collection. A collection belongs to one parent library. Move to collection keeps the record's identity. Add to library creates independent metadata while sharing identical PDF bytes.
+Right-click empty space in the sidebar to add a library, or right-click a library to add a collection. **Move to collection** keeps the record’s identity. **Copy to library** creates an independent record and reuses the attached PDF data.
 
 Command-click selects several rows and Shift-click selects a range. Row context menus offer editing, BibTeX copying/export, attachments and Trash. Delete retains the record and attachments in Trash. Restore returns them. Empty Trash permanently removes discarded records and unshared files after confirmation.
 
@@ -89,7 +89,7 @@ Add PDFs through Add PDF or by dropping them onto a reference. Clean up does not
 
 In **Settings → Storage**, the remile folder contains the Reference catalogue and managed PDFs alongside the other storage data. **Move Storage…** verifies the copy before switching on the next launch. Previous files remain available.
 
-Reference keeps attachment paths relative to its library. **Storage folder** controls the search indexes and Overleaf edit marks. A storage move preserves the chosen Reference location. Machine identity and storage paths are excluded from presets.
+Reference keeps attachment paths relative to the library. Search indexes stay on each Mac. Each Mac contributes its own Overleaf edit marks and project list. Project checkouts and credentials stay local. Machine identity and storage paths are excluded from presets.
 
 If copying fails, the active location is unchanged. If the selected drive is missing, reconnect it. Keep cloud files downloaded before opening storage. This uses a local folder or mounted drive, rather than a remote database service.
 

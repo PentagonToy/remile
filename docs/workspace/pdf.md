@@ -4,7 +4,7 @@ Keep the page in view, and leave a few useful marks for later.
 
 ## Begin reading
 
-1. Open a PDF from Home or Recently opened.
+1. Open a PDF from Home or Recent documents.
 2. Use the page field, thumbnails or outline to move through it.
 3. Open the sidebar to find text, highlights or comments.
 

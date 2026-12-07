@@ -14,11 +14,11 @@ struct StorageSettings: View {
     var body: some View {
         let reference = StoragePaths.reference()
         Form {
-            Section("Locations") {
+            Section("Storage folder") {
                 location(storage: StorageLocation.root(), reference: reference)
                 if reference.standardizedFileURL != StoragePaths.defaultReference.standardizedFileURL || readOnlyPath == reference.standardizedFileURL.path {
-                    Toggle("Reference read only", isOn: Binding(get: { readOnlyPath == reference.standardizedFileURL.path }, set: { value in
-                        readOnlyPath = value ? reference.standardizedFileURL.path : ""
+                    Toggle("Allow Reference edits", isOn: Binding(get: { readOnlyPath != reference.standardizedFileURL.path }, set: { value in
+                        readOnlyPath = value ? "" : reference.standardizedFileURL.path
                         NotificationCenter.default.post(name: StoragePaths.changed, object: nil)
                     })).remileHelp("Enable editing on one Mac at a time after folder sync finishes")
                 }
@@ -69,13 +69,7 @@ struct StorageSettings: View {
     }
 
     private func choose(opening: Bool) {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
-        panel.prompt = opening ? "Open" : "Choose"
-        panel.message = opening ? "Choose the shared remile folder." : "Choose where to create a remile folder."
-        guard panel.runModal() == .OK, let selected = panel.url else { return }
+        guard let selected = StorageFolderPicker.choose(existing: opening) else { return }
         checking = true
         message = nil
         Task {

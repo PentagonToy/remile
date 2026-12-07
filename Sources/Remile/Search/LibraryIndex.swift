@@ -151,14 +151,14 @@ actor LibraryIndex {
     private var refreshing = false
 
     init(location: URL? = nil) {
-        self.location = location ?? StorageLocation.search()
+        self.location = location ?? StorageLocation.search
         self.managedLocation = location == nil
     }
     deinit { if let database { sqlite3_close(database) } }
 
     private func connect() throws {
-        if managedLocation { try StorageLocation.requireAvailable() }
         guard database == nil else { return }
+        if managedLocation { try StoragePaths.restoreLocalSearch(to: location) }
         try FileManager.default.createDirectory(at: location.deletingLastPathComponent(), withIntermediateDirectories: true)
         var handle: OpaquePointer?
         guard sqlite3_open_v2(location.path, &handle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {

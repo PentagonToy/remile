@@ -80,7 +80,7 @@ struct WriterWorkspace: View {
                     .padding(.leading, 14).padding(.trailing, 28).padding(.vertical, 14)
             }.scrollBounceBehavior(.basedOnSize)
             Divider()
-            EditorSidebarFooter(compact: true, title: "Settings") { state.settings.toggle() }
+            EditorSidebarFooter(title: "Settings") { state.settings.toggle() }
 
         }.font(RemileType.control).controlSize(.regular).foregroundStyle(RemileStyle.ink).background(RemileStyle.sidebar)
     }

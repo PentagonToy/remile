@@ -1,38 +1,48 @@
 import SwiftUI
 
-struct OverleafBar: View {
+struct OverleafSyncControl: View {
     @ObservedObject var library: OverleafLibrary
     @ObservedObject var project: TeXProject
     let connection: OverleafConnection
     let connectionFailed: () -> Void
+    let compact: Bool
     @ObservedObject private var live: OverleafOnlineWorkspace
     @State private var accounts = false
     @Environment(\.scenePhase) private var scenePhase
-    init(library: OverleafLibrary, project: TeXProject, connection: OverleafConnection, connectionFailed: @escaping () -> Void = {}) {
+    init(library: OverleafLibrary, project: TeXProject, connection: OverleafConnection, compact: Bool = false, connectionFailed: @escaping () -> Void = {}) {
         self.library = library; self.project = project; self.connection = connection
-        self.connectionFailed = connectionFailed; live = project.liveWorkspace
+        self.compact = compact; self.connectionFailed = connectionFailed; live = project.liveWorkspace
     }
     var body: some View {
+        let state = status
         HStack(spacing: RemileControl.spacing) {
-            Spacer(minLength: RemileControl.spacing)
-            status.lineLimit(1).font(RemileType.caption).layoutPriority(-1)
-            if live.connecting && live.lastConfirmedAt == nil { ProgressView().controlSize(.small) }
-            Button { Task { await live.retry(allowKeychainApproval: true) } } label: { SymbolIcon(systemName: "arrow.triangle.2.circlepath") }
-                .disabled(!live.enabled || live.connecting || live.reviewing || NetworkAccess.offline || library.offlineMode)
-                .accessibilityLabel("Sync now").remileHelp("Sync saved changes with Overleaf")
-            if live.requiresGitReview && !live.loadingRemote {
-                Button("Review changes") { Task { await live.reviewGit() } }.disabled(live.connecting)
+            if needsReview && !compact {
+                Button("Review changes", action: reviewChanges)
+                    .foregroundStyle(RemileStyle.warning).disabled(live.connecting)
             }
             Menu {
+                if needsReview {
+                    Button("Review changes", action: reviewChanges).disabled(live.connecting)
+                }
+                Button("Sync now") { Task { await live.retry(allowKeychainApproval: true) } }
+                    .disabled(!live.enabled || live.connecting || live.reviewing || offline)
+                Divider()
                 Button("Overleaf projects") { library.openLibrary() }
                 Button("Git token…") { accounts = true }
                 ExternalLink("Open in browser", destination: connection.webURL)
                 if let recovery = live.recoveryDirectory { Button("Recovery copies") { NSWorkspace.shared.open(recovery) } }
-            } label: { SymbolIcon(systemName: "ellipsis") }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: RemileControl.toolHit, height: RemileControl.toolHit).accessibilityLabel("Connection options")
-        }.buttonStyle(RemileToolStyle()).foregroundStyle(RemileStyle.ink)
-            .padding(.leading, RemileControl.spacing).padding(.trailing, RemileControl.spacing * 2)
-            .frame(height: 48).background(RemileStyle.editorBar)
+            } label: {
+                HStack(spacing: 4) {
+                    state.icon
+                    if let label = state.label { Text(label).font(RemileType.small) }
+                }
+                .foregroundStyle(state.warning ? RemileStyle.warning : RemileStyle.secondaryInk)
+                .frame(minWidth: RemileControl.toolHit, minHeight: RemileControl.toolHit)
+            }
+            .menuStyle(.borderlessButton).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+            .accessibilityLabel("Overleaf sync").accessibilityValue(state.detail)
+            .remileHelp(state.detail)
+        }.fixedSize()
             .sheet(isPresented: $accounts) { OverleafAccountManager(library: library, selected: connection.profileID, requestGitToken: true, prepareRemoval: { _ in false }) { accounts = false } }
             .onAppear {
                 project.canReviewChanges = live.connected && !live.syncingFiles && !live.reviewing && live.pendingDocumentCount == 0
@@ -58,20 +68,27 @@ struct OverleafBar: View {
             .onChange(of: library.offlineMode || NetworkAccess.offline) { Task { await live.networkChanged() } }
             .onChange(of: live.connectionRetriesExhausted) { _, exhausted in if exhausted { connectionFailed() } }
     }
-    @ViewBuilder private var status: some View {
+    private var offline: Bool { !library.hasNetwork || library.offlineMode || NetworkAccess.offline }
+    private var needsReview: Bool { live.requiresGitReview && !live.loadingRemote }
+
+    private func reviewChanges() { Task { await live.reviewGit() } }
+
+    private var status: (icon: SymbolIcon, label: String?, detail: String, warning: Bool) {
         if project.dirty, let message = project.message, message.hasPrefix("Save failed:") {
-            Text("Couldn’t save").foregroundStyle(RemileStyle.warning).help(message)
-        } else if !library.hasNetwork || library.offlineMode || NetworkAccess.offline { Text("Offline").foregroundStyle(RemileStyle.secondaryInk) }
-        else if live.requiresGitReview && !live.loadingRemote { Text("Review needed").foregroundStyle(RemileStyle.warning) }
-        else if let issue = live.issue { Text(live.pauseReason).foregroundStyle(RemileStyle.warning).help(issue) }
-        else if live.loadingRemote { Text("Checking Overleaf…").foregroundStyle(RemileStyle.secondaryInk) }
-        else if live.syncingFiles { Text("Syncing…").foregroundStyle(RemileStyle.secondaryInk) }
-        else if live.pendingDocumentCount > 0 { Text("Waiting to sync").foregroundStyle(RemileStyle.secondaryInk) }
-        else {
-            Text("Saved").foregroundStyle(RemileStyle.secondaryInk)
-                .help(live.lastConfirmedAt.map { "Saved on this Mac. Automatic Git sync. Last remote confirmation " + $0.formatted(date: .omitted, time: .standard) + "." }
-                      ?? "Saved on this Mac. Connecting to Overleaf automatically.")
+            return (SymbolIcon(systemName: "exclamationmark.circle"), "Couldn’t save", message, true)
         }
+        if offline { return (SymbolIcon(systemName: "icloud.slash"), "Offline", "Overleaf is offline.", false) }
+        if needsReview { return (SymbolIcon(systemName: "exclamationmark.circle"), compact ? "Review changes" : nil, "Overleaf changes need review.", true) }
+        if let issue = live.issue { return (SymbolIcon(systemName: "exclamationmark.circle"), nil, live.pauseReason + ". " + issue, true) }
+        if live.loadingRemote || live.connecting { return (SymbolIcon(systemName: "arrow.triangle.2.circlepath"), nil, "Checking Overleaf…", false) }
+        if live.syncingFiles { return (SymbolIcon(systemName: "arrow.triangle.2.circlepath"), nil, "Syncing with Overleaf…", false) }
+        if live.pendingDocumentCount > 0 {
+            return (SymbolIcon(systemName: "icloud"), nil, project.dirty ? "Changes are waiting to be saved and synced." : "Saved on this Mac. Waiting to sync with Overleaf.", false)
+        }
+        if let confirmation = live.lastConfirmedAt {
+            return (SymbolIcon(systemName: "checkmark.icloud"), nil, "Last confirmed with Overleaf " + confirmation.formatted(date: .abbreviated, time: .shortened) + ".", false)
+        }
+        return (SymbolIcon(systemName: "icloud"), nil, "Saved on this Mac. Connecting to Overleaf automatically.", false)
     }
 
 }

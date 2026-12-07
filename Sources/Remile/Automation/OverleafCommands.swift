@@ -26,20 +26,20 @@ import Foundation
                 return ["ok": false, "error": "This project has several connections. Choose --connection from overleaf list.", "connections": matches.map { metadata($0, library: library) }]
             }
             let root = library.root(connection)
-            let sessions = models.filter { $0.page != .writer && $0.texProject?.root.standardizedFileURL.path == root.standardizedFileURL.path }
+            let sessions = models.filter { $0.writer == nil && $0.texProject?.root.standardizedFileURL.path == root.standardizedFileURL.path }
             let selected = sessions.filter { request.target == nil || $0.automationTarget == request.target }
             guard request.target == nil || selected.count == 1 else { throw Failure("The target is not an open session of this project. Run documents again.") }
             guard selected.count <= 1 else { throw Failure("This project is open in several windows. Choose --target from documents.") }
             var home = selected.first
             if request.action == "open", home == nil {
                 guard request.opensWindow else { throw Failure("Use read or build without changing the workspace, or add --show to open this project.") }
-                guard let destination = current ?? models.first, destination.page != .writer, !destination.opening, destination.texProject?.dirty != true, !destination.reader.dirty, destination.writer?.dirty != true else { throw Failure("Save the current document or open a separate window first.") }
+                guard let destination = current ?? models.first, destination.writer == nil, !destination.opening, destination.texProject?.dirty != true, !destination.reader.dirty else { throw Failure("Save the current document or open a separate window first.") }
                 guard FileManager.default.fileExists(atPath: root.path) else { throw Failure("The local project folder is missing. Reconnect it in the Overleaf library.") }
                 destination.open(root)
                 guard destination.texProject?.root.standardizedFileURL.path == root.standardizedFileURL.path else { throw Failure(destination.error ?? "The project could not be opened.") }
                 home = destination
             }
-            if request.opensWindow { home?.overleaf.browsing = false }
+            if request.opensWindow { home?.resumeEditor() }
             if request.action == "review" {
                 return await OverleafReviewCommands.handle(connection: connection, root: root, project: home?.texProject, format: request.kind, output: request.output, library: library)
             }

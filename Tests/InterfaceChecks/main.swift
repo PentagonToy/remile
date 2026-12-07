@@ -97,8 +97,32 @@ Task { @MainActor in
     for dark in [false, true] {
         UserDefaults.standard.setVolatileDomain([ReaderAppearance.preference: dark ? "Dark" : "Light"], forName: UserDefaults.argumentDomain)
         let theme = dark ? "dark" : "light"
-        let home = HomeModel(); home.recent = [fixture]
-        await snapshot(HomeWorkspace(model: home, loadOnAppear: false), name: "home-" + theme, size: NSSize(width: 1120, height: 800), dark: dark)
+        let home = HomeModel(index: LibraryIndex(location: output.appendingPathComponent("search.sqlite")),
+                             overleaf: OverleafLibrary(directory: output.appendingPathComponent("overleaf")))
+        home.recent = [fixture, firstPDF, word]
+        for width: CGFloat in [560, 1120] {
+            await snapshot(HomeWorkspace(model: home, loadOnAppear: false).foregroundStyle(RemileStyle.ink),
+                           name: "home-\(Int(width))-" + theme, size: NSSize(width: width, height: 720), dark: dark)
+        }
+        let projectFolder = output.appendingPathComponent("Manuscript")
+        try! FileManager.default.createDirectory(at: projectFolder, withIntermediateDirectories: true)
+        let source = projectFolder.appendingPathComponent("main.tex")
+        try! Data("\\section{Methods}\nA draft stays open while a paper is on screen.".utf8).write(to: source)
+        let project = try! TeXProject(projectFolder, historyEnabled: false)
+        home.texProject = project
+        home.resumeEditor()
+        try! (data as Data).write(to: firstPDF)
+        home.showWorkspace(.reference)
+        home.openReferencePDF(firstPDF, page: 0)
+        for _ in 0..<50 where home.openingLibraryDocument { try? await Task.sleep(for: .milliseconds(20)) }
+        verify(home.showsLibraryDocument && home.texProject === project, "Reference opens alongside the editor")
+        await snapshot(ReadingShell(home: home, reader: home.reader).foregroundStyle(RemileStyle.ink),
+                       name: "workspace-reading-" + theme, size: NSSize(width: 560, height: 720), dark: dark)
+        home.resumeEditor()
+        await snapshot(ReadingShell(home: home, reader: home.reader).foregroundStyle(RemileStyle.ink),
+                       name: "workspace-editor-" + theme, size: NSSize(width: 1120, height: 720), dark: dark)
+        home.closeLibraryDocument()
+        home.closeTeX()
         await snapshot(ConvertWorkspace(), name: "convert-empty-" + theme, size: NSSize(width: 940, height: 600), dark: dark)
         let queued = ConversionModel(); queued.inputs = [URL(fileURLWithPath: "/tmp/Research notes.md"), URL(fileURLWithPath: "/tmp/Diagram.png")]
         await snapshot(ConvertWorkspace(model: queued), name: "convert-queue-" + theme, size: NSSize(width: 940, height: 600), dark: dark)
@@ -110,7 +134,9 @@ Task { @MainActor in
         ready.inputs = [item.input]; ready.batch = ConversionBatch(directory: temp, items: [item]); ready.selected = item.id
         await snapshot(ConvertWorkspace(model: ready), name: "convert-ready-" + theme, size: NSSize(width: 940, height: 600), dark: dark)
         await snapshot(HStack { Text("PDF Preview"); Spacer(); ReaderZoomControls(zoom: zoom) }.padding(12), name: "zoom-controls-" + theme, size: NSSize(width: 600, height: 64), dark: dark)
-        await snapshot(ReaderSettings(), name: "settings-" + theme, size: NSSize(width: 584, height: 404), dark: dark)
+        await snapshot(ReaderSettings(), name: "settings-" + theme, size: NSSize(width: 720, height: 560), dark: dark)
+        await snapshot(StorageSetup(iCloud: output).foregroundStyle(RemileStyle.ink),
+                       name: "storage-setup-" + theme, size: NSSize(width: 472, height: 245), dark: dark)
         let md = "# Reading at 150%\n\nA readable paragraph with **emphasis** and inline `code`.\n\n> A quotation stays aligned.\n\n- First point\n- Second point"
         await snapshot(MarkdownWorkspace(source: .constant(md), mode: .split), name: "markdown-split-" + theme, size: NSSize(width: 1000, height: 650), dark: dark)
         await snapshot(MarkdownPreview(source: md, scale: 1.5), name: "markdown-zoom-" + theme, size: NSSize(width: 760, height: 480), dark: dark)

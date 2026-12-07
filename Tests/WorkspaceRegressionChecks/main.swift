@@ -135,15 +135,15 @@ Task { @MainActor in
  sidebarHost.sizingOptions = []
  let sidebarWindow = NSWindow(contentRect:NSRect(x:0,y:0,width:280,height:700),styleMask:[.titled,.resizable],backing:.buffered,defer:false)
  sidebarWindow.contentView=sidebarHost;sidebarWindow.setContentSize(NSSize(width:280,height:700));sidebarHost.frame=NSRect(x:0,y:0,width:280,height:700);sidebarWindow.orderFront(nil)
- for _ in 0..<3 { for (files,outline) in [(false,true),(true,false),(false,false),(true,true)] {
-     sidebarState.files=files;sidebarState.outline=outline
+ for _ in 0..<4 { for pane in TeXSidebarState.Pane.allCases {
+     sidebarState.pane=pane
      await Task.yield();sidebarHost.layoutSubtreeIfNeeded()
-     guard sidebarHost.fittingSize.height <= 701 && sidebarHost.bounds.height <= 701 && sidebarWindow.contentView!.bounds.height <= 701 else { print("FAILED sidebar disclosure grows window",files,outline,sidebarHost.fittingSize,sidebarHost.bounds,sidebarWindow.frame);exit(1) }
+     guard sidebarHost.fittingSize.height <= 701 && sidebarHost.bounds.height <= 701 && sidebarWindow.contentView!.bounds.height <= 701 else { print("FAILED sidebar mode grows window",pane,sidebarHost.fittingSize,sidebarHost.bounds,sidebarWindow.frame);exit(1) }
  } }
- sidebarState.files=false;sidebarState.outline=true
+ sidebarState.pane = .outline
  await render(TeXProjectSidebar(project:sidebarProject,state:sidebarState).foregroundStyle(RemileStyle.ink).tint(RemileStyle.accent),name:"tex-outline-expanded",size:NSSize(width:280,height:700),dark:true)
  sidebarWindow.orderOut(nil)
- print("Passed 12 bounded LaTeX sidebar disclosure transitions with 100 headings")
+ print("Passed 12 bounded LaTeX sidebar mode transitions with 100 headings")
  let outlined=PDFDocument(data:bytes)!,outlineRoot=PDFOutline()
  for (index,title) in ["Cover","Half-title","Introduction"].enumerated() { let item=PDFOutline();item.label=title;item.destination=PDFDestination(page:outlined.page(at:index)!,at:.zero);outlineRoot.insertChild(item,at:index) }
  outlined.outlineRoot=outlineRoot

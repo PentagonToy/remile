@@ -56,9 +56,9 @@ struct PDFWorkspace: View {
                     Button("Dismiss") { session.dismissCitationStatus() }
                 }.padding(10).background(RemileStyle.editorBar)
             }
-            PDFDocumentTabs(reader: readingSession)
+            PDFDocumentTabs(reader: readingSession?.allowsWindowTabs == true ? readingSession : nil)
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
-        .focusedSceneValue(\.pdfSlideAction, session.document.map { !$0.isLocked && $0.pageCount > 0 } == true ? presentSlides : nil)
+        .focusedSceneValue(\.pdfSlideAction, pdfTabVisible && session.document.map { !$0.isLocked && $0.pageCount > 0 } == true ? presentSlides : nil)
         .onAppear {
             readingSession?.pdfSession = session
             readingSession?.pdfInspection = { [weak session = session] page, find, render in
@@ -73,7 +73,7 @@ struct PDFWorkspace: View {
             session.undoManager = undoManager
             session.readingURL = fileURL
             session.load(data)
-            readingSession?.checkPDFFile()
+            if pdfTabVisible { readingSession?.checkPDFFile() }
             if showsAnnotationPanel { session.loadComments() }
             revealLibraryPage()
             if !session.query.isEmpty { session.search() }
@@ -100,7 +100,7 @@ struct PDFWorkspace: View {
             if pdfTabVisible { readingSession?.checkPDFFile() }
         }
         .onChange(of: pdfTabVisible) { _, visible in
-            if visible { readingSession?.checkPDFFile() }
+            if visible { readingSession?.checkPDFFile(); revealLibraryPage() }
             else { readingSession?.cancelPDFRefresh() }
         }
         .onChange(of: session.query) { session.search() }
@@ -327,7 +327,7 @@ struct PDFWorkspace: View {
     }
 
     private func revealLibraryPage() {
-        guard let request = navigation.request, let fileURL,
+        guard pdfTabVisible, let request = navigation.request, let fileURL,
               fileURL.resolvingSymlinksInPath().path == URL(fileURLWithPath: request.path).resolvingSymlinksInPath().path else { return }
         session.revealLibraryPage(request.page, terms: request.terms, excerpt: request.noteExcerpt, addNote: request.noteExcerpt != nil)
         navigation.request = nil

@@ -20,6 +20,88 @@ import XCTest
         XCTAssertEqual(Array((store.stringArray(forKey: keys[0]) ?? []).prefix(3)), ["/tmp/remile-new-document.pdf", project, markdown])
         XCTAssertEqual(store.dictionary(forKey: keys[2])?[project] as? Double, 10)
     }
+    func testLibraryDocumentAndDraftKeepIndependentStateInTheSameWorkspace() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = HomeModel(index: LibraryIndex(location: root.appendingPathComponent("index.sqlite")),
+                              overleaf: OverleafLibrary(directory: root.appendingPathComponent("overleaf")))
+        let note = root.appendingPathComponent("Notes.md")
+        try Data("# Library notes".utf8).write(to: note)
+        model.newMarkdown()
+        model.reader.document.content = .markdown("Unfinished draft")
+        XCTAssertTrue(model.showsEditor)
+        let draft = model.reader.identity
+
+        model.returnFromEditor()
+        XCTAssertEqual(model.page, .home)
+        XCTAssertFalse(model.showsEditor)
+        model.showWorkspace(.search)
+        model.openLibraryDocument(note, from: .search)
+        for _ in 0..<100 where model.openingLibraryDocument { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(model.showsLibraryDocument)
+        XCTAssertEqual(model.libraryReader.url, note)
+        XCTAssertTrue(model.foregroundReader === model.libraryReader)
+        let reading = model.libraryReader.identity
+        XCTAssertEqual(model.automationDocuments.compactMap { $0["target"] as? String }, [draft.uuidString, reading.uuidString])
+
+        model.resumeEditor()
+        XCTAssertTrue(model.showsEditor)
+        XCTAssertEqual(model.reader.identity, draft)
+        XCTAssertEqual(model.reader.bytes, Data("Unfinished draft".utf8))
+        let mailbox = root.appendingPathComponent("Automation")
+        try FileManager.default.createDirectory(at: mailbox, withIntermediateDirectories: true)
+        let bridge = Task { await EditorBridge.serve({ model }, directory: mailbox) }
+        defer { bridge.cancel() }
+        let request = EditorBridge.Request(operation: "read", target: reading)
+        let response = mailbox.appendingPathComponent(request.id.uuidString + ".response.json")
+        try JSONEncoder().encode(request).write(to: mailbox.appendingPathComponent(request.id.uuidString + ".request.json"), options: .atomic)
+        for _ in 0..<100 where !FileManager.default.fileExists(atPath: response.path) { try await Task.sleep(for: .milliseconds(10)) }
+        let reply = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: response)) as? [String: Any])
+        XCTAssertEqual(reply["source"] as? String, "# Library notes")
+        XCTAssertTrue(model.showsEditor)
+        model.showWorkspace(.reference)
+        model.resumeLibraryDocument()
+        XCTAssertTrue(model.showsLibraryDocument)
+        XCTAssertEqual(model.libraryReader.identity, reading)
+        XCTAssertTrue(model.containsAutomationTarget(reading))
+        model.closeLibraryDocument()
+        XCTAssertEqual(model.page, .search)
+        XCTAssertNil(model.libraryReader.url)
+        XCTAssertTrue(model.reader.dirty)
+    }
+
+    func testBrowsingKeepsTeXAndWriterAvailableToAutomation() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("Original".utf8).write(to: root.appendingPathComponent("main.tex"))
+        let model = HomeModel(index: LibraryIndex(location: root.appendingPathComponent("index.sqlite")),
+                              overleaf: OverleafLibrary(directory: root.appendingPathComponent("overleaf")))
+        model.newWriter()
+        let writer = try XCTUnwrap(model.writer)
+        model.showWorkspace(.reference)
+        XCTAssertFalse(model.showsEditor)
+        XCTAssertEqual(model.automationTarget, writer.identity)
+        model.resumeEditor()
+        XCTAssertTrue(model.showsEditor)
+        XCTAssertTrue(model.writer === writer)
+        XCTAssertTrue(model.closeWriter())
+
+        let project = try TeXProject(root, historyEnabled: false)
+        model.texProject = project
+        model.resumeEditor()
+        project.updateBuffer("main.tex", to: "Unfinished LaTeX")
+        model.overleaf.browsing = true
+        XCTAssertFalse(model.showsEditor)
+        XCTAssertEqual(model.automationTarget, project.identity)
+        model.showWorkspace(.search)
+        model.resumeEditor()
+        XCTAssertTrue(model.showsEditor)
+        XCTAssertTrue(model.texProject === project)
+        XCTAssertEqual(project.buffers["main.tex"], "Unfinished LaTeX")
+    }
+
     func testNewTabHasItsDocumentBeforeTheWindowIsRegistered() async throws {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

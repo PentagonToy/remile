@@ -16,6 +16,8 @@ A source ZIP opens into a new project folder. The ZIP stays unchanged. Source re
 
 Drop files or folders into **Files** or onto a project folder. Folder imports keep their nested structure. Compiling refreshes the list after changes made outside the app. To list or move files from a terminal, use the [CLI](../cli.md#open-editor).
 
+Use **Files** to browse the on-disk project, **Groups** to organise files without moving them, and **Outline** to jump to headings. Click a file to select it. Double-click or press Return to open it. Use **Filter files** to find a name or relative path.
+
 Right-click a file, folder or collection and choose **Rename** to edit its row. For a file such as `figure.svg`, typing replaces the selected name `figure` and keeps `.svg`. Return or a click elsewhere saves a valid name. Escape cancels. EPS, SVG and raster graphics use the image icon. PDFs use the document icon.
 
 Outline follows the project’s sections. Drag the divider to give either the source or PDF more room.
@@ -26,7 +28,7 @@ Opened files appear in the bottom tab bar. Select a tab to switch source, drag i
 
 Use **Control-Tab** and **Control-Shift-Tab** to move between source tabs. **Command-W** closes the current tab. When only one source tab remains, it closes the project through the usual save confirmation.
 
-Source line numbers are on by default. Change **Settings → LaTeX → Line numbers** to hide them. The same setting applies to Overleaf sources.
+Source line numbers are on by default. Change **Settings → Advanced → LaTeX → Line numbers** to hide them. The same setting applies to Overleaf sources.
 
 Double-click in the PDF to return to the corresponding source. Word context refines the target when it matches clearly. Ambiguous text and figures keep the SyncTeX location. Selecting text alone does not move the source. Type `\cite{` to search your bibliography and Reference while writing. [Read the citation hints →](../reference.md#read-citation-hints)
 
@@ -38,7 +40,7 @@ Press `⌘F` to open Find below the source. `⌥⌘F` also opens the replacement
 
 Type a backslash and a letter for local command suggestions. `⌥Escape` opens completion after a bare backslash. Arrow keys choose an item, Return or Tab accepts it, and Escape dismisses the list. Common maths commands show a symbol or a short example beside the command.
 
-While the cursor is inside a supported equation, the preview below the source grows for multiple rows and scales to fit long equations. Use **Settings → LaTeX → Live equation preview** to turn it off. With automatic delimiter pairing enabled, type `_` or `^` to insert braces around a subscript or superscript. At the closing brace, press Tab to leave the argument. In a fraction, Tab moves from the numerator to the denominator, then out of the fraction. An incomplete edit dims the last valid preview of the same equation. Use the PDF build to check equations that use custom commands.
+While the cursor is inside a supported equation, the preview below the source grows for multiple rows and scales to fit long equations. Use **Settings → Advanced → LaTeX → Live equation preview** to turn it off. With automatic delimiter pairing enabled, type `_` or `^` to insert braces around a subscript or superscript. At the closing brace, press Tab to leave the argument. In a fraction, Tab moves from the numerator to the denominator, then out of the fraction. An incomplete edit dims the last valid preview of the same equation. Use the PDF build to check equations that use custom commands.
 
 In the completion list, use the arrow keys to see the shape of a fraction, root or other supported maths template. Press Tab or Return to insert the command with empty arguments.
 
@@ -58,7 +60,7 @@ Open **Errors** beside **Compile**. Use the **Go to source** button on a diagnos
 
 The preview shows any PDF the compiler produces. If a build produces no PDF, the previous preview stays visible when available. A green check means the PDF matches the current source.
 
-If a build reports a missing package, open **TeX setup** for installation guidance. If another TeX installation already has the package, select its binaries folder in **Settings → LaTeX → TeX binaries**.
+If a build reports a missing package, open **TeX setup** for installation guidance. If another TeX installation already has the package, select its binaries folder in **Settings → Advanced → LaTeX → TeX binaries**.
 
 With ChatGPT connected, use **Go to source** on the diagnostic, then choose **Suggest fix**. Review the proposed edit and choose **Apply and compile** to check the result.
 
@@ -71,7 +73,7 @@ With ChatGPT connected, use **Go to source** on the diagnostic, then choose **Su
 
 Choose **Submission check** from the Compile menu to build a clean copy with your local TeX engine and the current project files. A supplied `.bbl` is checked without regenerating it. If the check fails, open the source error or build log.
 
-Use **Settings → LaTeX → Check LaTeX Environment** to inspect the local tools. remile provides guidance before any package installation.
+Use **Settings → Advanced → LaTeX → Check LaTeX Environment** to inspect the local tools. remile provides guidance before any package installation.
 
 Click the source background control beside the text size to switch between **Default** and **Paper**. Default follows the app appearance. Paper stays softly white.
 

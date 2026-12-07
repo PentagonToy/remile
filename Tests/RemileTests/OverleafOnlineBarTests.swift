@@ -10,14 +10,14 @@ final class OverleafOnlineBarTests: XCTestCase {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         try "Body".write(to: root.appendingPathComponent("main.tex"), atomically: true, encoding: .utf8)
-        let project = try TeXProject(root, historyEnabled: false)
+        let project = try TeXProject(root, historyEnabled: false, displayName: "A quiet page")
         let library = OverleafLibrary(directory: root.appendingPathComponent("Library"))
         library.offlineMode = true
         let connection = OverleafConnection(id: UUID(), projectID: String(repeating: "a", count: 24), name: "Fixture", account: "Fixture", branch: "main")
         project.updateBuffer("main.tex", to: "Unsaved body")
         XCTAssertTrue(project.dirty)
         for dark in [false, true] {
-            let host = NSHostingView(rootView: OverleafBar(library: library, project: project, connection: connection).environment(\.colorScheme, dark ? .dark : .light))
+            let host = NSHostingView(rootView: OverleafSyncControl(library: library, project: project, connection: connection).environment(\.colorScheme, dark ? .dark : .light))
             host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             host.frame = NSRect(x: 0, y: 0, width: 560, height: 48); host.layoutSubtreeIfNeeded()
             let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
@@ -56,18 +56,18 @@ final class OverleafOnlineBarTests: XCTestCase {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         try "\\documentclass{article}\n\\begin{document}A page.\\end{document}".write(to: root.appendingPathComponent("main.tex"), atomically: true, encoding: .utf8)
-        let project = try TeXProject(root, historyEnabled: false)
+        let project = try TeXProject(root, historyEnabled: false, displayName: "A quiet page")
         let library = OverleafLibrary(directory: root.appendingPathComponent("Library"))
         library.offlineMode = true
         let connection = OverleafConnection(id: UUID(), projectID: String(repeating: "a", count: 24), name: "A paper", account: "Research", branch: "main")
         await project.liveWorkspace.start(project: project, library: library, connection: connection)
         for dark in [false, true] {
             for width in [560.0, 1200.0] {
-                let view = OverleafBar(library: library, project: project, connection: connection)
+                let view = TeXWorkspace(project: project, close: {}, title: "Overleaf", overleafConnection: connection, overleafLibrary: library)
                     .environment(\.colorScheme, dark ? .dark : .light)
                 let host = NSHostingView(rootView: view)
                 host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-                host.frame = NSRect(x: 0, y: 0, width: width, height: 48)
+                host.frame = NSRect(x: 0, y: 0, width: width, height: 460)
                 host.layoutSubtreeIfNeeded()
                 let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
                 host.cacheDisplay(in: host.bounds, to: bitmap)

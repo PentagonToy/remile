@@ -6,12 +6,94 @@ import UniformTypeIdentifiers
 @MainActor
 final class HomeModel: ObservableObject {
     let reader = ReadingSession()
+    let libraryReader = ReadingSession(allowsWindowTabs: false)
+    let libraryCanvas = PDFCanvasReuse<PDFSelectionView>()
+    enum Focus { case workspace, editor, libraryDocument }
+    @Published private(set) var focus: Focus = .workspace
+    @Published private(set) var openingLibraryDocument = false
+    private(set) var libraryDocumentOrigin = Page.reference
+    private var libraryOpenTask: Task<Void, Never>?
+
+    var hasEditor: Bool { texProject != nil || reader.url != nil || writer != nil }
+    var showsEditor: Bool { !overleaf.browsing && focus == .editor && hasEditor }
+    var showsLibraryDocument: Bool { !overleaf.browsing && focus == .libraryDocument && libraryReader.url != nil }
+    var foregroundReader: ReadingSession { showsLibraryDocument ? libraryReader : reader }
+
+    func showWorkspace(_ destination: Page) {
+        guard pdfSearchEditing.confirmLeaving() else { return }
+        leaveDocumentFocus()
+        overleaf.browsing = false
+        focus = .workspace
+        page = destination
+    }
+
+    func showOverleaf() {
+        guard !overleaf.browsing, pdfSearchEditing.confirmLeaving() else { return }
+        leaveDocumentFocus()
+        overleaf.openLibrary()
+    }
+
+    private func leaveDocumentFocus() {
+        if (showsEditor || showsLibraryDocument), RemileWindows.shared.active === self {
+            NSApp.keyWindow?.makeFirstResponder(nil)
+        }
+    }
+
+    func resumeEditor() {
+        guard hasEditor, pdfSearchEditing.confirmLeaving() else { return }
+        if showsLibraryDocument { leaveDocumentFocus() }
+        overleaf.browsing = false
+        focus = .editor
+    }
+
+    func resumeLibraryDocument() {
+        guard libraryReader.url != nil, pdfSearchEditing.confirmLeaving() else { return }
+        if showsEditor { leaveDocumentFocus() }
+        overleaf.browsing = false
+        focus = .libraryDocument
+    }
+
+    func openReferencePDF(_ url: URL, page: Int) {
+        openLibraryDocument(url, from: .reference, hit: LibraryHit(path: url.path, folderID: "reference", page: page + 1, excerpt: "", score: 0))
+    }
+
+    func openLibraryDocument(_ url: URL, from origin: Page, hit: LibraryHit? = nil) {
+        guard pdfSearchEditing.confirmLeaving() else { return }
+        if reader.url?.standardizedFileURL == url.standardizedFileURL {
+            resumeEditor()
+            if let hit { ReaderNavigation.shared.reveal(hit, query: "") }
+            return
+        }
+        libraryOpenTask?.cancel()
+        openingLibraryDocument = true
+        error = nil
+        libraryOpenTask = Task {
+            defer { if !Task.isCancelled { openingLibraryDocument = false; libraryOpenTask = nil } }
+            do {
+                if url != libraryReader.url {
+                    let data = try await Task.detached(priority: .userInitiated) { try StoragePaths.readDocument(url) }.value
+                    try Task.checkCancellation()
+                    try libraryReader.open(url, data: data, recordRecent: false)
+                }
+                guard libraryReader.url == url else { return }
+                libraryDocumentOrigin = origin
+                if !overleaf.browsing && page == origin && focus == .workspace { resumeLibraryDocument() }
+                if let hit { ReaderNavigation.shared.reveal(hit, query: "") }
+            } catch is CancellationError {
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    func closeLibraryDocument() {
+        let wasVisible = showsLibraryDocument
+        if libraryReader.close(), wasVisible { showWorkspace(libraryDocumentOrigin) }
+    }
     let pdfCanvas = PDFCanvasReuse<PDFSelectionView>()
     let latexCanvas = PDFCanvasReuse<TeXPreviewPDFView>()
     let overleaf: OverleafLibrary
     @Published var texProject: TeXProject?
     private(set) lazy var assistant = DocumentAssistant(historyKey: "search")
-    enum Page { case home, search, reference, extensions, writer }
+    enum Page { case home, search, reference, extensions }
     @Published var writer: WriterModel?
     let references = ReferenceModel()
     @Published var opening = false
@@ -60,6 +142,7 @@ final class HomeModel: ObservableObject {
     }
     @Published var libraryPresented = false
     @Published var guidePresented = false
+    @Published var settingsPresented = false
     @Published var askPresented = false
     @Published private(set) var searchOffset = 0
     @Published private(set) var searchHasMore = false
@@ -343,6 +426,10 @@ final class HomeModel: ObservableObject {
     func open(_ url: URL) { open(url, inNewPDFTab: true) }
     func open(_ url: URL, inNewPDFTab: Bool) {
         error = nil
+        if libraryReader.url?.standardizedFileURL == url.standardizedFileURL {
+            resumeLibraryDocument()
+            return
+        }
         if url.pathExtension.lowercased() == "pdf" {
             if opening { queuedPDFs.append(url); return }
             if inNewPDFTab, RemileWindows.shared.openPDFTab(url, from: self) { return }
@@ -358,7 +445,7 @@ final class HomeModel: ObservableObject {
                 if !queuedPDFs.isEmpty { open(queuedPDFs.removeFirst()) }
             }
             do {
-                let data = try await Task.detached(priority: .userInitiated) { try Data(contentsOf: url) }.value
+                let data = try await Task.detached(priority: .userInitiated) { try StoragePaths.readDocument(url) }.value
                 try openPreparedDocument(url, data: data)
             } catch { self.error = error.localizedDescription }
         }
@@ -366,7 +453,7 @@ final class HomeModel: ObservableObject {
 
     func openPreparedDocument(_ url: URL, data: Data, recordRecent: Bool = true) throws {
         try reader.open(url, data: data, recordRecent: recordRecent)
-        if reader.url == url { overleaf.browsing = false; if recordRecent { self.recordRecent(url) } }
+        if reader.url == url { resumeEditor(); if recordRecent { self.recordRecent(url) } }
     }
 
     private static let recentPreference = "reader.recentDocuments"
@@ -413,6 +500,27 @@ final class HomeModel: ObservableObject {
         return Array(urls.filter { $0.isFileURL && seen.insert($0.standardizedFileURL.path).inserted }.prefix(20))
     }
 
+    private(set) var returnsToOverleafLibrary = false
+
+    func returnFromEditor() {
+        if returnsToOverleafLibrary { showOverleaf() }
+        else { showWorkspace(page) }
+    }
+
+    func closeEditor() {
+        if texProject != nil { closeTeXEditor() }
+        else if writer != nil { closeWriter() }
+        else { reader.close() }
+    }
+
+    func closeTeXEditor() {
+        let wasVisible = showsEditor
+        let returnToLibrary = returnsToOverleafLibrary
+        guard closeTeX(), wasVisible else { return }
+        if returnToLibrary { overleaf.browsing = true }
+        focus = .workspace
+    }
+
     @discardableResult func closeTeX(retainConnection: Bool = true) -> Bool {
         guard closeWriter() else { return false }
         guard pdfSearchEditing.confirmLeaving() else { return false }
@@ -423,6 +531,7 @@ final class HomeModel: ObservableObject {
             }
         }
         if !retainConnection { Task { await overleaf.discardWarmProject() } }
+        returnsToOverleafLibrary = false
         texProject = nil; return true
     }
     func newTeX() {
@@ -432,7 +541,7 @@ final class HomeModel: ObservableObject {
             do {
                 let project = try TeXProject(root, displayName: nil, draft: true)
                 project.savedDraft = { [weak self] in self?.recordRecent($0) }
-                texProject = project; overleaf.browsing = false; page = .home
+                texProject = project; page = .home; resumeEditor()
                 project.compile()
             } catch { try? FileManager.default.removeItem(at: root); throw error }
         } catch { self.error = "Could not create LaTeX draft: " + error.localizedDescription }
@@ -450,19 +559,23 @@ final class HomeModel: ObservableObject {
         } else { openTeXProject(root) }
     }
     private func openTeXProject(_ root: URL) {
-        if let current = texProject, current.root.path == root.standardizedFileURL.path { overleaf.browsing = false; return }
+        if let current = texProject, current.root.path == root.standardizedFileURL.path { resumeEditor(); return }
         let connection = overleaf.connection(for: root)
+        let fromLibrary = overleaf.browsing && connection != nil
         if connection != nil, RemileWindows.shared.focusOpenTeXProject(root) { return }
         if let warm = overleaf.takeWarmProject(root) {
             guard reader.close(), closeTeX() else { _ = overleaf.retainWarmProject(warm); return }
             warm.liveWorkspace.reopen()
-            texProject = warm; overleaf.browsing = false; recordRecent(warm.root)
+            returnsToOverleafLibrary = fromLibrary
+            texProject = warm; resumeEditor(); recordRecent(warm.root)
             return
         }
         do {
             let marks = connection.map { EditorEditMarks.Shared(root: StorageLocation.root(), machine: StorageLocation.machineID(), project: $0.projectID) }
             let project = try TeXProject(root, historyEnabled: connection == nil, displayName: connection?.name, sharedEditMarks: marks, waitForOverleaf: connection != nil)
-            guard reader.close(), closeTeX() else { return }; texProject = project; overleaf.browsing = false
+            guard reader.close(), closeTeX() else { return }
+            returnsToOverleafLibrary = fromLibrary
+            texProject = project; resumeEditor()
             if let connection { project.renameConnectedProject = { [weak library = overleaf] name in
                 guard let library else { throw OverleafProjectRename.Failure.unavailable }
                 try await library.renameProject(connection.id, to: name)
@@ -477,9 +590,9 @@ final class HomeModel: ObservableObject {
         catch { self.error = error.localizedDescription }
     }
     @discardableResult func closeWriter() -> Bool {
-        guard page == .writer, let writer else { return true }
+        guard let writer else { return true }
         guard writer.confirmLeaving() else { return false }
-        self.writer = nil; page = .home; return true
+        self.writer = nil; return true
     }
     private func makeWriter() -> WriterModel {
         let model = WriterModel()
@@ -491,22 +604,29 @@ final class HomeModel: ObservableObject {
         let model = makeWriter(); opening = true; error = nil
         Task {
             defer { opening = false }
-            if await model.openFile(url) { writer = model; overleaf.browsing = false; page = .writer }
+            if await model.openFile(url) { writer = model; resumeEditor() }
             else { error = model.error }
         }
     }
     func newWriter() {
         guard closeTeX(), reader.close(), !opening else { return }
-        overleaf.browsing = false
         if writer == nil { writer = makeWriter() }
-        page = .writer
+        resumeEditor()
     }
-    func newMarkdown() { guard closeTeX(), !opening else { return }; if reader.newMarkdown() { overleaf.browsing = false; page = .home } }
+    func newMarkdown() { guard closeTeX(), !opening else { return }; if reader.newMarkdown() { page = .home; resumeEditor() } }
 
-    func chooseDocument() -> URL? {
+    func chooseDocument(near recent: URL? = nil) -> URL? {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = ReadingDocument.readableContentTypes + [UTType(filenameExtension: "docx")!]
         panel.prompt = "Open"; panel.canChooseDirectories = false
+        if let recent {
+            panel.title = "Choose the Recent File"
+            panel.directoryURL = recent.deletingLastPathComponent()
+            if recent.pathExtension.isEmpty {
+                panel.canChooseDirectories = true
+                panel.allowedContentTypes = []
+            }
+        }
         return panel.runModal() == .OK ? panel.url : nil
     }
 

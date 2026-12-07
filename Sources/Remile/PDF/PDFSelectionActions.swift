@@ -217,7 +217,7 @@ final class PDFSelectionView: PageNavigationPDFView {
             let command = HighlightRemovalCommand(view: self, document: document, annotation: target)
             let item = NSMenuItem(title: ["Text", "FreeText"].contains(target.type ?? "") ? "Delete Note" : ["Ink", "Square", "Circle"].contains(target.type ?? "") ? "Delete Drawing" : "Delete Highlight", action: #selector(HighlightRemovalCommand.invoke(_:)), keyEquivalent: "")
             item.target = command; item.representedObject = command; item.isEnabled = command.isEnabled
-            menu.insertItem(.separator(), at: 0); menu.insertItem(item, at: 0)
+            menu.addItem(.separator()); menu.addItem(item)
         }
         return menu
     }

@@ -8,7 +8,7 @@ File → New Window (⇧⌘N) opens an independent workspace. Save follows the a
 
 Navigation sidebars share a responsive starting width across Home, Search, PDF, Markdown, LaTeX and the Overleaf library. Drag a grip to adjust a panel. Narrow windows prioritise the document. LaTeX retains its centred initial source/PDF boundary.
 
-A skippable tour appears on first launch. Replay it with Take a tour in User guide, available from Home and Help. General settings controls appearance, animations, Work offline and update checks. Reduce Motion suppresses added motion. Decorative motion stops when its window loses focus or its view closes. Slow lighthouse beams update at most 12 times per second. See [installation and updates](../distribution.md).
+A skippable tour appears on first launch. Replay it with Take a tour in User guide, available from Home and Help. General settings contains the theme and updates. Advanced settings holds editor and search controls, including animation preferences. Reduce Motion suppresses added motion. Decorative motion stops when its window loses focus or its view closes. Slow lighthouse beams update at most 12 times per second. See [installation and updates](../distribution.md).
 
 ## PDF
 
@@ -34,15 +34,15 @@ Markdown settings control line numbers, source size, spelling and live preview. 
 
 Choose LaTeX on Home to open an untitled draft. Save asks for a project folder. Unchanged drafts close without a save question. Drop a source folder or ZIP onto the card to open an existing project. Choose a parent folder before extraction. remile. creates a new project folder, preserves assets and leaves the ZIP unchanged. Save writes to the extracted project. Source export creates a new ZIP. Unfinished source remains editable when compilation fails.
 
-Open a project folder, choose its main document and compile with a local TeX installation. LaTeX settings select the engine, binary directory, editor theme and history interval. Settings → LaTeX sets a shared compilation limit of 90, 180, 300 or 600 seconds. The default is 180 seconds.
+Open a project folder, choose its main document and compile with a local TeX installation. LaTeX settings select the engine, binary directory, editor theme and history interval. Settings → Advanced → LaTeX sets a shared compilation limit of 90, 180, 300 or 600 seconds. The default is 180 seconds.
 
-Files and Outline fold independently. Drag their dividing line to resize them. Outline follows literal input, include and subfile links. Virtual collections group files without changing source paths. Cmd/Shift selects multiple files for dragging or collection moves. Removing a collection preserves its files.
+The project navigator has three views. **Files** shows folders on disk. **Groups** groups files while keeping their source paths. **Outline** follows headings through literal input, include and subfile links. Select a file with one click. Double-click or press Return to open it. Filter by name or path, and use Cmd or Shift to select multiple files.
 
 The + menu creates files, folders and collections. New and imported files can use any extension. Use **Rename** in the context menu to edit the item in its row, or double-click the project title to rename the project. The file menu also offers **Copy relative path**, **Reveal in Finder**, **Duplicate** and **Move to Trash**.
 
 The bounded title box centres names that fit and keeps the beginning of long names visible. Selecting a PDF, EPS or image asset opens a preview beside the compiled document. EPS previews and pdfLaTeX conversion require `epstopdf` and supporting tools. SyncTeX links source and PDF locations. Cmd+/ toggles comments. Tab and Shift+Tab adjust indentation.
 
-A green check beside Compile means the PDF matches the current source. Errors opens diagnostics and dependency guidance. Settings → LaTeX → Check LaTeX Environment checks tools and declared packages without compiling or installing. Installation commands are provided for review. Successful compilation verifies the dependencies used by the project.
+A green check beside Compile means the PDF matches the current source. Errors opens diagnostics and dependency guidance. Settings → Advanced → LaTeX → Check LaTeX Environment checks tools and declared packages without compiling or installing. Installation commands are provided for review. Successful compilation verifies the dependencies used by the project.
 
 Compile options includes a fresh rebuild and submission comparison. The comparison builds the current source and a bibliography-embedded variant in separate snapshots. Writing tools offers reviewed bibliography embedding and author-note removal. History keeps checkpoints at the selected interval. The Recent menu can move local editing history to Trash.
 

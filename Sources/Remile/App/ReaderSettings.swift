@@ -1,68 +1,123 @@
 import SwiftUI
 
-private final class SettingsPresentation: ObservableObject {
-    @Published var section = "General"
-}
-
 struct ReaderSettings: View {
+    private enum Category: String, CaseIterable {
+        case general = "General", storage = "Storage", assistant = "AI", advanced = "Advanced"
+
+        var symbol: String {
+            switch self {
+            case .general: "slider.horizontal.3"
+            case .storage: "externaldrive"
+            case .assistant: "sparkles"
+            case .advanced: "gearshape.2"
+            }
+        }
+    }
+
+    private enum AdvancedSection: String, CaseIterable {
+        case interface = "Interface", search = "Search", pdf = "PDF", markdown = "Markdown", latex = "LaTeX"
+    }
+
     @AppStorage("editor.sidebarArtwork") private var sidebarArtwork = true
     @AppStorage(AnimationPolicy.preference) private var animations = true
     @AppStorage(ReaderScrolling.preference) private var elasticScrolling = true
     @AppStorage(ReaderAppearance.preference) private var appearance = ReaderAppearance.system.rawValue
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var windows = RemileWindows.shared
-    @StateObject private var presentation = SettingsPresentation()
+    @State private var section = Category.general
+    @State private var advanced = AdvancedSection.interface
+    @State private var confirmsDefaultPreferences = false
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack { Text("Settings").font(RemileType.windowTitle); Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.cancelAction) }.padding(22)
+            HStack {
+                Text("Settings").font(RemileType.windowTitle)
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+            }.padding(.horizontal, 22).padding(.vertical, 16)
             Divider()
             HStack(spacing: 0) {
                 VStack(spacing: 6) {
-                    category("General", symbol: "slider.horizontal.3")
-                    category("Storage", symbol: "externaldrive")
-                    Color.clear.frame(height: 8).accessibilityHidden(true)
-                    category("Search", symbol: "magnifyingglass")
-                    category("PDF", symbol: "doc.richtext")
-                    category("Markdown", symbol: "square.and.pencil")
-                    category("LaTeX", symbol: "doc.text")
-                    Color.clear.frame(height: 8).accessibilityHidden(true)
-                    category("AI", symbol: "sparkles")
+                    ForEach(Category.allCases, id: \.self) { category($0) }
                     Spacer()
-                }.padding(14).frame(width: 166).frame(maxHeight: .infinity).background(RemileStyle.sidebar)
+                }.padding(12).frame(width: 142).background(RemileStyle.sidebar)
                 Divider()
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(presentation.section).font(RemileType.heading).padding(.horizontal, 22).padding(.top, 20)
-                    if presentation.section == "General" { Form {
-                        Section("Version & updates") { RemileUpdateSettings() }
-                        Section("Appearance") {
-                            Toggle("Sidebar artwork", isOn: $sidebarArtwork)
-                            Toggle("Animations", isOn: $animations)
-                            HStack { Text("Theme"); Spacer(); RemileSegmentedControl(title: "Theme", selection: $appearance, options: ReaderAppearance.allCases.map(\.rawValue), label: { $0 }).frame(width: 240) }
+                    HStack {
+                        Text(section.rawValue).font(RemileType.heading)
+                        Spacer()
+                        if section == .advanced {
+                            Picker("Options for", selection: $advanced) {
+                                ForEach(AdvancedSection.allCases, id: \.self) { item in Text(item.rawValue).tag(item) }
+                            }.labelsHidden().fixedSize()
                         }
-                        Section("Network") { OfflineModeControl(); SettingsHint("Pause online services. Keep working locally.") }
-                        Section("Reading") { Toggle("Elastic scrolling", isOn: $elasticScrolling) }
-                        Section("Language") { EditorLanguageSettings() }
-                    }.formStyle(.grouped).scrollContentBackground(.hidden).font(RemileType.control) }
-                    else if presentation.section == "Storage" { StorageSettings() }
-                    else if presentation.section == "Search" { LibrarySearchSettings() }
-                    else if presentation.section == "Markdown" { MarkdownSettingsForm() }
-                    else if presentation.section == "PDF" { PDFSettingsForm() }
-                    else if presentation.section == "LaTeX" { TeXSettings(project: windows.active?.texProject) }
-                    else { Form {
-                        Section("AI assistance") { ChatGPTSettings(showsHeading: false) }
-                    }.formStyle(.grouped).scrollContentBackground(.hidden).font(RemileType.control) }
+                    }.padding(.horizontal, 22).padding(.top, 16)
+                    content
                 }.frame(maxWidth: .infinity, maxHeight: .infinity).background(RemileStyle.background).smoothScrolling()
             }
-        }.font(RemileType.control).buttonStyle(RemileActionStyle()).toggleStyle(.switch).frame(width: 720, height: 560).background(RemileStyle.background).presentationBackground(RemileStyle.background)
-    }
-    private func category(_ name: String, symbol: String) -> some View {
-        Button { presentation.section = name } label: {
-            SymbolLabel(name, systemImage: symbol).labelStyle(RemileNavigationLabelStyle()).font(RemileType.control).frame(maxWidth: .infinity, alignment: .leading).padding(10)
-                .background(presentation.section == name ? RemileStyle.accent.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 5)).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityValue(presentation.section == name ? "Selected" : "")
+        }.font(RemileType.control).buttonStyle(RemileActionStyle()).toggleStyle(.switch)
+            .frame(width: 720, height: 560).background(RemileStyle.background).presentationBackground(RemileStyle.background)
+            .alert("Restore default preferences?", isPresented: $confirmsDefaultPreferences) {
+                Button("Cancel", role: .cancel) {}
+                Button("Restore Defaults") {
+                    PortableSettings.restoreDefaults()
+                    NotificationCenter.default.post(name: WorkspaceLayout.didRestoreDefaults, object: nil)
+                }
+            } message: {
+                Text("Appearance, layout and editing preferences return to their defaults on this Mac. Your documents, recent files, accounts and storage stay in place.")
+            }
     }
 
+    @ViewBuilder private var content: some View {
+        switch section {
+        case .general:
+            Form {
+                Section("Appearance") {
+                    HStack {
+                        Text("Theme")
+                        Spacer()
+                        RemileSegmentedControl(title: "Theme", selection: $appearance, options: ReaderAppearance.allCases.map(\.rawValue), label: { $0 })
+                            .frame(width: 220)
+                    }
+                }
+                Section("Version & updates") { RemileUpdateSettings() }
+            }.formStyle(.grouped).scrollContentBackground(.hidden)
+        case .storage:
+            StorageSettings()
+        case .assistant:
+            Form { Section("AI assistance") { ChatGPTSettings(showsHeading: false) } }
+                .formStyle(.grouped).scrollContentBackground(.hidden)
+        case .advanced:
+            switch advanced {
+            case .interface:
+                Form {
+                    Section("Appearance") {
+                        Toggle("Animations", isOn: $animations)
+                        Toggle("Workspace artwork", isOn: $sidebarArtwork)
+                        Toggle("Elastic scrolling", isOn: $elasticScrolling)
+                    }
+                    Section("Writing") { EditorLanguageSettings() }
+                    Section("Preferences") {
+                        Button("Restore Default Preferences…") { confirmsDefaultPreferences = true }
+                    }
+                }.formStyle(.grouped).scrollContentBackground(.hidden)
+            case .search: LibrarySearchSettings()
+            case .pdf: PDFSettingsForm()
+            case .markdown: MarkdownSettingsForm()
+            case .latex: TeXSettings(project: windows.active?.texProject)
+            }
+        }
+    }
+
+    private func category(_ item: Category) -> some View {
+        Button { section = item } label: {
+            SymbolLabel(item.rawValue, systemImage: item.symbol).labelStyle(RemileNavigationLabelStyle())
+                .frame(maxWidth: .infinity, alignment: .leading).padding(10)
+                .foregroundStyle(section == item ? RemileStyle.accent : RemileStyle.ink)
+                .background(section == item ? RemileStyle.accent.opacity(0.14) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: RemileRadius.control)).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityAddTraits(section == item ? .isSelected : [])
+    }
 }
 
 struct LibrarySearchSettings: View {
@@ -74,7 +129,6 @@ struct LibrarySearchSettings: View {
             Section("Search boosting") {
                 Toggle("Boost search with Apple Intelligence", isOn: $boostingEnabled)
                 SettingsHint("Apple Intelligence expands questions on this Mac.")
-                SettingsHint("Offline and Manual use standard search.")
             }
             Section("Suggestions") {
                 Toggle("Suggest spelling corrections", isOn: $spellingSuggestions)
@@ -83,10 +137,6 @@ struct LibrarySearchSettings: View {
             Section("Search scope") {
                 Toggle("Include bibliography matches", isOn: $includeBibliography)
                 SettingsHint("Search detected reference lists as well as the main text.")
-            }
-            Section("Your library") {
-                SettingsHint("Manage folders and refresh files in Library.")
-                SettingsHint("Search stays on this Mac.")
             }
         }.formStyle(.grouped).scrollContentBackground(.hidden).font(RemileType.control)
     }

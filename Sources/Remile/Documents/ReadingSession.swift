@@ -16,8 +16,12 @@ final class ReadingSession: ObservableObject {
     @Published private(set) var pdfTabVisible = true
     private var provenance = EditorProvenance.Tracker()
     private let editMarkStore: EditorEditMarks.Store
+    let allowsWindowTabs: Bool
     private var hasSavedEditMarks = false
-    init(editMarkStore: EditorEditMarks.Store = .local) { self.editMarkStore = editMarkStore }
+    init(editMarkStore: EditorEditMarks.Store = .local, allowsWindowTabs: Bool = true) {
+        self.editMarkStore = editMarkStore
+        self.allowsWindowTabs = allowsWindowTabs
+    }
     weak var pdfSession: PDFSession?
     func setPDFTabVisible(_ visible: Bool) {
         if pdfTabVisible != visible { pdfTabVisible = visible }
@@ -303,131 +307,134 @@ struct ReadingShell: View {
     @ObservedObject var reader: ReadingSession
     @ObservedObject private var overleaf: OverleafLibrary
     @ObservedObject private var network = NetworkAccessState.shared
-    @State private var offlineNotice: OfflineNotice?
-    @State private var switchingOffline = false
-    private enum OfflineNotice {
-        case requested, disconnected, syncUnconfirmed
-
-        var title: String {
-            switch self {
-            case .requested: "Work offline?"
-            case .disconnected: "Can’t reach Overleaf"
-            case .syncUnconfirmed: "Still waiting to sync"
-            }
-        }
-    }
-    init(home: HomeModel, reader: ReadingSession) { self.home = home; self.reader = reader; self.overleaf = home.overleaf }
-    private var markdownActive: Bool {
-        guard !overleaf.browsing, home.texProject == nil, reader.url != nil else { return false }
-        if case .markdown = reader.document.content { return true }
-        return false
-    }
+    @ObservedObject private var libraryReader: ReadingSession
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private enum Surface: Equatable { case library, latex(UUID), document(URL), opening, home }
+    @State private var showsConnectionNotice = false
+    @State private var showsStorageSetup = false
+    @State private var displayedWorkspace = false
+    @State private var texWindowTitle: (id: UUID, title: String)?
+    @StateObject private var tour = WelcomeTourProgress()
 
-    private var overleafProject: TeXProject? { connectedProject(in: home) }
-    private var waitingForNetwork: Bool { !network.offline && !overleaf.hasNetwork && (overleaf.browsing || overleafProject != nil) }
+    init(home: HomeModel, reader: ReadingSession) {
+        self.home = home
+        self.reader = reader
+        overleaf = home.overleaf
+        libraryReader = home.libraryReader
+    }
 
-    private func connectedProject(in model: HomeModel) -> TeXProject? {
-        guard let project = model.texProject, model.overleaf.connection(for: project.root) != nil else { return nil }
+    private var overleafProject: TeXProject? {
+        guard let project = home.texProject, overleaf.connection(for: project.root) != nil else { return nil }
         return project
     }
-
-    private var overleafWindows: [HomeModel] {
-        let windows = RemileWindows.shared.models
-        let models = windows.contains { $0 === home } ? windows : windows + [home]
-        return models.filter { $0.overleaf.browsing || $0.overleaf.presented || connectedProject(in: $0) != nil }
+    private var waitingForNetwork: Bool {
+        !network.offline && !overleaf.hasNetwork && (overleaf.browsing || home.showsEditor && overleafProject != nil)
     }
 
-    private func requestOffline() {
-        if overleafWindows.isEmpty { network.setOffline(true) }
-        else { offlineNotice = .requested }
-    }
-
-    @MainActor private func leaveAndWorkOffline() async {
-        guard !switchingOffline else { return }
-        switchingOffline = true
-        defer { switchingOffline = false }
-        let windows = overleafWindows
-        for model in windows {
-            guard !model.overleaf.busy,
-                  await connectedProject(in: model)?.liveWorkspace.finishBeforeOffline() ?? true else {
-                offlineNotice = .syncUnconfirmed
-                return
-            }
-        }
-        let currentWindows = overleafWindows
-        guard currentWindows.allSatisfy({ connectedProject(in: $0)?.liveWorkspace.hasUnconfirmedEdits != true && !$0.overleaf.busy }) else {
-            offlineNotice = .syncUnconfirmed
-            return
-        }
-        for model in currentWindows where connectedProject(in: model) != nil {
-            guard model.closeTeX(retainConnection: false) else { return }
-        }
-        network.setOffline(true)
-    }
-
-    private func offerOfflineExit() {
-        guard !network.offline, !switchingOffline, offlineNotice == nil else { return }
-        offlineNotice = .disconnected
-    }
-
-    private var surface: Surface {
-        if overleaf.browsing { return .library }
-        if let project = home.texProject { return .latex(project.identity) }
-        if let url = reader.url { return .document(url) }
-        return home.opening ? .opening : .home
+    private func offerConnectionNotice() {
+        guard !network.offline, overleaf.browsing || home.showsEditor else { return }
+        showsConnectionNotice = true
     }
 
     private var workspaceContent: some View {
-        ZStack {
-            if overleaf.browsing {
-                OverleafLibraryWorkspace(library: overleaf, open: home.openTeX, prepareRemoval: { root in
-                    if home.texProject?.root == root, !home.closeTeX(retainConnection: false) { return false }
-                    home.removeRecent(root); return true
-                }, isOpen: { root in
-                    home.texProject?.root == root || RemileWindows.shared.models.contains { $0.texProject?.root == root }
-                }, didRemove: home.removeRecent).modifier(RemileNavigationContent()).transition(RemileMotion.arrival)
-            } else if let project = home.texProject {
-                VStack(spacing: 0) {
-                    if let connection = overleaf.connection(for: project.root) {
-                        OverleafBar(library: overleaf, project: project, connection: connection, connectionFailed: offerOfflineExit)
-                            .id(project.identity)
-                    }
-                    TeXWorkspace(project: project, close: { home.closeTeX() }, title: overleaf.title(for: project.root), projectTags: overleaf.connection(for: project.root).flatMap { overleaf.tags[$0.id] } ?? [], freeOverleaf: overleaf.connection(for: project.root).map { overleaf.isFreeLimited($0) } ?? false, overleafConnection: overleaf.connection(for: project.root), previewCanvas: home.latexCanvas, reviewArchiveChanged: { archive in
-                        if let connection = overleaf.connection(for: project.root), archive.projectID == connection.projectID { overleaf.comments[connection.id] = archive }
-                    }).id(project.identity)
-                }.modifier(RemileNavigationContent()).transition(RemileMotion.arrival)
-            } else if let url = reader.url {
-                DocumentWorkspace(document: $reader.document, fileURL: url, session: reader, pdfTabVisible: reader.pdfTabVisible, canvasReuse: home.pdfCanvas)
-                    .id(url).modifier(RemileNavigationContent()).transition(RemileMotion.arrival)
-                    .navigationTitle((home.references.title(for: url) ?? url.deletingPathExtension().lastPathComponent) + (reader.dirty ? " •" : ""))
-                    .toolbar {
-                        RemileToolbarItem(placement: .navigation) {
-                            WorkspaceBackButton(title: home.page == .reference ? "Return to Reference" : "Return to Home") { reader.close() }
-                        }
-                        if !markdownActive { RemileToolbarItem(placement: .primaryAction) {
-                            Menu {
-                                Button("Convert to PDF…") { home.presentConversion() }
-                                Button("Compress PDF…") { home.presentCompression(!reader.dirty && url.pathExtension.lowercased() == "pdf" ? url : nil) }
-                                Button("Combine PDFs…") { home.create(.combine, open: home.open) }
-                            } label: { SymbolIcon(systemName: "plus").frame(width: RemileControl.toolHit, height: RemileControl.toolHit) }.remileHelp("Document tools")
-                        } }
-                    }
-            } else if home.opening { Color.clear }
-            else { HomeWorkspace(model: home).modifier(RemileNavigationContent()).transition(RemileMotion.arrival) }
+        VStack(spacing: 0) {
+            WorkspaceNavigation(model: home)
+            ZStack {
+                if let project = home.texProject {
+                    texEditor(project)
+                        .id(project.identity).modifier(RemileNavigationContent())
+                        .modifier(WorkspaceVisibility(visible: home.showsEditor))
+                } else if let writer = home.writer {
+                    WriterWorkspace(model: writer, goHome: { home.showWorkspace(.home) })
+                        .id(writer.identity).modifier(RemileNavigationContent())
+                        .modifier(WorkspaceVisibility(visible: home.showsEditor))
+                } else if let url = reader.url {
+                    DocumentWorkspace(document: $reader.document, fileURL: url, session: reader,
+                                      pdfTabVisible: reader.pdfTabVisible && home.showsEditor, canvasReuse: home.pdfCanvas)
+                        .id(reader.identity).modifier(RemileNavigationContent())
+                        .modifier(WorkspaceVisibility(visible: home.showsEditor))
+                }
+                if let url = libraryReader.url {
+                    DocumentWorkspace(document: $libraryReader.document, fileURL: url, session: libraryReader,
+                                      pdfTabVisible: home.showsLibraryDocument, canvasReuse: home.libraryCanvas)
+                        .id(libraryReader.identity).modifier(RemileNavigationContent())
+                        .modifier(WorkspaceVisibility(visible: home.showsLibraryDocument))
+                }
+                if !home.showsEditor && !home.showsLibraryDocument, displayedWorkspace || !home.opening {
+                    HomeWorkspace(model: home, loadOnAppear: false, tourProgress: tour, showsNavigation: false)
+                        .modifier(RemileNavigationContent()).transition(.opacity)
+                        .onAppear { displayedWorkspace = true }
+                }
+            }
         }
+        .navigationTitle(windowTitle)
+        .toolbar {
+            if home.showsLibraryDocument {
+                RemileToolbarItem(placement: .navigation) {
+                    WorkspaceBackButton(title: home.libraryDocumentOrigin == .search ? "Back to Search" : "Back to Reference") {
+                        home.showWorkspace(home.libraryDocumentOrigin)
+                    }
+                }
+            } else if home.showsEditor, let url = reader.url {
+                RemileToolbarItem(placement: .navigation) {
+                    WorkspaceBackButton(title: "Back to workspace", action: home.returnFromEditor)
+                }
+                if case .pdf = reader.document.content {
+                    RemileToolbarItem(placement: .primaryAction) {
+                        Menu {
+                            Button("Convert to PDF…") { home.presentConversion() }
+                            Button("Compress PDF…") { home.presentCompression(reader.dirty ? nil : url) }
+                            Button("Combine PDFs…") { home.create(.combine, open: home.open) }
+                        } label: { SymbolIcon(systemName: "plus").frame(width: RemileControl.toolHit, height: RemileControl.toolHit) }.remileHelp("Document tools")
+                    }
+                }
+            }
+        }
+    }
+
+    private func texEditor(_ project: TeXProject) -> some View {
+        let connection = overleaf.connection(for: project.root)
+        return TeXWorkspace(
+            project: project, close: home.returnFromEditor,
+            backTitle: home.returnsToOverleafLibrary ? "Back to Overleaf library" : "Back to workspace",
+            title: overleaf.title(for: project.root), projectTags: connection.flatMap { overleaf.tags[$0.id] } ?? [],
+            freeOverleaf: connection.map { overleaf.isFreeLimited($0) } ?? false,
+            overleafConnection: connection, overleafLibrary: overleaf, previewCanvas: home.latexCanvas,
+            connectionFailed: offerConnectionNotice,
+            windowTitleChanged: { texWindowTitle = (project.identity, $0) },
+            reviewArchiveChanged: { archive in
+                if let connection, archive.projectID == connection.projectID { overleaf.comments[connection.id] = archive }
+            }
+        )
+    }
+
+    private var windowTitle: String {
+        if home.showsEditor {
+            if let writer = home.writer { return writer.title }
+            if let project = home.texProject {
+                if let texWindowTitle, texWindowTitle.id == project.identity { return texWindowTitle.title }
+                return project.displayName
+            }
+        }
+        if home.showsEditor || home.showsLibraryDocument {
+            let session = home.foregroundReader
+            if let url = session.url {
+                return (home.references.title(for: url) ?? url.deletingPathExtension().lastPathComponent) + (session.dirty ? " •" : "")
+            }
+        }
+        return overleaf.browsing ? "Overleaf library" : ""
     }
 
     private var offlineAwareContent: some View {
         workspaceContent
-        .animation(reduceMotion || !animations ? nil : RemileMotion.navigation, value: surface)
+        .animation(reduceMotion || !animations ? nil : RemileMotion.navigation, value: home.focus)
         .frame(minWidth: 560, minHeight: 450)
         .background(RemileStyle.background)
-        .overlay { if home.opening { ProgressView("Opening document…").padding(20).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12)) } }
         .overlay {
-            if switchingOffline {
-                ProgressView("Checking changes with Overleaf…").padding(20).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+            if home.opening || home.openingLibraryDocument {
+                DeferredProgress {
+                    ProgressView("Opening document…")
+                        .padding(20).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                }.allowsHitTesting(false)
             }
         }
         .task(id: waitingForNetwork) {
@@ -436,53 +443,40 @@ struct ReadingShell: View {
                 do { try await Task.sleep(for: .seconds(4)) } catch { return }
                 guard waitingForNetwork else { return }
             }
-            offerOfflineExit()
+            offerConnectionNotice()
         }
-        .alert(offlineNotice?.title ?? "", isPresented: Binding(get: { offlineNotice != nil }, set: { if !$0 { offlineNotice = nil } })) {
-            switch offlineNotice {
-            case .requested:
-                Button("Cancel", role: .cancel) {}
-                Button("Work Offline") { Task { await leaveAndWorkOffline() } }
-            case .disconnected:
-                Button("Keep Waiting", role: .cancel) {}
-                if overleafProject?.liveWorkspace.hasUnconfirmedEdits != true {
-                    Button("Back to Workspace") {
-                        if overleafProject?.liveWorkspace.hasUnconfirmedEdits == true { return }
-                        if overleafProject == nil || home.closeTeX(retainConnection: false) { overleaf.browsing = false }
-                    }
-                }
-            case .syncUnconfirmed:
-                Button("Stay Here", role: .cancel) {}
-            case nil: EmptyView()
-            }
+        .alert("Can’t reach Overleaf", isPresented: $showsConnectionNotice) {
+            Button("Keep Waiting", role: .cancel) {}
+            Button("Go to Home") { home.showWorkspace(.home) }
         } message: {
-            switch offlineNotice {
-            case .requested:
-                Text("We’ll sync your edits, then close Overleaf.")
-            case .disconnected:
-                if overleafProject?.liveWorkspace.hasUnconfirmedEdits == true {
-                    Text("Your project stays open while we retry.")
-                } else {
-                    Text("You can wait here or return to your workspace.")
-                }
-            case .syncUnconfirmed:
-                Text("Your project is still open. Check sync and try again.")
-            case nil: EmptyView()
-            }
+            Text("You can keep working in remile while your Overleaf project stays open and reconnects.")
         }
     }
 
     var body: some View {
         offlineAwareContent
-        .alert("Unable to open document", isPresented: Binding(get: { reader.url != nil && home.error != nil }, set: { if !$0 { home.error = nil } })) {
+        .alert("Unable to open document", isPresented: Binding(get: { (home.showsEditor || home.showsLibraryDocument) && home.error != nil }, set: { if !$0 { home.error = nil } })) {
             Button("OK") { home.error = nil }
         } message: { Text(home.error ?? "") }
-        .toolbar {
-            RemileToolbarItem(placement: .automatic) { OfflineModeButton(requestOffline: requestOffline).disabled(switchingOffline) }
-        }
         .toolbarBackground(RemileStyle.background, for: .windowToolbar)
         .toolbarBackground(.visible, for: .windowToolbar)
-        .background(WindowCloseGuard(reader: reader, home: home))
+        .tint(RemileStyle.accent)
+        .background(WindowCloseGuard(reader: reader, home: home, showsTitle: !windowTitle.isEmpty))
+        .task { await home.load() }
+        .task { await overleaf.syncSharedCatalogue() }
+        .onReceive(NotificationCenter.default.publisher(for: StoragePaths.changed)) { _ in
+            Task { await overleaf.syncSharedCatalogue() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .remileReplayTour)) { _ in home.showWorkspace(.home) }
+        .modifier(WelcomeTour(enabled: !home.showsEditor && !home.showsLibraryDocument && home.page == .home
+                             && !home.opening && !home.settingsPresented && !home.guidePresented && !overleaf.presented && !overleaf.browsing,
+                             openGuide: { home.guidePresented = true }, progress: tour, onFirstFinish: {
+                                 showsStorageSetup = StorageFolderPicker.shouldOfferSetup()
+                             }))
+        .sheet(isPresented: Binding(get: { showsStorageSetup && !home.guidePresented }, set: { showsStorageSetup = $0 })) {
+            StorageSetup()
+        }
+        .sheet(isPresented: $home.settingsPresented) { ReaderSettings() }
         .onOpenURL { RemileWindows.shared.openExternalDocument($0) }
         .sheet(isPresented: $home.guidePresented) { UserGuide() }
         .sheet(isPresented: $home.convertPresented) { ConvertWorkspace(model: home.conversion) }
@@ -503,16 +497,28 @@ struct ReadingShell: View {
         .onDrop(of: [UTType.fileURL.identifier], isTargeted: nil) { providers in
             HomeFileDrop.receive(providers) { home.handleDrop($0, target: .open) }; return true
         }
-        .alert("Unable to open the dropped file", isPresented: Binding(get: { reader.url != nil && home.error != nil }, set: { if !$0 { home.error = nil } })) {
-            Button("OK") { home.error = nil }
-        } message: { Text(home.error ?? "") }
     }
+}
+
+/// Keep editor state and pending saves alive while another workspace is in front.
+private struct WorkspaceVisibility: ViewModifier {
+    let visible: Bool
+
+    func body(content: Content) -> some View {
+        content.opacity(visible ? 1 : 0).allowsHitTesting(visible)
+            .accessibilityHidden(!visible).environment(\.workspaceForeground, visible)
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var workspaceForeground = true
 }
 
 /// Preserve SwiftUI's window delegate while guarding native close actions.
 struct WindowCloseGuard: NSViewRepresentable {
     let reader: ReadingSession
     let home: HomeModel
+    var showsTitle = true
     func makeCoordinator() -> Coordinator { Coordinator(reader: reader, home: home) }
     final class AttachmentView: NSView {
         var attached: (@MainActor (NSWindow) -> Void)?
@@ -521,14 +527,17 @@ struct WindowCloseGuard: NSViewRepresentable {
             if let window { attached?(window) }
         }
     }
-    func makeNSView(context: Context) -> NSView {
-        let view = AttachmentView()
-        view.attached = { [coordinator = context.coordinator] in coordinator.attach($0) }
-        return view
+    func makeNSView(context: Context) -> AttachmentView {
+        AttachmentView()
     }
-    func updateNSView(_ view: NSView, context: Context) {
+    func updateNSView(_ view: AttachmentView, context: Context) {
+        view.attached = { [coordinator = context.coordinator] window in
+            coordinator.attach(window)
+            let visibility: NSWindow.TitleVisibility = showsTitle ? .visible : .hidden
+            if window.titleVisibility != visibility { window.titleVisibility = visibility }
+        }
         DispatchQueue.main.async {
-            if let window = view.window { context.coordinator.attach(window) }
+            if let window = view.window { view.attached?(window) }
         }
     }
     final class Coordinator: NSObject, NSWindowDelegate {
@@ -544,7 +553,9 @@ struct WindowCloseGuard: NSViewRepresentable {
             window.delegate = self
             RemileWindows.shared.register(home, window: window)
         }
-        func windowShouldClose(_ sender: NSWindow) -> Bool { (previous?.windowShouldClose?(sender) ?? true) && home.writer?.confirmLeaving() != false && home.closeTeX(retainConnection: false) && reader.close() }
+        func windowShouldClose(_ sender: NSWindow) -> Bool {
+            (previous?.windowShouldClose?(sender) ?? true) && home.libraryReader.confirmLeaving() && reader.confirmLeaving() && home.closeTeX(retainConnection: false)
+        }
         func windowDidBecomeKey(_ notification: Notification) {
             if let window = notification.object as? NSWindow { RemileWindows.shared.register(home, window: window) }
             previous?.windowDidBecomeKey?(notification)
@@ -584,7 +595,7 @@ final class RemileWindows: ObservableObject {
     var models: [HomeModel] { entries.values.map { $0.1 } }
     func focusOpenTeXProject(_ root: URL) -> Bool {
         guard let (window, home) = entries.values.first(where: { $0.1.texProject?.root == root.standardizedFileURL }) else { return false }
-        home.overleaf.browsing = false
+        home.resumeEditor()
         window.makeKeyAndOrderFront(nil)
         active = home
         return true
@@ -703,6 +714,7 @@ final class RemileWindows: ObservableObject {
     func openPDFTab(_ url: URL, from model: HomeModel) -> Bool {
         let path = url.resolvingSymlinksInPath().standardizedFileURL.path
         if let existing = entries.values.first(where: { $0.1.reader.url?.resolvingSymlinksInPath().standardizedFileURL.path == path }) {
+            existing.1.resumeEditor()
             selectDocumentTab(ObjectIdentifier(existing.0))
             return true
         }

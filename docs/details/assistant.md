@@ -30,11 +30,9 @@ Explicit selections and relevant visible pages take priority. Source links retur
 
 Document passages are treated as evidence rather than instructions. Source edits must match the current text and remain undoable. remile. requests do not create ChatGPT conversation history.
 
-## Work offline
+## Working without a connection
 
-Work offline is an app-wide switch in General settings and the document toolbar. It pauses ChatGPT, Overleaf, update checks and TeX package lookups, cancelling registered network work. Local project editing, compilation, keyword search and available Apple Intelligence remain usable. Overleaf editing resumes after sync reconnects.
-
-This switch controls remile.’s network requests. macOS services, cloud storage providers and already transmitted data remain outside its scope.
+Local projects, compilation and keyword search stay available without an internet connection. ChatGPT requires a connection. Overleaf retries when the connection returns.
 
 
 LaTeX diagnostics put document structure and dependency failures before ordinary source errors, unresolved references and layout warnings. Equally ranked items retain compiler order. A visibly missing backslash before `documentclass` in the main preamble receives a source-linked check-first entry after a failed build. This is a rule-based candidate, not a general proof of causality. All compiler diagnostics remain available and Terminal preserves the raw log.

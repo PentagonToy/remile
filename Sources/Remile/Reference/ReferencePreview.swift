@@ -14,6 +14,7 @@ struct ReferencePreview: View {
         @Published var requestedPage: Int?
         @Published var preview: Preview?
         @Published var failedRequest: Request?
+        @Published var downloadRequest: Request?
         @Published var editingField: String?
         @Published var draft = ""
         @Published var abstractExpanded = false
@@ -85,11 +86,19 @@ struct ReferencePreview: View {
                             Image(decorative: preview.image, scale: 1).resizable().scaledToFit()
                                 .frame(maxWidth: 150, maxHeight: 160).shadow(color: .black.opacity(0.15), radius: 3, y: 2)
                         }.buttonStyle(.plain).accessibilityLabel("Open PDF").remileHelp("Open PDF")
+                            .contextMenu { attachmentActions(attachment, page: index) }
                         pageButton(1, index: index, count: preview.count, attachment: attachment.id)
                     }.frame(maxWidth: .infinity).frame(height: 165)
                     Text("\(preview.index + 1) / \(preview.count)").font(RemileType.caption).monospacedDigit().foregroundStyle(.secondary)
+                } else if let request, request == state.downloadRequest, let attachment {
+                    Button { model.openAttachment(attachment, from: record, page: request.page, openPDF: openPDF) } label: {
+                        SymbolLabel("Open PDF", systemImage: "icloud.and.arrow.down")
+                    }.buttonStyle(RemileActionStyle())
+                        .disabled(model.busy || model.openingAttachment)
+                        .remileHelp("Download and open this PDF")
+                        .contextMenu { attachmentActions(attachment, page: request.page) }
                 } else if request != nil, request != state.failedRequest {
-                    ProgressView().frame(height: 150)
+                    DeferredProgress { ProgressView().controlSize(.small) }.frame(height: 150)
                 } else {
                     HStack(spacing: 8) {
                         SymbolIcon(systemName: "paperclip").accessibilityHidden(true)
@@ -145,14 +154,23 @@ struct ReferencePreview: View {
                     }
                 }.contextMenu {
                     Button("Copy BibTeX", systemImage: "doc.on.clipboard") { model.copy([record]) }
-                    if !record.attachments.isEmpty && record.trashed == nil {
-                        Button(record.attachments.count == 1 ? "Remove attachment" : "Remove attachments…", systemImage: "trash", action: removeFiles)
-                    }
                 }
             }.padding(14).scrollContentGutter()
         }.onDisappear { commit() }.background(RemileStyle.sidebar)
             .task(id: request) { await load(request, attachment: attachment) }
     }
+    @ViewBuilder private func attachmentActions(_ attachment: ReferenceAttachment, page: Int) -> some View {
+        Button("Open PDF") { model.openAttachment(attachment, from: record, page: page, openPDF: openPDF) }
+            .disabled(model.busy || model.openingAttachment)
+        Button("Reveal in Finder") { model.revealAttachment(attachment) }
+        if record.trashed == nil {
+            Divider()
+            Button(record.attachments.count == 1 ? "Remove attachment" : "Remove attachments…",
+                   systemImage: "trash", role: .destructive, action: removeFiles)
+                .disabled(model.busy)
+        }
+    }
+
     private var titleHeading: some View {
                 Group {
                     if state.editingField == "title" {
@@ -208,6 +226,7 @@ struct ReferencePreview: View {
     private func load(_ request: Request?, attachment: ReferenceAttachment?) async {
         guard !Task.isCancelled else { return }
         state.failedRequest = nil
+        state.downloadRequest = nil
         guard let request, let attachment else {
             state.preview = nil
             await state.renderer.clear()
@@ -220,7 +239,10 @@ struct ReferencePreview: View {
             try Task.checkCancellation()
             state.preview = Preview(request: request, page: page)
         } catch is CancellationError { }
-        catch {
+        catch ReferenceThumbnailRenderer.Placeholder.notDownloaded {
+            guard !Task.isCancelled else { return }
+            state.downloadRequest = request
+        } catch {
             guard !Task.isCancelled else { return }
             state.preview = nil
             state.failedRequest = request
@@ -229,6 +251,8 @@ struct ReferencePreview: View {
 }
 
 actor ReferenceThumbnailRenderer {
+    enum Placeholder: Error { case notDownloaded }
+
     struct Page: Sendable {
         let image: CGImage
         let index: Int
@@ -250,7 +274,7 @@ actor ReferenceThumbnailRenderer {
         try Task.checkCancellation()
         if url != source || digest != self.digest || document == nil {
             clear()
-            try StoragePaths.prepareCloudFile(url)
+            guard !StoragePaths.isPlaceholder(url) else { throw Placeholder.notDownloaded }
             let bytes = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize
             guard let bytes, bytes <= 200_000_000,
                   let pdf = PDFDocument(url: url), !pdf.isLocked, pdf.pageCount > 0 else {

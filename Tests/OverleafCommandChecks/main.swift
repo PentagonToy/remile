@@ -52,9 +52,11 @@ struct OverleafConnection: Codable {
     var opening = false
     var error: String?
     var opens = 0
+    var resumes = 0
     var automationTarget: UUID? { texProject?.identity }
     init(_ library: OverleafLibrary) { overleaf = library }
     func open(_ root: URL) { opens += 1; texProject = TestProject(root) }
+    func resumeEditor() { resumes += 1; overleaf.browsing = false }
 }
 enum EditorBridge {
     struct Request {
@@ -115,7 +117,7 @@ Task { @MainActor in
         precondition(blocked["ok"] as? Bool == false && home.opens == 0)
         home.reader.dirty = false
         let opened = await call(request("open", show: true))
-        precondition(opened["ok"] as? Bool == true && home.opens == 1 && !library.browsing)
+        precondition(opened["ok"] as? Bool == true && home.opens == 1 && home.resumes == 1 && !library.browsing)
         let buffer = await call(request("read", file: "main.tex"))
         precondition(buffer["source"] as? String == "unsaved source" && buffer["origin"] as? String == "editor-buffer")
         precondition(buffer["dirty"] as? Bool == true && buffer["pdfCurrent"] as? Bool == false)
@@ -131,9 +133,9 @@ Task { @MainActor in
         precondition(onlineJSON == legacyJSON)
         library.browsing = true
         let again = await call(request("open"))
-        precondition(again["ok"] as? Bool == true && home.opens == 1 && library.browsing)
+        precondition(again["ok"] as? Bool == true && home.opens == 1 && home.resumes == 1 && library.browsing)
         let reveal = await call(request("open", show: true))
-        precondition(reveal["ok"] as? Bool == true && home.opens == 1 && !library.browsing)
+        precondition(reveal["ok"] as? Bool == true && home.opens == 1 && home.resumes == 2 && !library.browsing)
         let second = HomeModel(library); second.texProject = TestProject(root)
         let ambiguous = await call(request("show"), homes: [home, second])
         precondition(ambiguous["ok"] as? Bool == false)

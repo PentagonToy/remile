@@ -18,9 +18,9 @@ remile verifies each copy against Overleaf and keeps any project with unsynced o
 
 ## Sync changes
 
-Before editing, remile replaces any differing cached files with the Overleaf version. Changes left only in the cache from a previous session are discarded. Hover over **Saved** to see the last remote confirmation.
+Before editing, remile replaces any differing cached files with the Overleaf version. Changes left only in the cache from a previous session are discarded.
 
-Use **Sync now** when you need an immediate check. Independent changes merge automatically. If remile needs your input, choose **Review changes**. [Sync timing and recovery](../overleaf-realtime.md)
+Hover over the sync control beside **Compile** to see its current status. Open it and choose **Sync now** for an immediate check. Independent changes merge automatically. If remile needs your input, choose **Review changes**. [Sync timing and recovery](../overleaf-realtime.md)
 
 The [file tree](latex.md#find-your-way) and [source editor](latex.md#find-and-complete) work as in local LaTeX. Drop a folder into **Files** to add its contents. Empty folders stay on this Mac until they contain a file.
 
@@ -48,6 +48,6 @@ Right-click a cached project and choose **Copy project ID**. The [CLI](../cli.md
 | --- | --- |
 | **Sync now** | Checks Overleaf and reconciles source. Approve Keychain access if macOS asks. |
 | **Review changes** | Compares overlapping source changes. |
-| **Connection options** | Opens projects, edits the Git token or reveals recovery copies. |
+| **Overleaf sync** | Shows sync status and opens the menu for sync, projects, the Git token and recovery copies. |
 
 [Workspace overview](../workspace-layout.md)
