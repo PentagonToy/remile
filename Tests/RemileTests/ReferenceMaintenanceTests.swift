@@ -3,6 +3,59 @@ import PDFKit
 @testable import Remile
 
 final class ReferenceMaintenanceTests: XCTestCase {
+    func testMetadataReviewCorrectsExistingFieldsForMatchingDOI() throws {
+        var stored = ReferenceRecord(key: "curated-key", type: "book", fields: [
+            "title": "Computational methods", "author": "Example, Ada",
+            "editor": "Milovan Peric and Street, Robert L.", "publisher": "Example Press",
+            "year": "2019", "doi": "https://doi.org/10.1234/Book", "note": "My note",
+            "abstract": "My abstract"
+        ])
+        let fetched = ReferenceRecord(type: "book", fields: [
+            "title": "Computational methods for example systems", "doi": "10.1234/book",
+            "author": "Example, Ada and Perić, Milovan and Street, Robert L.", "year": "2020",
+            "publisher": "Example Publishing", "abstract": "Provider abstract"
+        ])
+        let bulk = try ReferenceCleanup.onlineChange(stored, local: stored, fetched: fetched)
+        XCTAssertNil(bulk)
+
+        let change = try XCTUnwrap(ReferenceCleanup.onlineChange(stored, local: stored, fetched: fetched, reviewExisting: true))
+        XCTAssertTrue(change.requiresReview)
+        XCTAssertEqual(change.fields, ["author", "editor", "publisher", "title", "year"])
+        XCTAssertEqual(change.after.authors, fetched.authors)
+        XCTAssertNil(change.after.fields["editor"])
+        XCTAssertEqual(change.after.key, stored.key)
+        XCTAssertEqual(change.after.fields["note"], stored.fields["note"])
+        XCTAssertEqual(change.after.fields["abstract"], stored.fields["abstract"])
+
+        stored.fields["editor"] = stored.editors + " and Nguyen, Linh"
+        let withEditor = try ReferenceCleanup.onlineChange(stored, local: stored, fetched: fetched, reviewExisting: true)
+        XCTAssertEqual(withEditor?.after.editors, "Nguyen, Linh")
+    }
+
+    func testMetadataReviewPreservesExistingFieldsWithoutMatchingDOI() throws {
+        var stored = ReferenceRecord(fields: [
+            "title": "A study of computational methods", "author": "Example, Ada",
+            "year": "2020", "journal": "Example Journal"
+        ])
+        var fetched = ReferenceRecord(fields: [
+            "title": stored.title, "author": "Other, Alice", "year": "2019",
+            "doi": "10.1234/example", "volume": "5"
+        ])
+        let change = try XCTUnwrap(ReferenceCleanup.onlineChange(stored, local: stored, fetched: fetched, reviewExisting: true))
+        XCTAssertFalse(change.requiresReview)
+        XCTAssertEqual(change.after.authors, stored.authors)
+        XCTAssertEqual(change.after.year, stored.year)
+        XCTAssertEqual(change.after.fields["volume"], "5")
+
+        stored.fields["doi"] = "10.1234/other"
+        XCTAssertThrowsError(try ReferenceCleanup.onlineChange(stored, local: stored, fetched: fetched, reviewExisting: true))
+
+        fetched.fields["doi"] = stored.fields["doi"]
+        fetched.fields["entrysubtype"] = "preprint"
+        fetched.fields["journal"] = "Example Archive"
+        XCTAssertNil(try ReferenceCleanup.onlineChange(stored, local: stored, fetched: fetched, reviewExisting: true))
+    }
+
     private var folder: URL!
     private var repository: ReferenceRepository!
     override func setUpWithError() throws {

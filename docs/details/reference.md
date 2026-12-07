@@ -21,6 +21,8 @@ For an existing entry with one author, **Update metadata…** can recover the re
 
 With **Work offline** on, **Update metadata…** reads attached PDFs. Online, remile sends the identifier or title to the lookup service to fill missing fields and abstracts. PDF files stay on this Mac.
 
+When the DOI matches, **Update metadata…** also shows proposed corrections to existing titles, contributors and publication details. These proposals open unchecked. Select the rows you want to apply.
+
 When a PDF has a recognisable repository cover, remile checks the following pages for the article title and journal DOI. It uses those details when the article agrees with the cover.
 
 arXiv uses the original submission date for the preprint year and retains the requested version ID. Published journal or conference details are not replaced with a preprint's publication fields.
