@@ -63,7 +63,11 @@ struct TeXAssetPreview: View {
             else if let document = state.document { TeXPDFPreview(document: document, zoom: zoom, controller: controller, jump: nil) }
             else {
                 ContentUnavailableView {
-                    SymbolLabel("Preview unavailable", systemImage: "doc")
+                    Label {
+                        Text("Preview unavailable")
+                    } icon: {
+                        SymbolIcon(systemName: "doc", slot: RemileSymbol.emptySlot, pointSize: RemileSymbol.emptySize)
+                    }
                 } description: { Text(state.error ?? "This file has no built-in preview.") }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }

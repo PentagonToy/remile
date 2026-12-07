@@ -546,6 +546,7 @@
         "Sources/Remile/LaTeX/TeXProjectSidebar.swift",
         "Sources/Remile/Markdown/MarkdownWorkspace.swift",
         "Sources/Remile/PDF/PDFWorkspace.swift",
+        "Sources/Remile/Reference/ReferenceWorkspace.swift",
         "Sources/Remile/Search/LibrarySearchView.swift"
       ]
     },

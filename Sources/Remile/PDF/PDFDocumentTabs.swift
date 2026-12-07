@@ -45,7 +45,7 @@ struct PDFDocumentTabs: View {
                                     .accessibilityHidden(true)
                                     .overlay { PDFTabDragSurface(id: tab.id, title: tab.title) }
                                 Button { windows.closeDocumentTab(tab.id) } label: {
-                                    SymbolIcon(systemName: "xmark")
+                                    SymbolIcon(systemName: "xmark", pointSize: RemileSymbol.detailSize)
                                         .foregroundStyle(.secondary).frame(width: RemileControl.toolHit, height: RemileControl.toolHit).contentShape(Rectangle())
                                 }.buttonStyle(.plain).accessibilityLabel("Close \(tab.title)")
                             }

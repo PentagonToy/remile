@@ -30,7 +30,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
         let store = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { store.removePersistentDomain(forName: suite) }
         store.set(true, forKey: "editor.sidebarArtwork")
-        let host = NSHostingController(rootView: RemileBrandCard(layout: .banner).defaultAppStorage(store))
+        let host = NSHostingController(rootView: RemileBrandCard().defaultAppStorage(store))
         let narrow = host.sizeThatFits(in: CGSize(width: 180, height: 200))
         let wide = host.sizeThatFits(in: CGSize(width: 320, height: 200))
         XCTAssertGreaterThan(wide.height, narrow.height + 16)

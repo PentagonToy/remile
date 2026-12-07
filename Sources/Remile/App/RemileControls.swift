@@ -144,16 +144,19 @@ struct DocumentActionIcon: View {
     let action: Action
     var body: some View {
         SymbolIcon(systemName: action == .save ? "square.and.arrow.down" : "tray.and.arrow.up",
+                   pointSize: action == .save ? RemileSymbol.saveSize : RemileSymbol.exportSize,
                    opticalOffset: action == .save ? RemileSymbol.saveOffset : 0)
-            .font(.system(size: action == .save ? RemileSymbol.saveSize : RemileSymbol.exportSize))
             .foregroundStyle(RemileStyle.ink).accessibilityHidden(true)
     }
 }
 
 
 enum RemileSymbol {
-    static let size: CGFloat = 14
-    static let smallSize: CGFloat = 10
+    static let size: CGFloat = 16
+    static let detailSize: CGFloat = 13
+    static let menuSize: CGFloat = 14
+    static let featureSize: CGFloat = 22
+    static let featureSlot: CGFloat = 28
     static let emptySlot: CGFloat = 44
     static let emptySize: CGFloat = 32
     static let saveSize: CGFloat = 15
@@ -168,16 +171,18 @@ enum RemileSymbol {
 struct SymbolIcon: View {
     let systemName: String
     var slot: CGFloat = RemileControl.iconSlot
+    var pointSize: CGFloat = RemileSymbol.size
     var opticalOffset: CGFloat = 0
     var body: some View {
         Image(systemName: systemName)
-            .fontWeight(.regular).imageScale(.medium).symbolRenderingMode(.monochrome)
+            .font(.system(size: pointSize, weight: .regular))
+            .imageScale(.medium).symbolRenderingMode(.monochrome)
             .offset(y: opticalOffset)
             .frame(width: slot, height: slot, alignment: .center)
     }
-    static func nativeImage(systemName: String, description: String?) -> NSImage? {
+    static func nativeImage(systemName: String, description: String?, pointSize: CGFloat = RemileSymbol.size) -> NSImage? {
         NSImage(systemSymbolName: systemName, accessibilityDescription: description)?
-            .withSymbolConfiguration(.init(pointSize: RemileSymbol.size, weight: .regular, scale: .medium))
+            .withSymbolConfiguration(.init(pointSize: pointSize, weight: .regular, scale: .medium))
     }
 }
 
@@ -220,7 +225,7 @@ struct ExternalLinkLabel: View {
     var body: some View {
         HStack(spacing: RemileControl.spacing / 2) {
             Text(title)
-            SymbolIcon(systemName: "arrow.up.forward").accessibilityHidden(true)
+            SymbolIcon(systemName: "arrow.up.forward", pointSize: RemileSymbol.detailSize).accessibilityHidden(true)
         }
     }
 }

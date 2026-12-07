@@ -29,7 +29,7 @@ struct DocumentToolEmptyState: View {
         VStack(spacing: 18) {
             HStack(spacing: -10) {
                 ForEach(Array(symbols.enumerated()), id: \.offset) { index, symbol in
-                    SymbolIcon(systemName: symbol, slot: RemileSymbol.emptySlot).font(.system(size: RemileSymbol.emptySize)).foregroundStyle(RemileStyle.accent)
+                    SymbolIcon(systemName: symbol, slot: RemileSymbol.emptySlot, pointSize: RemileSymbol.emptySize).foregroundStyle(RemileStyle.accent)
                         .frame(width: 66, height: 80).background(RemileStyle.background, in: RoundedRectangle(cornerRadius: 10))
                         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(RemileStyle.accent.opacity(0.12)))
                         .rotationEffect(.degrees(Double(index) * 10 - Double(symbols.count - 1) * 5))

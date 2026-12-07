@@ -193,7 +193,7 @@ struct ConvertWorkspace: View {
                 else { ContentUnavailableView("This file needs attention", systemImage: "exclamationmark.triangle").frame(maxWidth: .infinity, maxHeight: .infinity) }
             } else {
                 VStack(spacing: 12) {
-                    SymbolIcon(systemName: "doc.richtext", slot: RemileSymbol.emptySlot).font(.system(size: RemileSymbol.emptySize)).foregroundStyle(.secondary)
+                    SymbolIcon(systemName: "doc.richtext", slot: RemileSymbol.emptySlot, pointSize: RemileSymbol.emptySize).foregroundStyle(.secondary)
                     Text(model.busy ? "Preparing your PDFs…" : "\(model.inputs.count) files ready to convert").font(.title3.weight(.medium))
                     Text(model.busy ? "Your preview will appear here." : "Convert your files, then check each page here.")
                         .font(RemileType.callout).foregroundStyle(.secondary)

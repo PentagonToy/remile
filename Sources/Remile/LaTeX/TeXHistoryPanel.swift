@@ -11,7 +11,7 @@ struct TeXHistoryPanel: View {
         ZStack(alignment: .top) {
             if revisions.isEmpty {
                 VStack(spacing: 14) {
-                    SymbolIcon(systemName: "clock.arrow.circlepath", slot: RemileSymbol.emptySlot).font(.system(size: RemileSymbol.emptySize)).foregroundStyle(RemileStyle.accent)
+                    SymbolIcon(systemName: "clock.arrow.circlepath", slot: RemileSymbol.emptySlot, pointSize: RemileSymbol.emptySize).foregroundStyle(RemileStyle.accent)
                     Text("No history for this file").font(RemileType.heading)
                     Text(project.connected ? "Local snapshots are not saved for connected projects." : "Earlier edits will appear here.")
                         .font(RemileType.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)

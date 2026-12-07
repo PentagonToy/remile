@@ -12,8 +12,8 @@ struct HomeDashboard: View {
     @State private var recentToOpen: URL?
     @State private var recentIssue: RecentOpenIssue?
     @AppStorage(AnimationPolicy.preference) private var animations = true
+    @AppStorage("editor.sidebarArtwork") private var showArtwork = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         GeometryReader { geometry in
@@ -21,15 +21,16 @@ struct HomeDashboard: View {
             ScrollViewReader { scroll in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 22) {
-                        header
+                        if showArtwork {
+                            HomeLighthouseBanner().frame(height: 120)
+                        } else {
+                            RemileWordmark().accessibilityAddTraits(.isHeader)
+                        }
                         if model.processing { ProgressView(model.message ?? "Working…").controlSize(.small) }
                         if wide {
                             HStack(alignment: .top, spacing: 26) {
                                 recent.frame(maxWidth: .infinity, alignment: .leading)
-                                VStack(alignment: .leading, spacing: 22) {
-                                    actions(compact: false)
-                                    RemileBrandCard(layout: .lighthouse)
-                                }.frame(width: 232)
+                                actions(compact: false).frame(width: 232)
                             }
                         } else {
                             actions(compact: true)
@@ -75,27 +76,17 @@ struct HomeDashboard: View {
         }
     }
 
-    private var header: some View {
-        HStack(spacing: 16) {
-            Group {
-                if let image = RemileArtwork.image("wordmark", dark: scheme == .dark) {
-                    Image(nsImage: image).resizable().scaledToFit().frame(width: 112).accessibilityLabel("remile.")
-                } else {
-                    Text("remile.").font(.system(size: 31, weight: .semibold, design: .serif))
-                }
-            }.accessibilityAddTraits(.isHeader)
-            Spacer()
-            Button {
-                if let url = model.chooseDocument() { open(url) }
-            } label: {
-                SymbolLabel("Open…", systemImage: "folder").padding(.horizontal, 4)
-            }
-            .buttonStyle(RemileActionStyle(emphasis: .primary))
-            .accessibilityLabel("Open a document")
-            .remileHelp("Open a document or drop one here")
-            .modifier(ToolFileDrop(model: model, target: .open))
-            .tourTarget("open")
+    private var openButton: some View {
+        Button {
+            if let url = model.chooseDocument() { open(url) }
+        } label: {
+            SymbolLabel("Open…", systemImage: "folder").padding(.horizontal, 4)
         }
+        .buttonStyle(RemileActionStyle(emphasis: .primary))
+        .accessibilityLabel("Open a document")
+        .remileHelp("Open a document or drop one here")
+        .modifier(ToolFileDrop(model: model, target: .open))
+        .tourTarget("open")
     }
 
     private var recent: some View {
@@ -177,7 +168,11 @@ struct HomeDashboard: View {
             : AnyLayout(VStackLayout(alignment: .leading, spacing: 20))
         return layout {
             VStack(alignment: .leading, spacing: 5) {
-                Text("Create").font(RemileType.heading).accessibilityAddTraits(.isHeader).padding(.bottom, 4)
+                HStack(spacing: RemileControl.spacing) {
+                    Text("Create").font(RemileType.heading).accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 0)
+                    openButton
+                }.frame(minHeight: RemileControl.height).padding(.bottom, 4)
                 row("Writer document", symbol: "text.alignleft", action: model.newWriter).tourTarget("writer")
                 row("Markdown note", symbol: "square.and.pencil", action: model.newMarkdown).tourTarget("markdown")
                 row("LaTeX project", symbol: "doc.text", action: model.newTeX)
@@ -185,7 +180,8 @@ struct HomeDashboard: View {
                     .remileHelp("Create a LaTeX project or drop a project here").tourTarget("latex")
             }.tourTarget("editors")
             VStack(alignment: .leading, spacing: 5) {
-                Text("Document tools").font(RemileType.heading).accessibilityAddTraits(.isHeader).padding(.bottom, 4)
+                Text("Document tools").font(RemileType.heading).accessibilityAddTraits(.isHeader)
+                    .frame(minHeight: compact ? RemileControl.height : 0).padding(.bottom, 4)
                 row("Convert to PDF", symbol: "doc.badge.arrow.up") { model.presentConversion() }
                     .modifier(ToolFileDrop(model: model, target: .convert))
                 row("Compress PDF", symbol: "arrow.down.right.and.arrow.up.left") { model.presentCompression() }

@@ -208,8 +208,8 @@ struct TeXFileTree: NSViewRepresentable {
             let symbol = Self.fileSymbol(for: ext)
             icon.image = SymbolIcon.nativeImage(systemName: node.group != nil ? "square.stack.3d.up" : node.folder ? "folder" : symbol, description: node.group != nil ? "Virtual collection" : "File")
             icon.contentTintColor = node.group != nil ? NSColor(RemileStyle.accent) : .secondaryLabelColor
-            let stack = NSStackView(views: [icon, label]); stack.spacing = 6; stack.translatesAutoresizingMaskIntoConstraints = false
-            icon.widthAnchor.constraint(equalToConstant: 17).isActive = true
+            let stack = NSStackView(views: [icon, label]); stack.spacing = RemileControl.spacing; stack.translatesAutoresizingMaskIntoConstraints = false
+            icon.widthAnchor.constraint(equalToConstant: RemileControl.iconSlot).isActive = true
             if isMain {
                 let badge = NSTextField(labelWithString: "Main")
                 badge.font = .systemFont(ofSize: 10, weight: .medium)
@@ -551,7 +551,7 @@ final class TeXTrashDropView: NSView {
         let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: colour]
         let size = text.size(withAttributes: attributes), width = size.width + 22
         let x = (bounds.width - width) / 2
-        let icon = SymbolIcon.nativeImage(systemName: "trash", description: nil)?.withSymbolConfiguration(.init(paletteColors: [colour]))
+        let icon = SymbolIcon.nativeImage(systemName: "trash", description: nil, pointSize: RemileSymbol.detailSize)?.withSymbolConfiguration(.init(paletteColors: [colour]))
         icon?.draw(in: NSRect(x: x, y: (bounds.height - 14) / 2, width: 14, height: 14))
         text.draw(at: NSPoint(x: x + 22, y: (bounds.height - size.height) / 2), withAttributes: attributes)
     }
