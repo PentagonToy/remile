@@ -113,8 +113,6 @@ struct TeXWorkspace: View {
             }
             editor.citationFailure = { [weak project = project] in project?.message = $0 }
             editor.syncToPreview = { [weak project = project, weak editor = editor] in project?.syncToPDF(line: $0, hint: editor?.sourceSyncHint) }; preview.reverse = { [weak project = project] in project?.syncToSource($0) }
-            editor.proofreadRequested = { [weak writing = writing, weak editor = editor] range, view in guard let editor else { return }; writing?.proofread(range, in: view, editor: editor) }
-            editor.dismissWriting = { [weak writing = writing] in writing?.dismissSuggestion() }
             project.editSource = { [weak editor = editor, weak project = project, weak state = presentation, size = CGFloat(fontSize)] file, before, after, name, reveal in
                 guard let project, !project.overleafEditingLocked else { return false }
                 let view = editor?.textView
@@ -164,8 +162,7 @@ struct TeXWorkspace: View {
             project.editSource = nil
             editor.syncToPreview = nil
             preview.reverse = { _ in }
-            editor.proofreadRequested = nil
-            editor.dismissWriting = nil
+            editor.writingReview = nil
             writing.dismissSuggestion()
         }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("remile.toggleComment"))) { event in if event.object as? TeXProject === project { editor.toggleComment() } }
@@ -190,7 +187,7 @@ struct TeXWorkspace: View {
                 Menu { ForEach([12, 14, 16, 17, 18, 20, 24, 28], id: \.self) { value in Button("\(value) pt") { fontSize = value } } } label: { Text("\(fontSize)").monospacedDigit().font(RemileType.small) }.remileHelp("Text size")
                 Button { project.syncToPDF(line: editor.selectedLine, hint: editor.sourceSyncHint); presentation.pane = "Preview" } label: { SymbolIcon(systemName: "arrow.right") }.disabled(!project.canSync).remileHelp("Show in PDF")
             }.buttonStyle(RemileToolStyle()).padding(.horizontal, 10).background(RemileStyle.editorBar)
-            MarkdownEditor(source: project.source, controller: editor, size: CGFloat(fontSize), serif: false, texTheme: TeXEditorTheme(rawValue: theme) ?? .remile, documentID: project.selected, externalRanges: project.externalEdits[project.selected] ?? [], showExternalEdits: showExternalEdits)
+            MarkdownEditor(source: project.source, controller: editor, size: CGFloat(fontSize), serif: false, texTheme: TeXEditorTheme(rawValue: theme) ?? .remile, documentID: project.selected, externalRanges: project.externalEdits[project.selected] ?? [], showExternalEdits: showExternalEdits, writingReview: writing)
             if equationPreview {
                 TeXMathPreviewStrip(state: editor.mathPreview, document: project.selected,
                                     paper: theme == TeXEditorTheme.paper.rawValue, availableHeight: availableHeight)

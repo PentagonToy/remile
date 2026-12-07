@@ -17,6 +17,7 @@ enum ReferenceRecognition {
         let pendingPaper = record.remarkable?.fileType == "pdf" && ReferenceKind.classify(record) == .note
         let invalidTitle = ReferencePDFMetadata.placeholderTitle(record.title, journal: record.fields["journal"])
         let needsMetadata = record.contributors.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || record.year.isEmpty || pendingPaper || invalidTitle
+            || ReferencePDFMetadata.unreliableAuthor(record.authors, title: record.title)
         let exactTitleCandidate = pendingPaper && record.title.split(whereSeparator: \.isWhitespace).count >= 3
         return eligible(record) && !record.attachments.isEmpty && needsMetadata && (identifier(record) || exactTitleCandidate)
     }
@@ -26,7 +27,7 @@ enum ReferenceRecognition {
     static func archiveID(_ record: ReferenceRecord) -> String? {
         ReferencePDFMetadata.arxivID(in: "arXiv:" + (record.fields["eprint"] ?? "") + " " + record.title + " " + (record.fields["url"] ?? ""))
     }
-    static func merged(_ local: ReferenceRecord, with fetched: ReferenceRecord) throws -> ReferenceRecord {
+    static func merged(_ local: ReferenceRecord, with fetched: ReferenceRecord, originalTitle: String? = nil) throws -> ReferenceRecord {
         let arxiv = archiveID(local).map(ReferenceArxiv.base)
         if let arxiv {
             guard fetched.fields["eprint"].map(ReferenceArxiv.base) == arxiv else { throw ReferenceFailure("The archive record did not match this paper.") }
@@ -39,7 +40,11 @@ enum ReferenceRecognition {
             }
         }
         var next = local
-        for (key, value) in fetched.fields where !value.isEmpty && local.fields[key]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
+        for (key, value) in fetched.fields where !value.isEmpty {
+            let missing = local.fields[key]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false
+            let damagedAuthor = key == "author" && ReferencePDFMetadata.unreliableAuthor(local.authors, title: originalTitle ?? local.title)
+            guard missing || damagedAuthor else { continue }
+            if key == "author", ReferencePDFMetadata.unreliableAuthor(value, title: fetched.title) { continue }
             if ReferenceMergePlan.published(local), fetched.fields["entrysubtype"] == "preprint", ["year", "date", "entrysubtype", "journal", "booktitle", "publisher", "volume", "number", "pages", "doi", "url"].contains(key) { continue }
             next.fields[key] = value
         }

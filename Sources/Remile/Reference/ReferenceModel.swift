@@ -235,6 +235,11 @@ import UniformTypeIdentifiers
             return nil
         }
     }
+    func revealAttachment(_ attachment: ReferenceAttachment) {
+        let url = repository.attachmentURL(attachment)
+        guard FileManager.default.fileExists(atPath: url.path) else { error = "The attached PDF is missing."; return }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
     func removeAttachments(_ ids: Set<UUID>, from record: ReferenceRecord, completion: @escaping () -> Void = {}) {
         perform(completion: completion) { try $0.removeAttachments(ids, from: record.id, expected: record.revision).id }
     }

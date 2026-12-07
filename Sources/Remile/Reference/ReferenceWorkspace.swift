@@ -454,6 +454,17 @@ struct ReferenceWorkspace: View {
                 Button(record.attachments.count == 1 ? "Remove attachment" : "Remove attachments…", systemImage: "paperclip.badge.ellipsis") { removeAttachments(record) }
             }
         }
+        if let attachment = record.attachments.first {
+            if record.attachments.count == 1 {
+                Button("Reveal in Finder", systemImage: "folder") { model.revealAttachment(attachment) }
+            } else {
+                Menu("Reveal in Finder", systemImage: "folder") {
+                    ForEach(record.attachments) { attachment in
+                        Button(attachment.name) { model.revealAttachment(attachment) }
+                    }
+                }
+            }
+        }
         Button("View source", systemImage: "doc.text.magnifyingglass") { state.evidence = record }
         Button("Duplicate", systemImage: "plus.square.on.square") { model.duplicate(record) }
         let libraries = model.activeLibraries

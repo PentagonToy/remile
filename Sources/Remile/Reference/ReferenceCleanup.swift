@@ -36,15 +36,15 @@ enum ReferenceCleanup {
         catch { try Task.checkCancellation(); return nil }
     }
     static func needsLookup(_ record: ReferenceRecord) -> Bool {
-        ReferenceRecognition.eligible(record) && (record.contributors.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || record.year.isEmpty || ReferencePDFMetadata.placeholderTitle(record.title, journal: record.fields["journal"]) || (record.fields["abstract"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        ReferenceRecognition.eligible(record) && (record.contributors.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || record.year.isEmpty || ReferencePDFMetadata.placeholderTitle(record.title, journal: record.fields["journal"]) || ReferencePDFMetadata.unreliableAuthor(record.authors, title: record.title) || (record.fields["abstract"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
     /// Preview only. Applying keeps the existing revision check and Undo boundary.
     static func onlineChange(_ before: ReferenceRecord, local: ReferenceRecord, fetched: ReferenceRecord) throws -> Change? {
-        let after = try ReferenceRecognition.merged(local, with: fetched)
+        let after = try ReferenceRecognition.merged(local, with: fetched, originalTitle: before.title)
         return after.fields == before.fields && after.type == before.type ? nil : Change(before: before, after: after)
     }
     static func proposals(_ records: [ReferenceRecord], repository: ReferenceRepository) throws -> [Change] {
-        var result: [Change] = [], cached: [UUID: [String: String]] = [:]
+        var result: [Change] = [], cached: [UUID: ReferencePDFMetadata.Extraction] = [:]
         for record in records where record.trashed == nil {
             try Task.checkCancellation()
             var next = record
@@ -60,20 +60,22 @@ enum ReferenceCleanup {
                     || next.title == attachment.name || next.title == (attachment.name as NSString).deletingPathExtension
                 let needsAuthors = singlePDFName == next.authors
                 guard needsFields || needsAuthors else { continue }
-                let fields: [String: String]
-                if let saved = cached[attachment.id] { fields = saved }
+                let extraction: ReferencePDFMetadata.Extraction
+                if let saved = cached[attachment.id] { extraction = saved }
                 else {
                     let url = repository.attachmentURL(attachment)
                     guard (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map({ $0 <= 200_000_000 }) == true, let pdf = PDFDocument(url: url), !pdf.isLocked else { continue }
-                    fields = ReferencePDFMetadata.fields(pdf, fallback: "")
-                    cached[attachment.id] = fields
+                    extraction = ReferencePDFMetadata.extract(pdf, fallback: "")
+                    cached[attachment.id] = extraction
                 }
+                let fields = extraction.fields
                 for (field, value) in fields where !value.isEmpty {
                     let replacesTitle = field == "title" && (ReferencePDFMetadata.placeholderTitle(next.title, journal: next.fields["journal"]) || next.title == attachment.name || next.title == (attachment.name as NSString).deletingPathExtension)
+                    let completesDOI = field == "doi" && extraction.truncatedDOI.map { next.fields["doi"] == $0 } == true
                     let completesAuthors = field == "author" && needsAuthors
                         && ReferencePaperLookup.matches(record, fields: fields)
                         && completesPDFAuthors(next.authors, with: value)
-                    if completesAuthors || (needsFields && (next.fields[field]?.isEmpty != false || replacesTitle)) {
+                    if completesDOI || completesAuthors || (needsFields && (next.fields[field]?.isEmpty != false || replacesTitle)) {
                         next.fields[field] = value
                     }
                 }

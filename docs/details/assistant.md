@@ -16,7 +16,9 @@ Inference requests are serialised. Repeated writing suggestions use bounded sess
 
 Select up to 2,000 characters of prose and choose Proofread with the selected provider. Review the replacement, apply it or dismiss it. Code, maths and TeX commands are excluded. Select a word and right-click for macOS spelling corrections. Undo restores the source.
 
-Automatic spelling and grammar underlines use macOS. Optional grey inline completions use Apple Intelligence to finish the word being typed or suggest one new word. Tab accepts and Escape dismisses. Switching documents clears a pending completion. AI settings provides one Writing suggestions switch, with individual options under its disclosure.
+Automatic spelling and grammar underlines use macOS. Double-click a misspelled word in Markdown or LaTeX to see spelling suggestions below it. Choose a suggestion to replace the word.
+
+Inline word completion is on by default in Markdown and LaTeX. Type at least three characters to see the rest of the current word in grey. remile looks for a matching phrase nearby and otherwise asks macOS for a suggestion based on the text before the cursor. Press Tab to accept or Escape to dismiss. Change **Inline word completion** under **Settings → General → Language**.
 
 LaTeX diagnostics offer Suggest fix. The proposal must match the unchanged source before it can be applied. Compilation guidance can also send bounded error summaries and package lookup results to ChatGPT on request, without source buffers. It displays advice and optional commands for review.
 

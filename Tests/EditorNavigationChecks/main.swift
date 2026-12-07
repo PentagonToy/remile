@@ -15,7 +15,7 @@ app.setActivationPolicy(.prohibited)
 Task { @MainActor in
     do {
         let defaults = UserDefaults.standard, original = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
-        var isolated = original; isolated[NetworkAccessGate.preference] = true; isolated["assistant.provider"] = "Off"; isolated["editor.aiSuggestions"] = false; isolated["markdown.spellcheck"] = false
+        var isolated = original; isolated[NetworkAccessGate.preference] = true; isolated["assistant.provider"] = "Off"; isolated[EditorAssistance.inlinePreference] = false; isolated["markdown.spellcheck"] = false
         defaults.setVolatileDomain(isolated, forName: UserDefaults.argumentDomain)
         defer { defaults.setVolatileDomain(original, forName: UserDefaults.argumentDomain) }
         let source = "Alpha alpha alphabet αlpha\nalpha 12\nalpha 34\n한글 👩🏽‍💻"

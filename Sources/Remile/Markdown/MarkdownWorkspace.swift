@@ -46,7 +46,7 @@ struct MarkdownWorkspace: View {
         let visible: Bool
         let live: Bool
     }
-    private var editorView: some View { MarkdownEditor(source: $source, controller: editor, size: min(32, max(11, fontSize)), serif: serif, documentID: fileURL?.path, externalRanges: session?.externalEdits ?? [], showExternalEdits: showExternalEdits) }
+    private var editorView: some View { MarkdownEditor(source: $source, controller: editor, size: min(32, max(11, fontSize)), serif: serif, documentID: fileURL?.path, externalRanges: session?.externalEdits ?? [], showExternalEdits: showExternalEdits, writingReview: writing) }
     private var previewView: some View { MarkdownPreview(source: source, scale: zoom.scale, wide: zoom.wide, fileURL: fileURL, serif: serif, model: preview) }
     var body: some View {
         VStack(spacing: 0) {
@@ -88,11 +88,9 @@ struct MarkdownWorkspace: View {
             await preview.render(source, url: previewURL, includeHTML: includeHTML)
         }
         .onChange(of: livePreview) { if livePreview, presentation.mode != .edit { preview.retryRemoteImages() } }
-        .onDisappear { editor.suspend(); session?.editSource = nil; writing.dismissSuggestion(); editor.proofreadRequested = nil; editor.dismissWriting = nil }
+        .onDisappear { editor.suspend(); session?.editSource = nil; editor.writingReview = nil }
         .onAppear {
             assistant.useHistory(fileURL?.path)
-            editor.proofreadRequested = { [weak writing = writing, weak editor = editor] range, view in guard let editor else { return }; writing?.proofread(range, in: view, editor: editor) }
-            editor.dismissWriting = { [weak writing = writing] in writing?.dismissSuggestion() }
             session?.editSource = { [weak editor = editor, weak state = presentation, weak session = session, weak undoManager = undoManager] before, after in
                 guard let session, let state, !Task.isCancelled, case .markdown(let current) = session.document.content, current == before else { return false }
                 if state.mode == .read {

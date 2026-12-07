@@ -5,8 +5,7 @@ import SwiftUI
 final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDelegate {
     private(set) var scroll: NSScrollView?
     private(set) var textView: NSTextView?
-    var proofreadRequested: ((NSRange, NSTextView) -> Void)?
-    var dismissWriting: (() -> Void)?
+    weak var writingReview: EditorWritingReview?
     var writingRanges: [NSRange] = [] { didSet { scheduleStyle() } }
     var texTheme: TeXEditorTheme?
     var externalRanges: [NSRange] = [] { didSet { if oldValue != externalRanges { scheduleStyle() } } }
@@ -47,6 +46,10 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
     private var appliedLanguage: String?
     private var spellingSource = ""
     private var spellingExcluded: [NSRange] = []
+    var spellingEnabled: Bool {
+        let key = texTheme == nil ? "markdown.spellcheck" : "editor.spellcheck"
+        return UserDefaults.standard.object(forKey: key) as? Bool ?? true
+    }
     func makeView() -> NSScrollView {
         if let scroll { scroll.removeFromSuperview(); return scroll }
         let scroll = NSScrollView(); scroll.borderType = .noBorder; scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true; scroll.findBarPosition = .belowContent
@@ -55,14 +58,22 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         view.isAutomaticQuoteSubstitutionEnabled = false; view.isAutomaticDashSubstitutionEnabled = false
         view.isAutomaticTextReplacementEnabled = false; view.isAutomaticSpellingCorrectionEnabled = false
         view.isAutomaticTextCompletionEnabled = false
+        view.inlinePredictionType = .no
         view.isVerticallyResizable = true; view.isHorizontallyResizable = false
         view.autoresizingMask = [.width]; view.minSize = NSSize(width: 0, height: 0); view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         view.textContainer?.widthTracksTextView = true; view.textContainerInset = NSSize(width: 24, height: 24)
         view.delegate = self; view.setAccessibilityLabel("Markdown source")
         view.backgroundColor = NSColor(RemileStyle.surface); view.textColor = NSColor(RemileStyle.ink)
-        view.sourceInteraction = { [weak self] in self?.fadeFlash(); self?.dismissWriting?() }
+        view.sourceInteraction = { [weak self] in self?.fadeFlash(); self?.writingReview?.dismissSuggestion() }
         view.inspectCitation = { [weak self] key in self?.inspectCitation?(key) }
-        view.proofreadSelection = { [weak self, weak view] range in guard let view else { return }; self?.proofreadRequested?(range, view) }
+        view.proofreadSelection = { [weak self, weak view] range in
+            guard let self, let view else { return }
+            self.writingReview?.proofread(range, in: view, editor: self)
+        }
+        view.suggestSpelling = { [weak self, weak view] range in
+            guard let self, let view else { return false }
+            return self.writingReview?.suggestSpelling(range, in: view, editor: self) ?? false
+        }
         view.completionKey = { [weak self] event in
             guard let self else { return false }
             if self.completion.key(event) { return true }
@@ -103,7 +114,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         if numbers, scroll?.verticalRulerView == nil, let scroll { scroll.verticalRulerView = EditorLineRuler(scroll: scroll); scroll.hasVerticalRuler = true }
         if scroll?.rulersVisible != numbers { scroll?.rulersVisible = numbers }
         if numbers { scroll?.verticalRulerView?.needsDisplay = true }
-        let spellcheck = texTheme == nil ? (UserDefaults.standard.object(forKey: "markdown.spellcheck") as? Bool ?? true) : (UserDefaults.standard.object(forKey: "editor.spellcheck") as? Bool ?? true)
+        let spellcheck = spellingEnabled
         if view.isGrammarCheckingEnabled != spellcheck { view.isGrammarCheckingEnabled = spellcheck }
         if view.isContinuousSpellCheckingEnabled != spellcheck { view.isContinuousSpellCheckingEnabled = spellcheck }
         let language = UserDefaults.standard.string(forKey: "editor.language") ?? "Automatic"
@@ -112,7 +123,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
             NSSpellChecker.shared.automaticallyIdentifiesLanguages = language == "Automatic"
             if language != "Automatic" { NSSpellChecker.shared.setLanguage(language) }
         }
-        if !AIConfiguration.writingEnabled || (AIConfiguration.mode == .gpt && !AIConfiguration.fallbackEnabled) || UserDefaults.standard.string(forKey: "assistant.provider") == "Off" || !UserDefaults.standard.bool(forKey: "editor.aiSuggestions") { assistance.cancel() }
+        assistance.preferencesChanged()
     }
     func update(_ source: String, size: CGFloat, serif: Bool, document: String? = nil) {
         guard let view = textView else { return }
@@ -120,6 +131,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         if !sameDocument {
             completionTask?.cancel()
             assistance.cancel()
+            writingReview?.dismissSuggestion()
             documentID = document
             view.undoManager?.removeAllActions()
             clearFlash()
@@ -173,8 +185,12 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         scheduleMathPreview()
     }
     func textView(_ view: NSTextView, didCheckTextIn range: NSRange, types checkingTypes: NSTextCheckingTypes, options: [NSSpellChecker.OptionKey: Any] = [:], results: [NSTextCheckingResult], orthography: NSOrthography, wordCount: Int) -> [NSTextCheckingResult] {
-        if spellingSource != view.string { spellingSource = view.string; spellingExcluded = EditorSpellcheck.excluded(view.string) }
-        return results.filter { EditorSpellcheck.accepts($0.range, excluded: spellingExcluded) }
+        let excluded = spellingExclusions(in: view.string)
+        return results.filter { EditorSpellcheck.accepts($0.range, excluded: excluded) }
+    }
+    func spellingExclusions(in source: String) -> [NSRange] {
+        if spellingSource != source { spellingSource = source; spellingExcluded = EditorSpellcheck.excluded(source) }
+        return spellingExcluded
     }
     func table() -> MarkdownTable? { guard let view = textView else { return nil }; return MarkdownTable.parse(view.string, selection: view.selectedRange()) ?? MarkdownTable.empty(at: view.selectedRange()) }
     func applyTable(_ table: MarkdownTable, expected: String) -> Bool {
@@ -201,6 +217,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         clearFlash()
         completion.dismiss()
         assistance.cancel()
+        writingReview?.dismissSuggestion()
         findState.close()
         mathPreview.clear()
         spellingSource = ""
@@ -209,7 +226,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
     }
     func pasteMarkdown() { (textView as? MarkdownSourceTextView)?.pasteMarkdown(nil) }
     func textViewDidChangeSelection(_ notification: Notification) {
-        completion.dismiss(); if focusMode { scheduleStyle() }; if !findState.visible, let view = textView { assistance.schedule(view) }
+        completion.dismiss(); if focusMode { scheduleStyle() }; if let view = textView { assistance.selectionChanged(view) }
         scheduleMathPreview()
     }
     private var mathDocument: String? {
@@ -479,6 +496,7 @@ final class MarkdownSourceTextView: NSTextView {
     }
     private let markerWidth: CGFloat = 2
     var syncSelection: () -> Void = {}
+    var suggestSpelling: (NSRange) -> Bool = { _ in false }
     var sourceInteraction: () -> Void = {}
     var completionKey: (NSEvent) -> Bool = { _ in false }
     var inspectCitation: ((String) -> Void)?
@@ -544,7 +562,10 @@ final class MarkdownSourceTextView: NSTextView {
     }
     override func mouseDown(with event: NSEvent) {
         sourceInteraction(); resigned(); super.mouseDown(with: event)
-        if event.clickCount == 2 { syncSelection() }
+        guard event.clickCount == 2 else { return }
+        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if modifiers.isEmpty, selectedRanges.count == 1, suggestSpelling(selectedRange()) { return }
+        syncSelection()
     }
     override func becomeFirstResponder() -> Bool {
         let focused = super.becomeFirstResponder()
@@ -686,9 +707,11 @@ struct MarkdownEditor: NSViewRepresentable {
     var documentID: String? = nil
     var externalRanges: [NSRange] = []
     var showExternalEdits = false
+    var writingReview: EditorWritingReview? = nil
     func makeNSView(context: Context) -> NSScrollView { controller.makeView() }
     func updateNSView(_ view: NSScrollView, context: Context) {
         controller.texTheme = texTheme
+        controller.writingReview = writingReview
         controller.externalRanges = externalRanges; controller.showExternalEdits = showExternalEdits
         let binding = _source
         controller.changed = { binding.wrappedValue = $0 }; controller.update(source, size: size, serif: serif, document: documentID)

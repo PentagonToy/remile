@@ -13,7 +13,6 @@ struct ChatGPTSettings: View {
     @AppStorage(AIConfiguration.writingPreference) private var writing = true
     @AppStorage("chatgpt.dailyLimit") private var dailyLimit = 100
     @AppStorage("chatgpt.grammar") private var grammar = true
-    @AppStorage("editor.aiSuggestions") private var completion = false
     private var deviceReady: Bool { AppleIntelligence.status().ready }
     private var canConnect: Bool { usage.online && !network.offline }
     var body: some View {
@@ -43,8 +42,6 @@ struct ChatGPTSettings: View {
                 DisclosureGroup("Writing options") {
                     VStack(alignment: .leading, spacing: 10) {
                         Toggle("Grammar suggestions", isOn: $grammar)
-                        Toggle("Inline completion on this Mac", isOn: $completion).disabled(!deviceReady || (provider == "ChatGPT" && !fallback))
-                        SettingsHint("Apple Intelligence completion · Tab to accept.")
                     }.toggleStyle(.checkbox).padding(.top, 10).padding(.leading, 18).disabled(!writing)
                 }
             }
@@ -86,7 +83,9 @@ struct ChatGPTSettings: View {
                 if connection.credentialUnavailable {
                     Button(connection.unlocking ? "Unlocking…" : "Unlock ChatGPT") { Task { await connection.unlock() } }.disabled(connection.unlocking || !canConnect)
                 } else if !connection.models.isEmpty {
-                    Picker("Model", selection: $connection.model) { ForEach(connection.models) { Text($0.name).tag($0.id) } }
+                    Picker("Model", selection: Binding(get: { connection.model }, set: connection.selectModel)) {
+                        ForEach(connection.models) { Text($0.name).tag($0.id) }
+                    }
                 } else if connection.loadingModels {
                     ProgressView("Loading ChatGPT models…").controlSize(.small)
                 } else { SymbolLabel("ChatGPT connected", systemImage: "checkmark.circle").font(RemileType.caption).foregroundStyle(.secondary) }

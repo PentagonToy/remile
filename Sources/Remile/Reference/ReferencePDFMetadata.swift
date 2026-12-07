@@ -6,27 +6,52 @@ import PDFKit
 enum ReferencePDFMetadata {
     // ACS production titles can contain the article code followed by its PDF page range.
     private static let productionTitle = try! NSRegularExpression(pattern: #"^[a-z]{2}[0-9][a-z][0-9]{5}(?: [0-9]+ *\.\. *[0-9]+)?$"#, options: .caseInsensitive)
+    private static let doiPattern = try! NSRegularExpression(pattern: #"10\.[0-9]{4,9}/[-._;()/:A-Z0-9]+"#, options: .caseInsensitive)
+    private static let wrappedDOI = try! NSRegularExpression(pattern: #"((?:\bdoi\h*:\h*|https?://(?:dx\.)?doi\.org/)10\.[0-9]{4,9}/[-._;()/:A-Z0-9]*[._/-])\h*\R\h*([0-9]+(?:[._-][A-Z0-9]+)+)\h*$"#, options: [.caseInsensitive, .anchorsMatchLines])
+    private static let repositoryCover = try! NSRegularExpression(pattern: #"^\h*(?:originally published in|citation for (?:the )?published version|link to publication)\b"#, options: [.caseInsensitive, .anchorsMatchLines])
+
+    struct Extraction {
+        let fields: [String: String]
+        let truncatedDOI: String?
+    }
 
     static func fields(_ pdf: PDFDocument, fallback: String) -> [String: String] {
+        extract(pdf, fallback: fallback).fields
+    }
+
+    static func extract(_ pdf: PDFDocument, fallback: String) -> Extraction {
         var fields: [String: String] = [:]
+        var truncatedDOI: String?
         let attributes = pdf.documentAttributes ?? [:]
-        if let title = attributes[PDFDocumentAttribute.titleAttribute] as? String, !placeholderTitle(title) { fields["title"] = compact(title) }
+        let infoTitle = attributes[PDFDocumentAttribute.titleAttribute] as? String ?? ""
+        if !placeholderTitle(infoTitle) { fields["title"] = compact(infoTitle) }
         let xmp = xmpTags(pdf)
         if let creators = xmpAuthors(xmp) { fields["author"] = creators }
-        else if let author = attributes[PDFDocumentAttribute.authorAttribute] as? String, useful(author) { fields["author"] = compact(author) }
+        else if let author = attributes[PDFDocumentAttribute.authorAttribute] as? String, useful(author), !unreliableAuthor(author, title: infoTitle) { fields["author"] = compact(author) }
         if let page = pdf.page(at: 0) {
             let text = String((page.string ?? "").prefix(40_000))
             let journal = journalHeader(in: text)
             if let title = fields["title"], placeholderTitle(title, journal: journal) { fields.removeValue(forKey: "title") }
-            let expression = try! NSRegularExpression(pattern: #"10\.[0-9]{4,9}/[-._;()/:A-Z0-9]+"#, options: [.caseInsensitive])
-            let values = Set(expression.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { match -> String? in
-                guard let range = Range(match.range, in: text) else { return nil }
-                var value = String(text[range]).trimmingCharacters(in: CharacterSet(charactersIn: ".,;:"))
-                while value.hasSuffix(")"), value.filter({ $0 == ")" }).count > value.filter({ $0 == "(" }).count { value.removeLast() }
-                return value.lowercased()
-            })
-            if values.count == 1 { fields["doi"] = values.first }
-            if let id = arxivID(in: text) { fields["eprint"] = id; fields["archiveprefix"] = "arXiv"; fields["url"] = "https://arxiv.org/abs/" + id; fields["entrysubtype"] = "preprint" }
+            let cover = String(text.prefix(6000))
+            if repositoryCover.firstMatch(in: cover, range: NSRange(cover.startIndex..., in: cover)) != nil {
+                if let article = publishedArticle(in: pdf, cover: cover) {
+                    fields["title"] = article.title
+                    fields["doi"] = article.doi
+                }
+            } else {
+                let joined = joiningDOILines(in: text)
+                let values = dois(in: joined)
+                if values.count == 1, let doi = values.first {
+                    fields["doi"] = doi
+                    if joined != text {
+                        let originals = dois(in: text)
+                        if originals.count == 1, let partial = originals.first, partial != doi, doi.hasPrefix(partial) {
+                            truncatedDOI = partial
+                        }
+                    }
+                }
+                if let id = arxivID(in: text) { fields["eprint"] = id; fields["archiveprefix"] = "arXiv"; fields["url"] = "https://arxiv.org/abs/" + id; fields["entrysubtype"] = "preprint" }
+            }
             if fields["title"] == nil {
                 let embedded = xmpTitle(xmp["title"]).flatMap { placeholderTitle($0, journal: journal) ? nil : $0 }
                 fields["title"] = embedded ?? prominentTitle(page, journal: journal)
@@ -38,8 +63,42 @@ enum ReferencePDFMetadata {
         }
         if let kind = degree(in: cover) { fields["type"] = kind == .mastersThesis ? "Master's thesis" : "PhD dissertation" }
         if fields["title"] == nil { fields["title"] = fallback.lowercased().hasSuffix(".pdf") ? String(fallback.dropLast(4)) : fallback }
-        return fields
+        return Extraction(fields: fields, truncatedDOI: truncatedDOI)
     }
+
+    private static func joiningDOILines(in source: String) -> String {
+        // shortcut: Rejoin labelled DOIs with a dotted numeric continuation until other wraps have fixtures.
+        wrappedDOI.stringByReplacingMatches(in: source, range: NSRange(source.startIndex..., in: source), withTemplate: "$1$2")
+    }
+
+    private static func dois(in text: String) -> Set<String> {
+        Set(doiPattern.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { match in
+            guard let range = Range(match.range, in: text) else { return nil }
+            var value = String(text[range]).trimmingCharacters(in: CharacterSet(charactersIn: ".,;:"))
+            while value.hasSuffix(")"), value.filter({ $0 == ")" }).count > value.filter({ $0 == "(" }).count { value.removeLast() }
+            return value.lowercased()
+        })
+    }
+
+    private static func publishedArticle(in pdf: PDFDocument, cover: String) -> (title: String, doi: String)? {
+        // shortcut: Check the next two pages of recognised covers until other layouts have verified fixtures.
+        let coverDOIs = dois(in: cover)
+        let coverText = compact(cover).lowercased()
+        var article: (title: String, doi: String)?
+        for index in 1..<min(3, pdf.pageCount) {
+            guard let page = pdf.page(at: index), let pageText = page.string else { continue }
+            let lines = String(pageText.prefix(6000)).components(separatedBy: .newlines).prefix(40)
+            guard let abstract = lines.firstIndex(where: { compact($0).lowercased().hasPrefix("abstract") }),
+                  let title = prominentTitle(page, journal: journalHeader(in: pageText)) else { continue }
+            let values = dois(in: joiningDOILines(in: lines[..<abstract].joined(separator: "\n")))
+            guard values.count == 1, let doi = values.first,
+                  coverDOIs.contains(doi) || coverText.contains(title.lowercased()) else { return nil }
+            if let article, article.doi != doi { return nil }
+            article = (title, doi)
+        }
+        return article
+    }
+
     static func arxivID(in text: String) -> String? {
         let pattern = #"(?:arxiv\s*:\s*|arxiv\.org/(?:abs|pdf)/)([0-9]{4}\.[0-9]{4,5}(?:v[0-9]+)?|[a-z-]+(?:\.[A-Z]{2})?/[0-9]{7}(?:v[0-9]+)?)"#
         let regex = try! NSRegularExpression(pattern: pattern, options: .caseInsensitive), ns = String(text.prefix(40000)) as NSString
@@ -48,7 +107,7 @@ enum ReferencePDFMetadata {
         return bases.count == 1 ? ids.first : nil
     }
     static func placeholderTitle(_ text: String, journal: String? = nil) -> Bool {
-        if !useful(text) { return true }
+        if !useful(text) || sourceFileTitle(text) { return true }
         let compactTitle = compact(text)
         if productionTitle.firstMatch(in: compactTitle, range: NSRange(compactTitle.startIndex..., in: compactTitle)) != nil { return true }
         guard let journal else { return false }
@@ -56,6 +115,15 @@ enum ReferencePDFMetadata {
         let publication = compact(journal).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
         return !publication.isEmpty && title == publication
     }
+
+    static func unreliableAuthor(_ author: String, title: String) -> Bool {
+        let body = author.drop(while: { $0 == "\u{FEFF}" })
+        if body.contains(where: { "\u{FEFF}\u{FFFD}\u{2061}".contains($0) }) { return true }
+        return sourceFileTitle(title) && compact(author).range(of: #"^[a-zA-Z0-9._-]{1,16}$"#, options: .regularExpression) != nil
+    }
+
+    private static func sourceFileTitle(_ title: String) -> Bool { compact(title).lowercased().hasSuffix(".tex") }
+
     private static func xmpTags(_ pdf: PDFDocument) -> [String: CGImageMetadataTag] {
         var stream: CGPDFStreamRef?
         var format = CGPDFDataFormat.raw
@@ -74,7 +142,7 @@ enum ReferencePDFMetadata {
               let entries = CGImageMetadataTagCopyValue(creator) as? [CGImageMetadataTag], !entries.isEmpty else { return nil }
         var names: [String] = []
         for entry in entries {
-            guard let raw = CGImageMetadataTagCopyValue(entry) as? String, useful(raw) else { return nil }
+            guard let raw = CGImageMetadataTagCopyValue(entry) as? String, useful(raw), !unreliableAuthor(raw, title: "") else { return nil }
             let name = compact(raw)
             guard name.rangeOfCharacter(from: CharacterSet(charactersIn: #"{\}"#)) == nil else { return nil }
             names.append(name.contains(" and ") ? "{" + name + "}" : name)

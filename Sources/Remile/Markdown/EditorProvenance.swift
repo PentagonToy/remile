@@ -97,7 +97,7 @@ enum EditorProvenance {
         let shift = edit.inserted.length - edit.removed.length
         let line = (before as NSString).lineRange(for: NSRange(location: start, length: 0))
         let inheritsMark = ranges.contains { range in
-            if edit.removed.length == 0 { return range.location < start && start < NSMaxRange(range) }
+            if edit.removed.length == 0 { return false }
             let contained = range.location <= start && end <= NSMaxRange(range)
             return contained || (end <= NSMaxRange(line) && NSIntersectionRange(range, edit.removed).length > 0)
         }

@@ -2,6 +2,8 @@
 
 Reference keeps citations and PDFs together. Open it from Home. Libraries and collections sit on the left, records in the middle, and metadata and a PDF preview on the right.
 
+Right-click a reference and choose **Reveal in Finder** to locate its attached PDF. For multiple attachments, choose a file from the submenu.
+
 ## Add and organise
 
 Use Add to import PDF or BibTeX files, enter details or find a paper. Drop files into Harbour to import them into the selected library. Drop a PDF on a record or its preview to attach it to that record. Imports copy PDFs into managed storage and retain the originals.
@@ -18,6 +20,8 @@ For an existing entry with one author, **Update metadata…** can recover the re
 | **Update metadata…** | Attached PDFs, then online lookup by DOI, arXiv ID or one exact title match. | Review the changes for one or more selected references, then apply the checked rows together. |
 
 With **Work offline** on, **Update metadata…** reads attached PDFs. Online, remile sends the identifier or title to the lookup service to fill missing fields and abstracts. PDF files stay on this Mac.
+
+When a PDF has a recognisable repository cover, remile checks the following pages for the article title and journal DOI. It uses those details when the article agrees with the cover.
 
 arXiv uses the original submission date for the preprint year and retains the requested version ID. Published journal or conference details are not replaced with a preprint's publication fields.
 

@@ -19,7 +19,7 @@ import CryptoKit
     @Published var connected = UserDefaults.standard.bool(forKey: "chatgpt.connected")
     @Published var name = UserDefaults.standard.string(forKey: "chatgpt.accountName") ?? ""
     @Published var models: [Model] = []
-    @Published var model = UserDefaults.standard.string(forKey: "chatgpt.model") ?? "" { didSet { UserDefaults.standard.set(model, forKey: "chatgpt.model") } }
+    @Published private(set) var model = ""
     @Published var busy = false
     @Published private(set) var unlocking = false
     @Published private(set) var loadingModels = false
@@ -107,6 +107,7 @@ import CryptoKit
         ChatGPTVault.remove(); account = nil; attemptedLoad = true; connected = false; name = ""; models = []; model = ""; error = nil
         UserDefaults.standard.removeObject(forKey: "chatgpt.connected"); UserDefaults.standard.removeObject(forKey: "chatgpt.accountName")
         UserDefaults.standard.removeObject(forKey: "chatgpt.pendingClient")
+        UserDefaults.standard.removeObject(forKey: "chatgpt.model")
     }
     private func cancelConnectionRequests() {
         connectionGeneration = UUID()
@@ -209,6 +210,20 @@ import CryptoKit
         guard let bytes, let saved = try? JSONDecoder().decode(Account.self, from: bytes) else { credentialUnavailable = true; error = "Connection remains locked."; return }
         account = saved; credentialUnavailable = false; await loadModels()
     }
+
+    func selectModel(_ id: String) {
+        guard models.contains(where: { $0.id == id }) else { return }
+        model = id
+        UserDefaults.standard.set(id, forKey: "chatgpt.model")
+    }
+
+    static func modelID(in models: [Model], preferred: String?) -> String {
+        if let preferred, models.contains(where: { $0.id == preferred }) { return preferred }
+        return models.first(where: { $0.id == "gpt-6.1-terra" })?.id
+            ?? models.first(where: { $0.id.contains("luna") })?.id
+            ?? models.first?.id ?? ""
+    }
+
     func loadModels() async {
         guard !Task.isCancelled, connected, !credentialUnavailable, !needsSignIn,
               AIUsage.shared.online, !NetworkAccess.offline else { return }
@@ -227,10 +242,7 @@ import CryptoKit
                 try Task.checkCancellation()
                 guard connected, connectionGeneration == generation else { return }
                 models = available
-                if !UserDefaults.standard.bool(forKey: "chatgpt.lunaDefault") || !models.contains(where: { $0.id == model }) {
-                    model = models.first(where: { $0.id.contains("luna") })?.id ?? models.first?.id ?? ""
-                    UserDefaults.standard.set(true, forKey: "chatgpt.lunaDefault")
-                }
+                model = Self.modelID(in: available, preferred: UserDefaults.standard.string(forKey: "chatgpt.model"))
             } catch RenewalFailure.signInRequired {
                 if !Task.isCancelled, connected, connectionGeneration == generation { needsSignIn = true }
             } catch {

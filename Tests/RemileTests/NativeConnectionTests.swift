@@ -5,6 +5,18 @@ import XCTest
 @testable import Remile
 
 @MainActor final class NativeConnectionTests: XCTestCase {
+    func testTerraIsTheDefaultAndAnAvailablePreferenceTakesPriority() {
+        let luna = ChatGPTConnection.Model(id: "gpt-6-luna", name: "GPT-6 Luna")
+        let terra = ChatGPTConnection.Model(id: "gpt-6.1-terra", name: "GPT-6.1 Terra")
+        let other = ChatGPTConnection.Model(id: "gpt-other", name: "Other")
+        XCTAssertEqual(ChatGPTConnection.modelID(in: [other, luna, terra], preferred: nil), terra.id)
+        XCTAssertEqual(ChatGPTConnection.modelID(in: [luna, terra], preferred: luna.id), luna.id)
+        XCTAssertEqual(ChatGPTConnection.modelID(in: [luna, terra], preferred: "retired"), terra.id)
+        XCTAssertEqual(ChatGPTConnection.modelID(in: [other, luna], preferred: nil), luna.id)
+        XCTAssertEqual(ChatGPTConnection.modelID(in: [other], preferred: nil), other.id)
+        XCTAssertEqual(ChatGPTConnection.modelID(in: [], preferred: terra.id), "")
+    }
+
     func testCancellingSignInBeforeBrowserLaunchClearsProgress() async {
         let connection = ChatGPTConnection()
         connection.startSignIn()
