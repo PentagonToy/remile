@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Regenerate or lock a citation key directly from a Reference entry’s right-click menu. Other Reference submenus stay available while the list updates.
 - Use **Update metadata…** to review corrections to existing authors, editors and publication details when the DOI matches.
 - Recover article titles and wrapped DOIs from PDFs with production metadata. Use verified author lists to replace corrupted PDF names.
 - Right-click a Reference entry and choose **Reveal in Finder** to locate its attached PDF.

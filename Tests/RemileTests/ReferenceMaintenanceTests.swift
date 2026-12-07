@@ -3,6 +3,25 @@ import PDFKit
 @testable import Remile
 
 final class ReferenceMaintenanceTests: XCTestCase {
+    @MainActor func testReferenceContextMenuKeepsKeyActionsAtRootAndBuildsFreshMenus() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let workspace = ReferenceWorkspace(model: ReferenceModel(repository: ReferenceRepository(root: root)), goHome: {})
+        var record = ReferenceRecord(fields: ["title": "An example reference"])
+        let menu = try XCTUnwrap(workspace.referenceMenu(for: record))
+        let regenerate = try XCTUnwrap(menu.item(withTitle: "Regenerate citation key"))
+        XCTAssertNotNil(regenerate.target)
+        XCTAssertNotNil(menu.item(withTitle: "Lock citation key"))
+        let pdf = try XCTUnwrap(menu.item(withTitle: "PDF")?.submenu)
+        XCTAssertNotNil(pdf.item(withTitle: "Find a paper…")?.target)
+
+        record.citationKeyLocked = true
+        let updated = try XCTUnwrap(workspace.referenceMenu(for: record))
+        XCTAssertNotNil(updated.item(withTitle: "Unlock citation key"))
+        XCTAssertNil(updated.item(withTitle: "Lock citation key"))
+        XCTAssertNotNil(menu.item(withTitle: "Lock citation key"))
+        XCTAssertTrue(menu.item(withTitle: "PDF")?.submenu === pdf)
+    }
+
     func testMetadataReviewCorrectsExistingFieldsForMatchingDOI() throws {
         var stored = ReferenceRecord(key: "curated-key", type: "book", fields: [
             "title": "Computational methods", "author": "Example, Ada",

@@ -40,7 +40,7 @@ The interface uses **Thesis** for `mastersthesis` and **Dissertation** for `phdt
 
 In **Edit reference**, the **BibTeX** tab shows the current entry. Changes carry between **Details** and **BibTeX**.
 
-Right-click a reference and choose **Citation key → Lock citation key** to keep its key during regeneration. **Unlock citation key** allows regeneration again. Both actions work on a mixed selection of locked and unlocked references. You can still edit a locked key manually.
+Right-click a reference and choose **Regenerate citation key** to regenerate its key, or **Lock citation key** to keep it during regeneration. **Unlock citation key** allows regeneration again. Locking and unlocking work on a mixed selection of locked and unlocked references. You can still edit a locked key manually.
 
 Edited books can list editors instead of authors. **Author / Editor** shows their names with `(ed.)` or `(eds.)`. New citation keys use the first editor's surname when no author is recorded. [Names and keys →](details/reference.md#columns-and-keys)
 

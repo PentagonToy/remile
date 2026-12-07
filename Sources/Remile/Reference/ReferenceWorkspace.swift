@@ -413,88 +413,101 @@ struct ReferenceWorkspace: View {
             .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(RemileStyle.accent.opacity(state.hoveredRecord == record.id ? 1 : 0), lineWidth: 2).allowsHitTesting(false))
             .animation(reduceMotion ? nil : RemileMotion.feedback, value: draggingFiles)
             .animation(reduceMotion ? nil : RemileMotion.feedback, value: state.hoveredRecord)
-            .contextMenu {
-            let chosen = model.contextRecords(record)
-            Button("Copy BibTeX", systemImage: "doc.on.clipboard") { model.copy(chosen) }
-            Button("Export BibTeX…", systemImage: "square.and.arrow.up") { model.export(chosen) }
-            Divider()
-            if model.showingTrash || record.trashed != nil {
-                if chosen.count == 1 {
-                    Button("Restore", systemImage: "arrow.uturn.backward") {
-                        if let library = model.libraries.first(where: { ($0.id == record.library || $0.id == record.collectionID) && $0.trashed != nil }) {
-                            model.restoreLibrary(library.id)
-                        } else {
-                            model.trash(record, restore: true)
-                        }
-                    }
-                }
-            } else {
-                Button("Update metadata…", systemImage: "arrow.triangle.2.circlepath") {
-                    model.error = nil
-                    state.metadata = MetadataSelection(records: chosen)
-                }.remileHelp("Read attached PDFs and find missing details online. Review changes before applying.")
-                if chosen.count == 1 {
-                    singleReferenceActions(record)
-                } else {
-                    if let records = model.selectedDuplicates(record) {
-                        Button("Merge selected…", systemImage: "square.stack") { state.duplicateReview = DuplicateGroup(records: records) }
-                    }
-                    citationKeyLocks(chosen)
-                }
-            }
-        }.disabled(model.busy)
+            .overlay { ReferenceContextMenu { referenceMenu(for: record) }.accessibilityHidden(true) }
+            .disabled(model.busy)
             .onDrop(of: [UTType.fileURL.identifier], isTargeted: rowTarget(record.id)) { receive($0, target: record, pdfOnly: true) }
     }
-    @ViewBuilder private func singleReferenceActions(_ record: ReferenceRecord) -> some View {
-        Button("Edit…", systemImage: "square.and.pencil") { model.error = nil; state.editor = Entry(record: record) }
-        Menu("PDF") {
-            Button("Find a paper…", systemImage: "doc.text.magnifyingglass") { model.error = nil; state.paperTarget = record; state.paperSearch = true }
-            Button("Attach PDF…", systemImage: "paperclip") { model.chooseFiles(target: record) }
+    func referenceMenu(for record: ReferenceRecord) -> NSMenu? {
+        guard !model.busy else { return nil }
+        let menu = NSMenu()
+        let chosen = model.contextRecords(record)
+        ReferenceContextMenu.add("Copy BibTeX", to: menu, symbol: "doc.on.clipboard") { model.copy(chosen) }
+        ReferenceContextMenu.add("Export BibTeX…", to: menu, symbol: "square.and.arrow.up") { model.export(chosen) }
+        menu.addItem(.separator())
+        if model.showingTrash || record.trashed != nil {
+            if chosen.count == 1 {
+                ReferenceContextMenu.add("Restore", to: menu, symbol: "arrow.uturn.backward") {
+                    if let library = model.libraries.first(where: { ($0.id == record.library || $0.id == record.collectionID) && $0.trashed != nil }) {
+                        model.restoreLibrary(library.id)
+                    } else {
+                        model.trash(record, restore: true)
+                    }
+                }
+            }
+            return menu
+        }
+        ReferenceContextMenu.add("Update metadata…", to: menu, symbol: "arrow.triangle.2.circlepath") {
+            model.error = nil
+            state.metadata = MetadataSelection(records: chosen)
+        }
+        if chosen.count == 1 {
+            addSingleReferenceActions(record, to: menu)
+        } else {
+            if let records = model.selectedDuplicates(record) {
+                ReferenceContextMenu.add("Merge selected…", to: menu, symbol: "square.stack") { state.duplicateReview = DuplicateGroup(records: records) }
+            }
+            addCitationKeyLocks(chosen, to: menu)
+        }
+        return menu
+    }
+
+    private func addSingleReferenceActions(_ record: ReferenceRecord, to menu: NSMenu) {
+        ReferenceContextMenu.add("Edit…", to: menu, symbol: "square.and.pencil") { model.error = nil; state.editor = Entry(record: record) }
+        ReferenceContextMenu.submenu("PDF", in: menu) { pdf in
+            ReferenceContextMenu.add("Find a paper…", to: pdf, symbol: "doc.text.magnifyingglass") { model.error = nil; state.paperTarget = record; state.paperSearch = true }
+            ReferenceContextMenu.add("Attach PDF…", to: pdf, symbol: "paperclip") { model.chooseFiles(target: record) }
             if !record.attachments.isEmpty {
-                Button(record.attachments.count == 1 ? "Remove attachment" : "Remove attachments…", systemImage: "paperclip.badge.ellipsis") { removeAttachments(record) }
+                ReferenceContextMenu.add(record.attachments.count == 1 ? "Remove attachment" : "Remove attachments…", to: pdf, symbol: "paperclip.badge.ellipsis") { removeAttachments(record) }
             }
         }
         if let attachment = record.attachments.first {
             if record.attachments.count == 1 {
-                Button("Reveal in Finder", systemImage: "folder") { model.revealAttachment(attachment) }
+                ReferenceContextMenu.add("Reveal in Finder", to: menu, symbol: "folder") { model.revealAttachment(attachment) }
             } else {
-                Menu("Reveal in Finder", systemImage: "folder") {
-                    ForEach(record.attachments) { attachment in
-                        Button(attachment.name) { model.revealAttachment(attachment) }
+                ReferenceContextMenu.submenu("Reveal in Finder", in: menu, symbol: "folder") { finder in
+                    for attachment in record.attachments {
+                        ReferenceContextMenu.add(attachment.name, to: finder) { model.revealAttachment(attachment) }
                     }
                 }
             }
         }
-        Button("View source", systemImage: "doc.text.magnifyingglass") { state.evidence = record }
-        Button("Duplicate", systemImage: "plus.square.on.square") { model.duplicate(record) }
+        ReferenceContextMenu.add("View source", to: menu, symbol: "doc.text.magnifyingglass") { state.evidence = record }
+        ReferenceContextMenu.add("Duplicate", to: menu, symbol: "plus.square.on.square") { model.duplicate(record) }
         let libraries = model.activeLibraries
         let destinations = libraries.filter { $0.parentID == nil && $0.id != record.library }
         if !destinations.isEmpty {
-            Menu("Add to library") { ForEach(destinations) { library in Button(library.name) { model.duplicate(record, to: library.id) } } }
+            ReferenceContextMenu.submenu("Add to library", in: menu) { destination in
+                for library in destinations {
+                    ReferenceContextMenu.add(library.name, to: destination) { model.duplicate(record, to: library.id) }
+                }
+            }
         }
         let collections = libraries.filter { $0.parentID == record.library && $0.id != record.collectionID }
         if record.collectionID != nil || !collections.isEmpty {
-            Menu("Move to collection") {
-                if record.collectionID != nil { Button("Library") { model.move(record, to: nil) } }
-                ForEach(collections) { collection in Button(collection.name) { model.move(record, to: collection.id) } }
+            ReferenceContextMenu.submenu("Move to collection", in: menu) { destination in
+                if record.collectionID != nil { ReferenceContextMenu.add("Library", to: destination) { model.move(record, to: nil) } }
+                for collection in collections {
+                    ReferenceContextMenu.add(collection.name, to: destination) { model.move(record, to: collection.id) }
+                }
             }
         }
         if let ids = model.duplicates[record.id] {
-            Button("Review duplicates…", systemImage: "square.stack") { state.duplicateReview = DuplicateGroup(records: model.records.filter { ids.contains($0.id) }) }
+            ReferenceContextMenu.add("Review duplicates…", to: menu, symbol: "square.stack") {
+                state.duplicateReview = DuplicateGroup(records: model.records.filter { ids.contains($0.id) })
+            }
         }
-        Menu("Citation key") {
-            Button("Regenerate citation key", systemImage: "key") { model.regenerate(record) }
-            citationKeyLocks([record])
-        }
-        Divider()
-        Button("Move to Trash", systemImage: "trash", role: .destructive) { model.trash(record) }
+        menu.addItem(.separator())
+        ReferenceContextMenu.add("Regenerate citation key", to: menu, symbol: "key") { model.regenerate(record) }
+        addCitationKeyLocks([record], to: menu)
+        menu.addItem(.separator())
+        ReferenceContextMenu.add("Move to Trash", to: menu, symbol: "trash") { model.trash(record) }
     }
-    @ViewBuilder private func citationKeyLocks(_ records: [ReferenceRecord]) -> some View {
+    private func addCitationKeyLocks(_ records: [ReferenceRecord], to menu: NSMenu) {
         if records.contains(where: { $0.citationKeyLocked != true }) {
-            Button("Lock citation key") { model.setKeyLock(records, locked: true) }
+            ReferenceContextMenu.add("Lock citation key", to: menu) { model.setKeyLock(records, locked: true) }
         }
         if records.contains(where: { $0.citationKeyLocked == true }) {
-            Button("Unlock citation key") { model.setKeyLock(records, locked: false) }
+            ReferenceContextMenu.add("Unlock citation key", to: menu) { model.setKeyLock(records, locked: false) }
         }
     }
     private func columns(widths: [String: Double]) -> some View {
