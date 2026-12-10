@@ -18,7 +18,7 @@ Select up to 2,000 characters of prose and choose Proofread with the selected pr
 
 Automatic spelling and grammar underlines use macOS. Double-click a misspelled word in Markdown or LaTeX to see spelling suggestions below it. Choose a suggestion to replace the word.
 
-Inline word completion is on by default in Markdown and LaTeX. Type at least three characters to see the rest of the current word in grey. remile looks for a matching phrase nearby and otherwise asks macOS for a suggestion based on the text before the cursor. Press Tab to accept or Escape to dismiss. Change **Inline word completion** under **Settings → General → Language**.
+Inline word completion is on by default in Markdown and LaTeX. Type at least three letters to complete a word on this Mac, or two with online Copilot. After a word and a space, either AI provider can suggest the next word. If Copilot has no suggestion, remile tries Apple Intelligence on supported Macs. For a partially typed word, nearby text or macOS prediction can also help when Copilot is off. Press Tab to accept or Escape to dismiss. Change **Inline word completion** under **Settings → General → Language**.
 
 LaTeX diagnostics offer Suggest fix. The proposal must match the unchanged source before it can be applied. Compilation guidance can also send bounded error summaries and package lookup results to ChatGPT on request, without source buffers. It displays advice and optional commands for review.
 

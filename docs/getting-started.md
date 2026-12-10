@@ -4,7 +4,7 @@ Open a document and begin. Reading, writing and local search need no account.
 
 ## Install
 
-Download the [Apple Silicon DMG](https://github.com/PentagonToy/remile/releases/download/v0.3.0/remile-0.3.0-arm64.dmg), open it, double-click **remile.app** and choose **Install**. You need an Apple Silicon Mac with macOS 14 or later.
+Download the [Apple Silicon DMG](https://github.com/PentagonToy/remile/releases/download/v0.3.1/remile-0.3.1-arm64.dmg), open it, double-click **remile.app** and choose **Install**. You need an Apple Silicon Mac with macOS 14 or later.
 
 The app is Developer ID signed and Apple-notarised. See [installation](distribution.md) for Homebrew and updates.
 
@@ -23,7 +23,7 @@ The app is Developer ID signed and Apple-notarised. See [installation](distribut
 
 Settings controls appearance, reading and editing. In Storage, save a preset to bring supported preferences to another Mac. Your account connections and library paths stay local.
 
-To use your Reference library through Dropbox or iCloud Drive, use **Settings → Storage** to move your remile folder. On another Mac, choose **Open Existing Folder…** and restart remile. Reference opens read only. See [storage and other Macs](reference.md#storage-and-other-macs) before enabling editing.
+To share your Reference library across Macs, open **Settings → Storage**. Choose **Set Up iCloud Drive…** for iCloud or **Move Storage…** for Dropbox. On a second Mac using Dropbox, choose **Open Existing Folder…** and restart. Wait for sync to finish before editing on another Mac. See [storage and other Macs](reference.md#storage-and-other-macs).
 
 ## Connect when you need to
 

@@ -1,6 +1,6 @@
 # Overleaf
 
-Edit an Overleaf project online and compile it on your Mac. remile checks the remote version through Git before enabling the editor.
+Edit an Overleaf project and compile it on your Mac. remile restores cached edits on open and syncs eligible projects through Overleaf’s Git integration.
 
 ## Browse and download projects
 
@@ -8,23 +8,23 @@ Edit an Overleaf project online and compile it on your Mac. remile checks the re
 2. Double-click a project to open it. remile downloads missing changes and reuses the cache when it already matches Overleaf.
 3. If prompted, create a Git token in **Overleaf → Account settings → Git integration**. To connect a project by URL, choose **+ → Add by link**.
 
-**Cached on this Mac** means remile can reuse its downloaded files. Opening and editing require an internet connection and Overleaf Git access. Install TeX locally to compile.
+**Cached on this Mac** means you can open and edit the downloaded files offline. If a copy has no Git checkout, choose **Connect Git** from its sync menu. remile checks that the files match before connecting the copy. Projects without Git access can be edited in Overleaf in your browser. Install TeX locally to compile.
 
 ## Free up disk space
 
 Close projects before removing their local copies. Choose **Free Up Space…** in the library toolbar to select one or more copies, or right-click a card to start with it selected.
 
-remile verifies each copy against Overleaf and keeps any project with unsynced or pending work. Eligible copies move to Trash with their local Git recovery history. The results show how many moved and explain why any selected copies stayed. The projects remain available in Overleaf. Empty Trash to reclaim the space.
+The list shows disk usage for each copy. remile checks each copy against Overleaf before moving it to Trash. It keeps copies with unverified files, unsynced edits or recovered drafts. Eligible copies move to Trash. Empty Trash to reclaim the space.
 
 ## Sync changes
 
-Before editing, remile replaces any differing cached files with the Overleaf version. Changes left only in the cache from a previous session are discarded.
+remile restores local edits when it opens a cached project and checks Overleaf for changes when online. Returning to the library or quitting normally also tries to sync outstanding edits. Changes in older cached copies may need review before their first sync.
 
-Hover over the sync control beside **Compile** to see its current status. Open it and choose **Sync now** for an immediate check. Independent changes merge automatically. If remile needs your input, choose **Review changes**. [Sync timing and recovery](../overleaf-realtime.md)
+Hover over the sync control beside **Compile** to see its current status. Choose **Sync now** for an immediate check. remile combines independent edits, including edits in different sections of the same file. When text overlaps, remile keeps Overleaf’s text and saves your draft under **Open recovered drafts…**. Changes such as competing moves can still need review. [Sync timing and recovery](../overleaf-realtime.md)
 
 The [file tree](latex.md#find-your-way) and [source editor](latex.md#find-and-complete) work as in local LaTeX. Drop a folder into **Files** to add its contents. Empty folders stay on this Mac until they contain a file.
 
-Compilation runs on this Mac. If the project builds on Overleaf's website but remile reports a missing package, check your [local TeX setup](latex.md#when-a-build-needs-attention).
+Compilation runs on this Mac and brings the next sync check forward when available. If the project builds on Overleaf's website but remile reports a missing package, check your [local TeX setup](latex.md#when-a-build-needs-attention).
 
 ### Recovery copies
 
@@ -47,7 +47,7 @@ Right-click a cached project and choose **Copy project ID**. The [CLI](../cli.md
 | Button | What it does |
 | --- | --- |
 | **Sync now** | Checks Overleaf and reconciles source. Approve Keychain access if macOS asks. |
-| **Review changes** | Compares overlapping source changes. |
+| **Review changes** | Compares changes when file operations or Git history need a decision. |
 | **Overleaf sync** | Shows sync status and opens the menu for sync, projects, the Git token and recovery copies. |
 
 [Workspace overview](../workspace-layout.md)

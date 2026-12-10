@@ -42,7 +42,7 @@ Update with `brew upgrade --cask remile`. The cask installs the app and the `rem
 
 ### Download
 
-Download [remile. 0.3.0 for Apple Silicon](https://github.com/PentagonToy/remile/releases/download/v0.3.0/remile-0.3.0-arm64.dmg), open the DMG, double-click **remile.app** and choose **Install**. Checksums are included with the [release](https://github.com/PentagonToy/remile/releases/tag/v0.3.0).
+Download [remile. 0.3.1 for Apple Silicon](https://github.com/PentagonToy/remile/releases/download/v0.3.1/remile-0.3.1-arm64.dmg), open the DMG, double-click **remile.app** and choose **Install**. Checksums are included with the [release](https://github.com/PentagonToy/remile/releases/tag/v0.3.1).
 
 ### Requirements
 

@@ -83,7 +83,7 @@ Undo and Redo cover recent changes. Empty Trash permanently removes discarded re
 
 ## Storage and other Macs
 
-Keep the library in a local or synced folder. On another Mac, open the same remile storage folder. Use **Edit on This Mac…** once folder sync is current. [Set up shared storage →](storage.md#connect-another-mac)
+Keep the library in a local or synced folder. On another Mac, open the same remile storage folder. Edit from one Mac at a time. [Set up shared storage →](storage.md#connect-another-mac)
 
 ## Presets
 

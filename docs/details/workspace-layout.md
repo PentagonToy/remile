@@ -1,5 +1,18 @@
 # Workspace layout and motion
 
+## Interface principles
+
+Keep the document in front. Use familiar macOS controls, quiet surfaces and gold for selection or the main action. Keep the lighthouse in places where it has room.
+
+| Element | Pattern |
+| --- | --- |
+| Text | Align titles, paragraphs and lists to the leading edge. Align table headings and values consistently. Centre status illustrations, thumbnails and short empty states. |
+| Boundaries | Separate fixed regions with surface tone and spacing. Use the edge between different surface tones as the resize boundary. Reveal its accent line on hover and drag. Keep a quiet line between matching surfaces and a visible line with macOS Increase Contrast. Use outlines for focus and drop targets. |
+| Icons | Centre 16 pt regular symbols in 20 pt slots with 32 pt toolbar targets. Use 13 pt for secondary details, 22 pt for features and 32 pt for empty states. Give icon-only buttons accessible action names. |
+| Copy | One short instruction or status. Aim for two lines at the intended width. Put optional detail in help. Keep important consequences visible. |
+| Actions | Name the next action. Use the existing local default at startup. Ask before irreversible changes, account access or disclosures that affect the user's decision. |
+| Background work | Start work when needed. Cancel obsolete requests and pause decorative updates when the workspace is hidden. Preserve edits and reading position across navigation. |
+
 Pane defaults follow the task rather than one app-wide width. The main work area gets priority. Apple recommends reasonable minimum and maximum sizes, resizable thin dividers, persistent selection and alternatives for compact windows. These are principles, not a prescribed percentage. The defaults below are remile. product choices.
 
 | Workspace | Navigation | Main area | Details |
@@ -11,9 +24,9 @@ Pane defaults follow the task rather than one app-wide width. The main work area
 | Search | Results 32%, bounded to 300–460 pt | Reading preview uses the remainder | Ask is optional |
 | Reference | Equal initial side panes, each 20% with a 200–320 pt bound | Wide reference list in the centre | Thumbnail and metadata inspector |
 
-The bounds preserve readable controls at small widths and avoid oversized navigation on large displays. Reference stacks its preview below the list when three readable columns no longer fit. Reference columns shrink to readable minimum widths before horizontal scrolling is needed. Saved widths return when space permits. A person can still resize panes independently. Saved widths are clamped to the destination window when restored.
+The bounds preserve readable controls at small widths and avoid oversized navigation on large displays. Reference gives empty lists the available main area. In narrow windows, the preview appears below the list after selection. Reference columns shrink before horizontal scrolling is needed. You can resize panes independently, and saved widths adapt to the current window.
 
-Search keeps the same PDF preview mounted when Ask opens or closes. The split reserves at least 280 pt for the PDF and 260 pt for Ask. Results yield space first in a narrow window. Opening Ask does not reload the PDF or run an AI request.
+Search starts with a single **Add to Library…** action when it has no folders. Search keeps the same PDF preview mounted when Ask opens or closes. The split reserves at least 280 pt for the PDF and 260 pt for Ask. Results yield space first in a narrow window. Opening Ask does not reload the PDF or run an AI request.
 
 Each named split remembers its manually adjusted width. Portable settings include these widths. Reopen a workspace after importing a settings file to apply its saved split widths.
 
@@ -53,7 +66,7 @@ The interface uses the following sRGB colours. The original brand artwork uses s
 | Canvas | `#ECE6DB` | `#1B222B` |
 | Content surface | `#F3EDE2` | `#242E39` |
 | Navigation | `#E4DDD1` | `#151C24` |
-| Editor bar | `#E8E1D5` | `#202A35` |
+| Workspace and editor toolbar | `#E8E1D5` | `#202A35` |
 | Text | `#263645` | `#F3EADB` |
 | Secondary text | `#52616D` | `#B4C0CA` |
 | Accent | `#805B24` | `#D6B777` |

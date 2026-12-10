@@ -4,6 +4,14 @@ Available in remile. 0.2.3.
 
 Enable an extension with its card’s switch, then click the card to choose sources. Disabling it preserves imported references and PDFs.
 
+## GitHub Copilot
+
+Turn on **GitHub Copilot** in **Extensions**, then select **Connect to GitHub**. remile downloads the language server for your Mac automatically, copies the device code, and opens GitHub in your browser. Paste the code and approve the connection using a GitHub account with Copilot access. The server stays in remile’s Application Support folder. There is no Node.js setup.
+
+When the extension is enabled, use the paper-plane button beside the theme control in the Markdown or LaTeX editor to turn Copilot word completion on or off. Online, pause after two letters or after a word and a space. Copilot can complete the word you’re typing and suggest one more. Press Tab to accept the visible suggestion.
+
+Copilot sends an excerpt of the active document to GitHub while on. If Copilot has no suggestion, times out or goes offline, remile tries on-device Apple Intelligence on supported Macs. Apple Intelligence is the default when Copilot is off. When Copilot is off or offline, macOS word prediction is available if Apple Intelligence has no suggestion. Copilot resumes when the network returns and **Work Offline** is off. GitHub’s service terms and account policies apply. [GitHub Copilot terms](https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features#github-copilot) · [Copilot account policies](https://docs.github.com/en/copilot/how-tos/manage-your-account/manage-policies) · [Third-party notices](../THIRD_PARTY_NOTICES.md#github-copilot-word-completion)
+
 ## reMarkable
 
 ### Register a device

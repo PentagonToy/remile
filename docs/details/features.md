@@ -36,7 +36,7 @@ Choose LaTeX on Home to open an untitled draft. Save asks for a project folder. 
 
 Open a project folder, choose its main document and compile with a local TeX installation. LaTeX settings select the engine, binary directory, editor theme and history interval. Settings → Advanced → LaTeX sets a shared compilation limit of 90, 180, 300 or 600 seconds. The default is 180 seconds.
 
-The project navigator has three views. **Files** shows folders on disk. **Groups** groups files while keeping their source paths. **Outline** follows headings through literal input, include and subfile links. Select a file with one click. Double-click or press Return to open it. Filter by name or path, and use Cmd or Shift to select multiple files.
+The project navigator has three views. **Files** shows folders on disk. **Groups** groups files while keeping their source paths. **Outline** follows headings through literal input, include and subfile links. Click a file or press Return on a selected file to open it. Filter by name or path, and use Cmd or Shift to select multiple files.
 
 The + menu creates files, folders and collections. New and imported files can use any extension. Use **Rename** in the context menu to edit the item in its row, or double-click the project title to rename the project. The file menu also offers **Copy relative path**, **Reveal in Finder**, **Duplicate** and **Move to Trash**.
 
@@ -50,7 +50,7 @@ Compile options includes a fresh rebuild and submission comparison. The comparis
 
 Browse account projects in a grid or list. The library shows availability on each card and keeps local labels and manual order for downloaded projects. Open a cloud project to download its files. See the [Overleaf guide](../workspace/overleaf.md) for account setup and disk cleanup.
 
-remile opens the latest Overleaf version and reuses an up-to-date cache. Editing requires a connection. Changes sync through Git and compile on your Mac. Overlapping edits can require review. See [synchronisation](../overleaf-realtime.md).
+remile opens the cached project so you can edit offline. Changes sync through Git and compile on your Mac. Independent edits merge automatically. If text overlaps, remile keeps the Overleaf text and saves your draft on this Mac. See [synchronisation](../overleaf-realtime.md).
 
 Review comments and suggestions use a separate web-session connection. Source updates, including a rejected suggestion's inverse edit, use Git. Git cannot guarantee preservation of server review metadata. Source status and review access remain independent.
 
