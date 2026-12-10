@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct ReferenceWorkspace: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
     @ObservedObject var model: ReferenceModel
     let goHome: (() -> Void)?
     var openPDF: (URL, Int) -> Void = { _, _ in }
@@ -12,7 +13,7 @@ struct ReferenceWorkspace: View {
     @StateObject private var remarkable = RemarkableExtensionModel()
     @StateObject private var zotero = ZoteroExtensionModel()
     @State private var showRemarkable = false
-    @State private var enableEdits = false
+    @State private var enablingEdits = false
     @AppStorage(RemarkableExtensionAccess.enabledKey) private var remarkableEnabled = false
     private final class Presentation: ObservableObject {
         @Published var paneReset = UUID()
@@ -56,11 +57,19 @@ struct ReferenceWorkspace: View {
     private struct DuplicateGroup: Identifiable { let id = UUID(); let records: [ReferenceRecord] }
     private var toolbar: some View {
         let hasRecords = model.hasActiveLibraryRecords
+        let canEdit = !model.repository.isReadOnly
         return HStack(spacing: RemileControl.spacing) {
             if let goHome { WorkspaceBackButton(title: "Back to Home", action: goHome) }
             Text("Reference").font(RemileType.heading)
-            if model.repository.isReadOnly {
-                Button("Edit on This Mac…") { enableEdits = true }.remileHelp("Enable editing for this shared Reference library")
+            if !canEdit {
+                Button(enablingEdits ? "Checking Library…" : "Enable Editing") {
+                    enablingEdits = true
+                    Task {
+                        defer { enablingEdits = false }
+                        await model.allowEditsOnThisMac()
+                    }
+                }.buttonStyle(RemileActionStyle(emphasis: .primary)).disabled(enablingEdits || model.busy)
+                    .remileHelp("Edit on one Mac at a time after the library syncs")
             }
             Spacer()
             Menu {
@@ -71,25 +80,31 @@ struct ReferenceWorkspace: View {
                 Button("Import files…") { model.chooseFiles() }
                 Button("Add manually…") { model.error = nil; state.editor = Entry() }
                 Button("Paste BibTeX…") { model.error = nil; state.editor = Entry(citation: NSPasteboard.general.string(forType: .string) ?? "") }
-            } label: { SymbolLabel("Add", systemImage: "plus") }.fixedSize()
-            Button { model.undo() } label: { SymbolIcon(systemName: "arrow.uturn.backward") }.disabled(!model.canUndo).accessibilityLabel("Undo").remileHelp("Undo the last Reference change")
-            Button { model.undo(redo: true) } label: { SymbolIcon(systemName: "arrow.uturn.forward") }.disabled(!model.canRedo).accessibilityLabel("Redo").remileHelp("Redo the last Reference change")
-            Button { model.error = nil; state.cleanup = true } label: { SymbolLabel("Clean up", systemImage: "wand.and.stars") }.disabled(!hasRecords || model.showingTrash || model.busy)
-            Button { state.regenerate = true } label: { SymbolLabel("Keys", systemImage: "key") }.disabled(!hasRecords).remileHelp("Regenerate library citation keys")
+            } label: { SymbolLabel("Add", systemImage: "plus") }.fixedSize().disabled(!canEdit)
+            Button { model.undo() } label: { SymbolIcon(systemName: "arrow.uturn.backward") }.disabled(!canEdit || !model.canUndo).accessibilityLabel("Undo").remileHelp("Undo the last Reference change")
+            Button { model.undo(redo: true) } label: { SymbolIcon(systemName: "arrow.uturn.forward") }.disabled(!canEdit || !model.canRedo).accessibilityLabel("Redo").remileHelp("Redo the last Reference change")
+            Button { model.error = nil; state.cleanup = true } label: { SymbolLabel("Clean up", systemImage: "wand.and.stars") }.disabled(!canEdit || !hasRecords || model.showingTrash || model.busy)
+            Button { state.regenerate = true } label: { SymbolLabel("Keys", systemImage: "key") }.disabled(!canEdit || !hasRecords).remileHelp("Regenerate library citation keys")
         }.font(RemileType.control).buttonStyle(RemileToolStyle()).padding(.horizontal, 16).padding(.vertical, 6).disabled(model.busy)
     }
     var body: some View {
         VStack(spacing: 0) {
-            toolbar.labelStyle(.iconOnly)
-            Divider()
+            toolbar.labelStyle(.iconOnly).background(RemileStyle.editorBar)
             GeometryReader { window in
                 let side = WorkspaceLayout.referenceSide(window.size.width)
-                ReaderSplit(initial: side, minimum: 180, maximum: 380, minimumContent: 480, label: "reference libraries", revealToken: state.paneReset.uuidString, pane: { sidebar }, content: {
+                ReaderSplit(initial: side, minimum: 180, maximum: 380, minimumContent: 480, label: "reference libraries", revealToken: state.paneReset.uuidString, paneSurface: RemileStyle.sidebar, pane: { sidebar }, content: {
                     GeometryReader { geometry in
                         if geometry.size.width < 700 {
-                            VStack(spacing: 0) { list; Divider(); preview.frame(height: geometry.size.height * 0.48) }
+                            VStack(spacing: 0) {
+                                list
+                                if model.selection != nil {
+                                    preview.frame(height: geometry.size.height * 0.48)
+                                }
+                            }
                         } else {
-                            ReaderSplit(side: .trailing, initial: side, minimum: 180, maximum: 420, minimumContent: 380, label: "reference preview", revealToken: state.paneReset.uuidString, pane: { preview }, content: { list })
+                            ReaderSplit(side: .trailing, isPresented: !model.items.isEmpty, initial: side, minimum: 180, maximum: 420, minimumContent: 380, label: "reference preview", revealToken: state.paneReset.uuidString, paneSurface: RemileStyle.sidebar, pane: {
+                                if !model.items.isEmpty { preview }
+                            }, content: { list })
                         }
                     }
                 })
@@ -145,9 +160,6 @@ struct ReferenceWorkspace: View {
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 Task { await model.reloadIfChanged() }
             }
-            .confirmationDialog("Edit this shared library?", isPresented: $enableEdits) {
-                Button("Enable Editing") { Task { await model.allowEditsOnThisMac() } }
-            } message: { Text("Wait for folder sync to finish and edit from one Mac at a time.") }
             .onReceive(NotificationCenter.default.publisher(for: StoragePaths.changed)) { _ in state.storageID = UUID(); model.load() }
             .animation(reduceMotion ? nil : RemileMotion.disclosure, value: libraryExpanded)
             .animation(reduceMotion ? nil : RemileMotion.disclosure, value: harbourExpanded)
@@ -202,7 +214,7 @@ struct ReferenceWorkspace: View {
         if let library = state.renamingLibrary { model.renameLibrary(library, to: name, failure: failed, completion: finished) }
         else { model.addLibrary(name, parentID: state.parentLibrary, failure: failed, completion: finished) }
     }
-    private var draggingFiles: Bool { !model.showingTrash && (state.windowTarget || state.dropTarget || state.hoveredRecord != nil || state.harbourTarget || state.previewTarget) }
+    private var draggingFiles: Bool { !model.repository.isReadOnly && !model.showingTrash && (state.windowTarget || state.dropTarget || state.hoveredRecord != nil || state.harbourTarget || state.previewTarget) }
     private func rowTarget(_ id: UUID) -> Binding<Bool> {
         Binding(get: { state.hoveredRecord == id }, set: { active in
             if active { state.hoveredRecord = id }
@@ -210,7 +222,7 @@ struct ReferenceWorkspace: View {
         })
     }
     private func receive(_ providers: [NSItemProvider], target: ReferenceRecord? = nil, pdfOnly: Bool = false) -> Bool {
-        guard !model.busy, !model.showingTrash, target?.trashed == nil else { return false }
+        guard !model.repository.isReadOnly, !model.busy, !model.showingTrash, target?.trashed == nil else { return false }
         let library = model.destinationLibrary
         state.windowTarget = false; state.dropTarget = false; state.hoveredRecord = nil; state.harbourTarget = false; state.previewTarget = false
         HomeFileDrop.receive(providers) { urls in
@@ -240,6 +252,7 @@ struct ReferenceWorkspace: View {
             .animation(reduceMotion ? nil : RemileMotion.disclosure, value: draggingFiles)
     }
     private var sidebar: some View {
+        let allSelected = model.selectedLibrary == ReferenceLibrary.allID && !model.showingTrash
         let libraries = Dictionary(grouping: model.activeLibraries, by: \.parentID)
         let roots = libraries[nil] ?? []
         let zoteroLibraries = roots.filter { $0.source?.hasPrefix("zotero-import:") == true }
@@ -257,9 +270,10 @@ struct ReferenceWorkspace: View {
                                 HStack {
                                     SymbolLabel("All references", systemImage: "books.vertical")
                                     Spacer()
-                                    Text(String(model.allRecords.count)).font(RemileType.caption).foregroundStyle(.secondary)
-                                }.padding(10).background(model.selectedLibrary == ReferenceLibrary.allID && !model.showingTrash ? RemileStyle.accent.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 8)).contentShape(Rectangle())
-                            }.buttonStyle(.plain)
+                                    Text(String(model.allRecords.count)).font(RemileType.caption)
+                                        .foregroundStyle(allSelected ? RemileStyle.ink : RemileStyle.secondaryInk)
+                                }.padding(10).background(allSelected ? RemileStyle.sidebarSelection : .clear, in: RoundedRectangle(cornerRadius: 8)).contentShape(Rectangle())
+                            }.buttonStyle(.plain).accessibilityAddTraits(allSelected ? .isSelected : [])
                             ForEach(localLibraries) { library in
                                 librarySection(library, collections: libraries[library.id] ?? [])
                             }
@@ -275,8 +289,13 @@ struct ReferenceWorkspace: View {
                                 }.padding(.leading, 10)
                             }
                             Button { model.showingTrash = true; model.selected = model.items.first?.id; model.selectedIDs = Set([model.selected].compactMap { $0 }) } label: {
-                                HStack { SymbolLabel("Trash", systemImage: "trash"); Spacer(); Text(String(model.trashRecords.count)).foregroundStyle(.secondary) }.padding(10).background(model.showingTrash ? RemileStyle.accent.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 8)).contentShape(Rectangle())
-                            }.buttonStyle(.plain).contextMenu {
+                                HStack {
+                                    SymbolLabel("Trash", systemImage: "trash")
+                                    Spacer()
+                                    Text(String(model.trashRecords.count)).font(RemileType.caption)
+                                        .foregroundStyle(model.showingTrash ? RemileStyle.ink : RemileStyle.secondaryInk)
+                                }.padding(10).background(model.showingTrash ? RemileStyle.sidebarSelection : .clear, in: RoundedRectangle(cornerRadius: 8)).contentShape(Rectangle())
+                            }.buttonStyle(.plain).accessibilityAddTraits(model.showingTrash ? .isSelected : []).contextMenu {
                                 Button("Empty Trash…", systemImage: "trash", role: .destructive) { state.emptyTrash = true }
                                     .disabled(model.busy || !model.canEmptyTrash)
                             }
@@ -299,7 +318,6 @@ struct ReferenceWorkspace: View {
                     .contextMenu { Button("Add library…", systemImage: "folder.badge.plus") { addLibrary() } }
             }.frame(maxHeight: .infinity)
                 .contextMenu { Button("Add library…", systemImage: "folder.badge.plus") { addLibrary() } }
-            Divider()
             VStack(alignment: .leading, spacing: 0) {
                 DisclosureGroup("Harbour", isExpanded: $harbourExpanded) { EmptyView() }
                     .font(RemileType.callout).padding(10).frame(height: 44)
@@ -311,7 +329,6 @@ struct ReferenceWorkspace: View {
             }
             }
             }
-            Divider()
             EditorSidebarFooter(title: "Settings") { state.settings.toggle() }
                 .accessibilityLabel("Reference settings").remileHelp("Reference settings")
                 .popover(isPresented: $state.settings, arrowEdge: .trailing) { ReferenceSettings() }
@@ -340,12 +357,13 @@ struct ReferenceWorkspace: View {
 
     private func libraryRow(_ library: ReferenceLibrary) -> some View {
         let count = model.libraryCounts[library.id, default: 0]
+        let selected = model.selectedLibrary == library.id && !model.showingTrash
         return Group {
         if state.renamingLibrary?.id == library.id { libraryNameField }
         else { Button { model.selectLibrary(library.id) } label: {
-            HStack { SymbolLabel(library.name, systemImage: library.source == "remarkable" ? "scribble.variable" : (library.parentID == nil ? "tray.full" : "folder")).lineLimit(1); Spacer(minLength: 2); Text(String(count)).font(RemileType.caption).foregroundStyle(.secondary) }
-                .padding(10).background(model.selectedLibrary == library.id && !model.showingTrash ? RemileStyle.accent.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 8)).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityAction(named: "Rename") { renameLibrary(library) }
+            HStack { SymbolLabel(library.name, systemImage: library.source == "remarkable" ? "scribble.variable" : (library.parentID == nil ? "tray.full" : "folder")).lineLimit(1); Spacer(minLength: 2); Text(String(count)).font(RemileType.caption).foregroundStyle(selected ? RemileStyle.ink : RemileStyle.secondaryInk) }
+                .padding(10).background(selected ? RemileStyle.sidebarSelection : .clear, in: RoundedRectangle(cornerRadius: 8)).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : []).accessibilityAction(named: "Rename") { renameLibrary(library) }
         }
         }.contextMenu {
             Button("Rename…", systemImage: "square.and.pencil") { renameLibrary(library) }
@@ -394,8 +412,8 @@ struct ReferenceWorkspace: View {
             let titleWidth = fitted["title"] ?? 180
             ScrollView(.horizontal) {
             VStack(alignment: .leading, spacing: 0) {
-            columns(widths: fitted).font(RemileType.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.trailing, ScrollContentSpacing.gutter).padding(.bottom, 8)
-            Divider()
+            columns(widths: fitted).font(RemileType.caption).foregroundStyle(RemileStyle.secondaryInk).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.trailing, ScrollContentSpacing.gutter).padding(.bottom, 8)
+            Rectangle().fill(RemileStyle.divider(contrast)).frame(height: 1)
             if model.items.isEmpty {
                 let searching = !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 VStack(spacing: 12) {
@@ -404,7 +422,8 @@ struct ReferenceWorkspace: View {
                         .foregroundStyle(RemileStyle.accent).accessibilityHidden(true)
                     Text(searching ? "No matching references" : emptyReferenceTitle).font(RemileType.heading)
                     if !model.showingTrash && !searching {
-                        Text("Drop a PDF or BibTeX file here.").font(RemileType.callout).foregroundStyle(.secondary)
+                        Text(model.repository.isReadOnly ? "Enable editing to add references." : "Drop a PDF or BibTeX file here.")
+                            .font(RemileType.callout).foregroundStyle(.secondary)
                     }
                 }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -424,7 +443,7 @@ struct ReferenceWorkspace: View {
     }
     private func row(_ record: ReferenceRecord, widths: [String: Double]) -> some View {
         Button { let flags = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags; model.select(record.id, extending: flags.contains(.command), range: flags.contains(.shift)) } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: Self.columnSpacing) {
                 ReferenceKindIcon(kind: .classify(record), hasAttachment: !record.attachments.isEmpty).frame(width: 22)
                 columnCells(record, widths: widths)
             }.font(RemileType.callout).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.vertical, 9)
@@ -559,45 +578,67 @@ struct ReferenceWorkspace: View {
             ReferenceContextMenu.add("Unlock citation key", to: menu) { model.setKeyLock(records, locked: false) }
         }
     }
+    private static let columnSpacing: CGFloat = 10
+    private static let resizeHitWidth: CGFloat = 12
+
     private func columns(widths: [String: Double]) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) { Color.clear.frame(width: 22, height: 1); columnCells(nil, widths: widths) }
+        HStack(alignment: .firstTextBaseline, spacing: Self.columnSpacing) { Color.clear.frame(width: 22, height: 1); columnCells(nil, widths: widths) }
     }
     @ViewBuilder private func columnCells(_ record: ReferenceRecord?, widths: [String: Double]) -> some View {
         let columns = ReferenceColumn.visible(columnSource)
+        let selected = record.map { model.selectedIDs.contains($0.id) } ?? false
+        let detailInk = selected ? RemileStyle.ink : RemileStyle.secondaryInk
         ForEach(columns) { column in
             let fitted = widths[column.rawValue] ?? column.width
+            let centered = column == .type
             Group {
                 if let record {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(column.displayedValue(record)).foregroundStyle(column == .title ? RemileStyle.ink : .secondary)
+                        Text(column.displayedValue(record)).foregroundStyle(column == .title ? RemileStyle.ink : detailInk)
                         if column == .title, model.selectedLibrary == ReferenceLibrary.allID {
                             Text(model.libraries.first(where: { $0.id == record.library })?.name ?? "")
-                                .font(RemileType.caption).foregroundStyle(.secondary)
+                                .font(RemileType.caption).foregroundStyle(detailInk)
                         }
                     }
                 }
                 else {
                     Button { model.sort(by: column) } label: {
-                        HStack(alignment: .firstTextBaseline, spacing: 4) {
-                            Text(column == .author && fitted < 110 ? "Author" : column == .publication && fitted < 145 ? "Publication" : column.label)
-                            if model.sorting.column == column { SymbolIcon(systemName: model.sorting.ascending ? "chevron.up" : "chevron.down", pointSize: RemileSymbol.detailSize).foregroundStyle(RemileStyle.accent) }
-                            Spacer(minLength: 0)
-                        }.contentShape(Rectangle())
+                        let sorted = model.sorting.column == column
+                        let chevron = model.sorting.ascending ? "chevron.up" : "chevron.down"
+                        if centered {
+                            Text(column.label)
+                                .foregroundStyle(sorted && fitted < 64 ? RemileStyle.accent : RemileStyle.secondaryInk)
+                                .frame(maxWidth: .infinity)
+                                .overlay(alignment: .trailing) {
+                                    if sorted && fitted >= 64 {
+                                        SymbolIcon(systemName: chevron, pointSize: RemileSymbol.detailSize)
+                                            .foregroundStyle(RemileStyle.accent)
+                                            .accessibilityHidden(true)
+                                    }
+                                }.contentShape(Rectangle())
+                        } else {
+                            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                                Text(column == .author && fitted < 110 ? "Author" : column == .publication && fitted < 145 ? "Publication" : column.label)
+                                if sorted { SymbolIcon(systemName: chevron, pointSize: RemileSymbol.detailSize).foregroundStyle(RemileStyle.accent) }
+                            }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                        }
                     }.buttonStyle(.plain)
                         .accessibilityLabel(column.label)
                         .accessibilityValue(model.sorting.column == column ? (model.sorting.ascending ? "Ascending" : "Descending") : "Not sorted")
                         .remileHelp("Sort by " + column.label)
                 }
-            }.frame(width: fitted, alignment: record.map { column.value($0).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } == true ? .center : .leading)
+            }.frame(width: fitted, alignment: centered || record.map { column.value($0).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } == true ? .center : .leading)
                 .overlay(alignment: .trailing) {
-                    if record == nil { resize(column, current: fitted) }
+                    if record == nil {
+                        resize(column, current: fitted).offset(x: (Self.columnSpacing + Self.resizeHitWidth) / 2)
+                    }
                 }
         }
     }
 
     private func resize(_ column: ReferenceColumn, current: Double) -> some View {
-        Color.clear.frame(width: 12, height: 28).contentShape(Rectangle())
-            .overlay(Rectangle().fill(RemileStyle.ink.opacity(0.15)).frame(width: 1, height: 12))
+        Color.clear.frame(width: Self.resizeHitWidth, height: 28).contentShape(Rectangle())
+            .overlay(Rectangle().fill(RemileStyle.divider(contrast)).frame(width: 1, height: 12))
             .background(ResizeCursorRegion())
             .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .named("reference.columns")).onChanged { event in
                 if state.widthStarts[column.rawValue] == nil { state.widthStarts[column.rawValue] = current }
@@ -622,6 +663,9 @@ struct ReferenceWorkspace: View {
             ReferencePreview(record: record, model: model, openPDF: openPDF, addFiles: { model.chooseFiles(target: record) }, removeFiles: { removeAttachments(record) }).id(record.id)
                 .overlay(Rectangle().strokeBorder(RemileStyle.accent.opacity(state.previewTarget ? 0.8 : 0), lineWidth: 2).allowsHitTesting(false))
                 .onDrop(of: [UTType.fileURL.identifier], isTargeted: $state.previewTarget) { receive($0, target: record, pdfOnly: true) }
-        } else { Text("Select a reference").font(RemileType.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity) }
+        } else {
+            Text("Select a reference").font(RemileType.callout).foregroundStyle(RemileStyle.secondaryInk)
+                .frame(maxWidth: .infinity, maxHeight: .infinity).background(RemileStyle.sidebar)
+        }
     }
 }

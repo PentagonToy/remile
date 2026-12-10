@@ -502,7 +502,7 @@ struct ReferenceRepository: Sendable {
         }
     }
     /// Inputs are copied into managed storage. Originals and existing attachments are never replaced.
-    @discardableResult func importFiles(_ urls: [URL], attachingTo target: UUID? = nil, expected: UUID? = nil, libraryID: UUID = ReferenceLibrary.primaryID, matchingExisting: Bool = false, rejectAmbiguous: Bool = false) throws -> [ReferenceRecord] {
+    @discardableResult func importFiles(_ urls: [URL], attachingTo target: UUID? = nil, expected: UUID? = nil, libraryID: UUID = ReferenceLibrary.primaryID, matchingExisting: Bool = false, rejectAmbiguous: Bool = false, recognisedPDFs: [URL: ReferenceRecognition.PreparedPDF] = [:]) throws -> [ReferenceRecord] {
         guard !urls.isEmpty, urls.count <= 100, urls.allSatisfy(\.isFileURL) else { throw ReferenceFailure("Choose up to 100 PDF or BibTeX files.") }
         let destinationLibrary = try destination(libraryID)
         var created: [URL] = []
@@ -540,7 +540,8 @@ struct ReferenceRepository: Sendable {
                         if let target, let index = records.firstIndex(where: { $0.id == target }) {
                             if !records[index].attachments.contains(where: { $0.sha256 == attachment.sha256 }) { records[index].attachments.append(attachment) }; records[index].revision = UUID(); records[index].modified = Date()
                         } else {
-                            let fields = ReferencePDFMetadata.fields(pdf, fallback: url.deletingPathExtension().lastPathComponent)
+                            let recognised = recognisedPDFs[url].flatMap { $0.digest == attachment.sha256 ? $0.draft : nil }
+                            let fields = recognised?.fields ?? ReferencePDFMetadata.fields(pdf, fallback: url.deletingPathExtension().lastPathComponent)
                             let library = destinationLibrary.parentID ?? destinationLibrary.id
                             let doi = ReferenceDuplicates.normaliseDOI(fields["doi"] ?? "")
                             let matches = records.indices.filter { index in
@@ -556,7 +557,7 @@ struct ReferenceRepository: Sendable {
                                 for (key, value) in fields where records[index].fields[key]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false { records[index].fields[key] = value }
                                 records[index].revision = UUID(); records[index].modified = Date(); imported.append(records[index])
                             } else {
-                                var record = ReferenceRecord(); record.libraryID = library; record.collectionID = destinationLibrary.parentID == nil ? nil : destinationLibrary.id; record.attachments = [attachment]; record.fields = fields; if fields["entrysubtype"] == "preprint" { record.type = "misc" }
+                                var record = ReferenceRecord(); record.libraryID = library; record.collectionID = destinationLibrary.parentID == nil ? nil : destinationLibrary.id; record.attachments = [attachment]; record.fields = fields; if fields["entrysubtype"] == "preprint" { record.type = "misc" } else if let recognised { record.type = recognised.type }
                                 if let degree = ReferenceKind.thesisKind(fields["type"] ?? "") { record = degree.applying(to: record) }
                                 record.key = uniqueKey((keyRule ?? .current).key(for: record), in: records.filter { $0.library == record.library }); records.append(record); imported.append(record)
                             }

@@ -71,7 +71,7 @@ struct ReferenceEvidenceView: View {
             }
             HStack(spacing: 0) {
                 if let data = state.data { ReferencePDFPreview(data: data, reader: state.reader, source: record.attachments.first(where: { $0.id == state.attachment })).id(state.attachment).frame(maxWidth: .infinity, maxHeight: .infinity) }
-                else { ContentUnavailableView("Source preview", systemImage: "doc.richtext").frame(maxWidth: .infinity, maxHeight: .infinity) }
+                else { RemileEmptyState("Source preview", systemImage: "doc.richtext").frame(maxWidth: .infinity, maxHeight: .infinity) }
                 if state.ask {
                     Divider()
                     AssistantPanel(assistant: assistant, passages: [], topic: record.displayTitle, select: { state.reader.go($0.location.unit) }, close: { state.ask = false }, retrieve: { question in

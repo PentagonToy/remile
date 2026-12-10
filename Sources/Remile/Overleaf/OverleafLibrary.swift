@@ -243,13 +243,13 @@ import Network
     func connection(for root: URL) -> OverleafConnection? { projects.first { self.root($0).standardizedFileURL.path == root.standardizedFileURL.path } }
     func savedAccount(_ label: String) -> OverleafConnection? { projects.first { $0.account == label.trimmingCharacters(in: .whitespacesAndNewlines) } }
     func account(_ label: String) -> Account? { accounts.first { $0.name == label.trimmingCharacters(in: .whitespacesAndNewlines) } }
-    func requestConnection(_ action: @escaping () -> Void) {
-        guard !networkAccess.offline, !offlineMode else {
+    func requestConnection(allowOffline: Bool = false, _ action: @escaping () -> Void) {
+        guard allowOffline || (!networkAccess.offline && !offlineMode) else {
             error = "Connect to the internet to open Overleaf."
             return
         }
         guard OverleafConnectionNotice.accepted(in: connectionNoticeDefaults) else {
-            pendingConnection = action
+            pendingConnection = { [weak self] in self?.requestConnection(allowOffline: allowOffline, action) }
             proceedAfterNotice = false
             connectionNoticePresented = true
             return
@@ -265,7 +265,7 @@ import Network
         let action = proceedAfterNotice ? pendingConnection : nil
         pendingConnection = nil
         proceedAfterNotice = false
-        if let action { requestConnection(action) }
+        action?()
     }
     func openLibrary(add: Bool = false, from window: NSWindow? = nil) {
         requestConnection { [weak self] in self?.showLibrary(add: add, from: window) }
@@ -286,7 +286,7 @@ import Network
     func isFreeLimited(_ project: OverleafConnection) -> Bool {
         accounts.first { $0.id == project.profileID }.map { $0.plan == .free && !$0.allowsGit } ?? false
     }
-    func allowsGit(_ project: OverleafConnection) -> Bool { project.liveOnly != true && allowsGit(project.profileID) }
+    func allowsGit(_ project: OverleafConnection) -> Bool { allowsGit(project.profileID) && OverleafGit.hasCheckout(root(project)) }
     func allowsGit(_ profile: UUID) -> Bool { accounts.first { $0.id == profile }?.allowsGit ?? true }
     func setPlan(_ plan: Plan, premiumProjectAccess: Bool, for id: UUID) {
         guard !busy, var account = accounts.first(where: { $0.id == id }) else { return }
@@ -376,6 +376,41 @@ import Network
         try JSONEncoder().encode(updated).write(to: directory.appendingPathComponent("projects.json"), options: .atomic)
         projects = updated
     }
+
+    func connectExistingCopyToGit(_ connection: OverleafConnection, interactive: Bool, transport: String?,
+                                  validate: () throws -> Void) async throws -> OverleafConnection {
+        guard allowsGit(connection.profileID),
+              !busy, review == nil, !liveOwned.contains(connection.id) else {
+            throw OverleafGit.Failure("Git sync is unavailable for this project right now.")
+        }
+        let writer = try writerLease(connection)
+        liveOwned.insert(connection.id)
+        let root = root(connection)
+        let stage = root.deletingLastPathComponent().appendingPathComponent(".git-connect-" + UUID().uuidString)
+        defer {
+            liveOwned.remove(connection.id)
+            try? FileManager.default.removeItem(at: stage)
+            withExtendedLifetime(writer) {}
+        }
+        let prepare = Task.detached(priority: .utility) {
+            if transport == nil { _ = try OverleafCredential.read(connection.profileID, interactive: interactive) }
+            let branch = try OverleafGit.clone(connection, root: stage, transport: transport)
+            try OverleafGit.verifyLocalSource(root: root, clone: stage)
+            return branch
+        }
+        let branch = try await withTaskCancellationHandler { try await prepare.value } onCancel: { prepare.cancel() }
+        try validate()
+        var stored = try storedProjects()
+        guard let index = stored.firstIndex(where: { $0 == connection }) else {
+            throw OverleafGit.SnapshotChanged()
+        }
+        stored[index].branch = branch
+        try OverleafGit.installGitMetadata(root: root, clone: stage, remote: transport ?? connection.remote) {
+            try persist(stored)
+        }
+        return stored[index]
+    }
+
     func connect(url: String, name: String, account: String, token: String, profile: UUID? = nil) async {
         guard !busy else { return }
         let account = account.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -385,7 +420,7 @@ import Network
         if let existing, !existing.allowsGit {
             error = Self.premiumHint; return
         }
-        guard !projects.contains(where: { $0.projectID == projectID && $0.profileID == existing?.id && $0.liveOnly != true }) else { error = "This project is already connected for that account."; return }
+        guard !projects.contains(where: { $0.projectID == projectID && $0.profileID == existing?.id && OverleafGit.hasCheckout(self.root($0)) }) else { error = "This project is already connected for that account."; return }
         busy = true; error = nil
         let savedID = existing.flatMap { catalogue[$0.id]?.first { $0.id == projectID }?.downloadID }
         var project = OverleafConnection(id: savedID ?? UUID(), projectID: projectID, name: name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Overleaf project" : name.trimmingCharacters(in: .whitespacesAndNewlines), account: existing?.name ?? account, branch: "master")
@@ -406,8 +441,7 @@ import Network
             defer { withExtendedLifetime(writer) {} }
             let stored = try storedProjects()
             if let alreadyDownloaded = stored.first(where: {
-                $0.profileID == project.profileID && $0.projectID == projectID && $0.liveOnly != true &&
-                    FileManager.default.fileExists(atPath: self.root($0).path)
+                $0.profileID == project.profileID && $0.projectID == projectID && OverleafGit.hasCheckout(self.root($0))
             }) {
                 projects = stored
                 statuses[alreadyDownloaded.id] = .unchecked
@@ -461,11 +495,12 @@ import Network
     }
 
     func localCopyIssue(_ project: OverleafConnection, isOpen: (URL) -> Bool) -> String? {
-        if project.liveOnly == true { return "Git sync is unavailable for this copy." }
         if isOpen(root(project)) { return "Close this project before freeing space." }
         if review?.connection.id == project.id || pendingFiles.contains(project.id) {
             return "Finish syncing before freeing space."
         }
+        if !OverleafGit.hasCheckout(root(project)) { return "Connect this copy to Git before freeing space." }
+        if offlineMode || NetworkAccess.offline || !hasNetwork { return "Connect to Overleaf to check this Git copy." }
         return nil
     }
 
@@ -490,7 +525,6 @@ import Network
 
     private func trashLocalCopy(_ project: OverleafConnection, isOpen: (URL) -> Bool, didRemove: (URL) -> Void) async throws {
         if let issue = localCopyIssue(project, isOpen: isOpen) { throw OverleafGit.Failure(issue) }
-        try NetworkAccess.requireOnline()
         guard projects.contains(where: { $0.id == project.id }) else {
             throw OverleafGit.Failure("The local copy is no longer in this library.")
         }
@@ -500,9 +534,11 @@ import Network
         let writer = try writerLease(project)
         defer { withExtendedLifetime(writer) {} }
         let recovery = directory.appendingPathComponent("GitSyncRecovery")
-        try await Task.detached {
+        let verify = Task.detached(priority: .utility) {
             try OverleafGit.verifyRemovableCopy(project, root: path, recovery: recovery)
-        }.value
+        }
+        try await withTaskCancellationHandler { try await verify.value } onCancel: { verify.cancel() }
+        try Task.checkCancellation()
         if let issue = localCopyIssue(project, isOpen: isOpen) { throw OverleafGit.Failure(issue) }
         if liveOwned.contains(project.id) { throw OverleafGit.Failure("Finish syncing before freeing space.") }
         var updated = catalogue

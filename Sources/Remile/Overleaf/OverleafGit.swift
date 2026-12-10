@@ -10,7 +10,6 @@ struct OverleafConnection: Codable, Identifiable, Equatable, Sendable {
     var name: String
     var account: String
     var branch: String
-    var liveOnly: Bool? = nil
     var webURL: URL { URL(string: "https://www.overleaf.com/project/" + projectID)! }
     var remote: String { "https://git@git.overleaf.com/" + projectID }
     static func projectID(_ value: String) -> String? {
@@ -44,7 +43,7 @@ enum OverleafCredential {
         case errSecItemNotFound:
             throw OverleafGit.Failure("No Git token is saved for this account. Open Git token in Connection options.")
         case errSecInteractionNotAllowed, errSecAuthFailed, errSecUserCanceled:
-            throw OverleafGit.Failure("Choose Sync now to allow Keychain access to the saved Git token.")
+            throw OverleafGit.Failure("Retry from the Overleaf sync menu to allow Keychain access to the saved Git token.")
         default:
             guard result.status == errSecSuccess, let data = result.data,
                   let token = String(data: data, encoding: .utf8), !token.isEmpty else {
@@ -113,31 +112,6 @@ enum OverleafGit {
         let history = try run(["log", "--format=%T", remote], at: root).text
         return history.split(separator: "\n").contains(trees[0])
     }
-    static func refreshCache(_ connection: OverleafConnection, root: URL, transport: String?, record: RecordTransfer?) throws -> Bool {
-        let branch = "refs/heads/" + connection.branch
-        let checkedOut = try run(["symbolic-ref", "--quiet", "HEAD"], at: root, allowFailure: true)
-        guard checkedOut.text.trimmingCharacters(in: .newlines) == branch else {
-            throw Failure("Open the connected Overleaf branch before syncing.")
-        }
-        try excludePrivateFiles(root)
-        let remote = transport ?? connection.remote
-        let options = remote.hasPrefix("/") ? ["-c", "protocol.file.allow=always"] : []
-        try transfer(.fetch, options + ["fetch", "--no-tags", remote, branch], at: root, credential: connection.profileID, record: record)
-        let target = try run(["rev-parse", "--verify", "FETCH_HEAD^{commit}"], at: root).text.trimmingCharacters(in: .newlines)
-        let current = try head(root)
-        let dirty = try !run(["status", "--porcelain", "--untracked-files=normal"], at: root).data.isEmpty
-        if !dirty && current == target { return false }
-        let trees = try run(["rev-parse", current + "^{tree}", target + "^{tree}"], at: root).text.split(separator: "\n")
-        guard trees.count == 2 else { throw Failure("Could not verify the Overleaf version.") }
-        let needsReload = dirty || trees[0] != trees[1]
-        if needsReload {
-            _ = try run(["reset", "--hard", target], at: root)
-            _ = try run(["clean", "-fd"], at: root)
-        } else {
-            _ = try run(["reset", "--mixed", target], at: root)
-        }
-        return needsReload
-    }
     struct Review: Sendable {
         let id = UUID()
         let connection: OverleafConnection
@@ -165,9 +139,10 @@ enum OverleafGit {
         let process = Process(); process.executableURL = URL(fileURLWithPath: "/usr/bin/git"); process.currentDirectoryURL = directory
         let finished = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in finished.signal() }
-        process.arguments = ["-c", "credential.helper=", "-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=never", "-c", "core.quotePath=false", "-c", "core.fileMode=false"] + args
+        process.arguments = ["-c", "credential.helper=", "-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=never", "-c", "core.quotePath=false", "-c", "core.fileMode=false", "-c", "http.sslVerify=true", "-c", "http.followRedirects=false"] + args
         var environment = ProcessInfo.processInfo.environment
         for key in environment.keys where key.hasPrefix("GIT_") { environment.removeValue(forKey: key) }
+        environment.removeValue(forKey: "REMILE_GIT_TOKEN")
         environment["GIT_TERMINAL_PROMPT"] = "0"; environment["LC_ALL"] = "C"; environment["GIT_CONFIG_NOSYSTEM"] = "1"; environment["GIT_CONFIG_GLOBAL"] = "/dev/null"
         if let index { environment["GIT_INDEX_FILE"] = index.path }
         environment["GIT_AUTHOR_NAME"] = "remile."; environment["GIT_AUTHOR_EMAIL"] = "local@remile.invalid"
@@ -186,12 +161,10 @@ enum OverleafGit {
         var lease: UUID?
         if networking { lease = try NetworkAccess.gate.start(process) } else { try process.run() }
         defer { if let lease { NetworkAccess.gate.release(lease) } }
-        let watchdog = DispatchWorkItem { if process.isRunning { process.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 90, execute: watchdog)
-        while finished.wait(timeout: .now() + .milliseconds(50)) == .timedOut {
-            if Task.isCancelled, process.isRunning { process.terminate() }
+        let deadline = DispatchTime.now() + .seconds(90)
+        while finished.wait(timeout: .now() + .milliseconds(250)) == .timedOut {
+            if (Task.isCancelled || DispatchTime.now() >= deadline), process.isRunning { process.terminate() }
         }
-        watchdog.cancel()
         try Task.checkCancellation()
         let size = (try output.resourceValues(forKeys: [.fileSizeKey])).fileSize ?? 0
         guard size < 32 * 1024 * 1024 else { throw Failure("The project diff is too large to review at once.") }
@@ -230,17 +203,77 @@ enum OverleafGit {
             throw error
         }
     }
-    static func clone(_ connection: OverleafConnection, root: URL) throws -> String {
+    static func clone(_ connection: OverleafConnection, root: URL, transport: String? = nil) throws -> String {
         try FileManager.default.createDirectory(at: root.deletingLastPathComponent(), withIntermediateDirectories: true)
-        _ = try run(["clone", "--single-branch", "--", connection.remote, root.path], at: root.deletingLastPathComponent(), credential: connection.profileID)
+        let options = transport == nil ? [] : ["-c", "protocol.file.allow=always"]
+        _ = try run(options + ["clone", "--single-branch", "--", transport ?? connection.remote, root.path], at: root.deletingLastPathComponent(), credential: connection.profileID)
         _ = try run(["config", "core.autocrlf", "false"], at: root)
         try excludePrivateFiles(root)
         return try run(["symbolic-ref", "--short", "HEAD"], at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
+    static func hasCheckout(_ root: URL) -> Bool {
+        let metadata = root.appendingPathComponent(".git")
+        let head = metadata.appendingPathComponent("HEAD")
+        let directory = try? metadata.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        let file = try? head.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        return directory?.isDirectory == true && directory?.isSymbolicLink != true
+            && file?.isRegularFile == true && file?.isSymbolicLink != true
+    }
+
+    static func verifyLocalSource(root: URL, clone: URL) throws {
+        let remote = try OverleafSourceFiles.scan(clone)
+        let indexed = try run(["ls-files", "-z"], at: clone).text.split(separator: "\0").map(String.init)
+        guard Set(indexed) == Set(remote.keys), try OverleafSourceFiles.scan(root) == remote else {
+            throw Failure("Your local files and Overleaf differ. Review them in Overleaf before connecting Git.")
+        }
+    }
+
+    /// Keep the working copy and its recovered drafts at their original URLs.
+    static func installGitMetadata(root: URL, clone: URL, remote: String, persist: () throws -> Void) throws {
+        let manager = FileManager.default
+        let current = root.appendingPathComponent(".git")
+        let incoming = clone.appendingPathComponent(".git")
+        let existing = manager.fileExists(atPath: current.path)
+        if existing {
+            let attributes = try current.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            guard attributes.isDirectory == true, attributes.isSymbolicLink != true else { throw OverleafSourceFiles.Failure.invalid }
+            if manager.fileExists(atPath: current.appendingPathComponent("HEAD").path) {
+                // Resume after an interruption between installing metadata and recording the connection.
+                let configuredRemote = try run(["config", "--local", "--get", "remote.origin.url"], at: root).text
+                guard configuredRemote.trimmingCharacters(in: .newlines) == remote, try head(root) == head(clone) else {
+                    throw Failure("This folder already has Git history. Your files are saved here.")
+                }
+                try persist()
+                return
+            }
+            let privateEntries = try manager.contentsOfDirectory(at: current, includingPropertiesForKeys: nil)
+            guard privateEntries.allSatisfy({ ["remile-drafts", "remile-draft-recovery"].contains($0.lastPathComponent) }) else {
+                throw Failure("This folder already has Git metadata. Your files are saved here.")
+            }
+            guard try !OverleafDraft.hasEntries(root) else { throw Failure("Finish saving local drafts before connecting Git.") }
+            for entry in privateEntries {
+                try manager.copyItem(at: entry, to: incoming.appendingPathComponent(entry.lastPathComponent))
+            }
+        }
+        let flags = UInt32(existing ? RENAME_SWAP : RENAME_EXCL)
+        guard renameatx_np(AT_FDCWD, incoming.path, AT_FDCWD, current.path, flags) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        do { try persist() }
+        catch {
+            // Restore the previous metadata so the same copy can be connected again.
+            _ = renameatx_np(AT_FDCWD, current.path, AT_FDCWD, incoming.path, flags)
+            throw error
+        }
+    }
     static func checkLocalCopyForRemoval(_ project: OverleafConnection, root: URL, recovery: URL) throws {
         let manager = FileManager.default
         let receipt = recovery.appendingPathComponent(project.id.uuidString.lowercased() + ".json")
-        guard !manager.fileExists(atPath: receipt.path),
+        if try OverleafDraft.recoveredCopies(root) != nil {
+            throw Failure("Move the recovered drafts to another folder before freeing space.")
+        }
+        guard try !OverleafDraft.hasEntries(root),
+              !manager.fileExists(atPath: receipt.path),
               !manager.fileExists(atPath: OverleafSyncRecovery.stage(project, recovery: recovery).path),
               try run(["for-each-ref", "--format=%(refname)", OverleafSyncRecovery.pendingReference], at: root).data.isEmpty else {
             throw Failure("Finish the pending sync before freeing space.")
@@ -297,11 +330,18 @@ enum OverleafGit {
         hash.update(data: try run(["rev-parse", "HEAD"], at: root).data)
         return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
-    static func prepare(_ connection: OverleafConnection, root: URL, reviewRoot: URL, transport: String? = nil, includeContents: Bool = true, stageDirectory: URL? = nil, record: RecordTransfer? = nil) throws -> Review {
+    static func prepare(_ connection: OverleafConnection, root: URL, reviewRoot: URL, transport: String? = nil,
+                        includeContents: Bool = true, stageDirectory: URL? = nil, fetchedRemote: String? = nil,
+                        record: RecordTransfer? = nil) throws -> Review {
         try excludePrivateFiles(root)
         let transport = transport ?? connection.remote
-        try transfer(.fetch, (transport.hasPrefix("/") ? ["-c", "protocol.file.allow=always"] : []) + ["fetch", "--no-tags", transport, "refs/heads/" + connection.branch], at: root, credential: connection.profileID, record: record)
-        let remote = try run(["rev-parse", "FETCH_HEAD"], at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let remote: String
+        if let fetchedRemote {
+            remote = fetchedRemote
+        } else {
+            try transfer(.fetch, (transport.hasPrefix("/") ? ["-c", "protocol.file.allow=always"] : []) + ["fetch", "--no-tags", transport, "refs/heads/" + connection.branch], at: root, credential: connection.profileID, record: record)
+            remote = try run(["rev-parse", "FETCH_HEAD"], at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         let stage = stageDirectory ?? reviewRoot.appendingPathComponent(UUID().uuidString)
         if try run(["rev-parse", "HEAD"], at: root).text.trimmingCharacters(in: .whitespacesAndNewlines) == remote,
            try run(["status", "--porcelain", "--untracked-files=normal"], at: root).data.isEmpty {

@@ -4,6 +4,93 @@ import XCTest
 @testable import Remile
 
 final class OverleafOnlineBarTests: XCTestCase {
+    @MainActor func testRecoveredDraftPreviewShowsTextNearTheChange() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let draft = OverleafDraft.Recovery(path: "main.tex", file: root.appendingPathComponent("main.tex"))
+        let unchanged = String(repeating: "Earlier paragraph.\n", count: 40)
+        let current = "Browser title.\n" + unchanged + "The browser kept this version."
+        let saved = "Writer title.\n" + unchanged + "The writer saved this sentence."
+        try saved.write(to: draft.file, atomically: true, encoding: .utf8)
+        let caret = (current as NSString).range(of: "kept").location
+        let preview = try draft.preview(comparedTo: current, near: caret)
+        XCTAssertEqual(preview.source, saved)
+        let highlight = try XCTUnwrap(preview.change)
+        XCTAssertGreaterThan(highlight.location, unchanged.utf16.count)
+        let changedText = (saved as NSString).substring(with: highlight)
+        XCTAssertTrue(changedText.contains("writer saved"))
+        XCTAssertFalse(changedText.contains("Earlier paragraph"))
+
+        if let directory = ProcessInfo.processInfo.environment["REMILE_OVERLEAF_BAR_CAPTURE"] {
+            for dark in [false, true] {
+                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 324, height: 140),
+                                      styleMask: [.borderless], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                defer { window.close() }
+                window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                let host = NSHostingView(rootView: RecoveredDraftPreview(draft: draft, current: current, caret: caret)
+                    .environment(\.colorScheme, dark ? .dark : .light))
+                window.contentView = host
+                try await Task.sleep(for: .milliseconds(150))
+                host.layoutSubtreeIfNeeded()
+                let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(
+                    to: URL(fileURLWithPath: directory).appendingPathComponent("draft-preview-\(dark ? "dark" : "light").png"))
+            }
+        }
+    }
+
+    @MainActor func testRecoveredDraftNoticeStaysInTheEditorAndKeepsTypingFocus() throws {
+        _ = NSApplication.shared
+        let visible = CGRect(x: 0, y: 0, width: 250, height: 150)
+        let frame = try XCTUnwrap(MarkdownEditorController.draftNoticeFrame(
+            caret: CGRect(x: 240, y: 128, width: 0, height: 18), visible: visible,
+            textStart: 29, size: CGSize(width: 28, height: 28)))
+        XCTAssertEqual(frame, CGRect(x: 0.5, y: 122, width: 28, height: 28))
+
+        for dark in [false, true] {
+            let editor = MarkdownEditorController(), scroll = editor.makeView()
+            let window = DraftNoticeTestWindow(contentRect: NSRect(x: 0, y: 0, width: 410, height: 230),
+                                               styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { editor.suspend(); window.close() }
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            window.contentView = scroll
+            let source = "\\section{A shared draft}\n\nThe local writer continues here.\n\nThe rest of the section stays visible."
+            editor.update(source, size: 15, serif: false, document: "main.tex")
+            scroll.layoutSubtreeIfNeeded()
+            let view = try XCTUnwrap(editor.textView)
+            XCTAssertTrue(window.makeFirstResponder(view))
+            let selection = NSRange(location: (source as NSString).range(of: "continues").location, length: 0)
+            view.setSelectedRange(selection)
+            let file = URL(fileURLWithPath: "/tmp/example.tex")
+            editor.showRecoveredDraft(.init(path: "other.tex", file: file))
+            XCTAssertFalse(scroll.subviews.contains { $0 is NSHostingView<RecoveredDraftNotice> })
+            editor.showRecoveredDraft(.init(path: "main.tex", file: file))
+            let notice = try XCTUnwrap(scroll.subviews.first { $0 is NSHostingView<RecoveredDraftNotice> })
+            XCTAssertTrue(scroll.bounds.contains(notice.frame))
+            if scroll.rulersVisible, let ruler = scroll.verticalRulerView {
+                XCTAssertGreaterThanOrEqual(notice.frame.minX, scroll.convert(ruler.bounds, from: ruler).maxX)
+            }
+            let textStart = view.textContainerOrigin.x + (view.textContainer?.lineFragmentPadding ?? 0)
+            XCTAssertLessThanOrEqual(notice.frame.maxX, scroll.convert(CGPoint(x: textStart, y: 0), from: view).x)
+            XCTAssertTrue(window.firstResponder === view)
+            XCTAssertEqual(view.selectedRange(), selection)
+
+            if let directory = ProcessInfo.processInfo.environment["REMILE_OVERLEAF_BAR_CAPTURE"] {
+                let bitmap = try XCTUnwrap(scroll.bitmapImageRepForCachingDisplay(in: scroll.bounds))
+                scroll.cacheDisplay(in: scroll.bounds, to: bitmap)
+                try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(
+                    to: URL(fileURLWithPath: directory).appendingPathComponent("draft-caret-\(dark ? "dark" : "light").png"))
+            }
+            view.insertText("still ", replacementRange: selection)
+            XCTAssertTrue(view.string.contains("still continues"))
+            XCTAssertNil(notice.superview)
+        }
+    }
+
     @MainActor func testUnsavedBarCaptureUsesDirtySourceInBothAppearances() throws {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -80,4 +167,8 @@ final class OverleafOnlineBarTests: XCTestCase {
         }
         await project.liveWorkspace.stop()
     }
+}
+
+private final class DraftNoticeTestWindow: NSWindow {
+    override var isKeyWindow: Bool { true }
 }

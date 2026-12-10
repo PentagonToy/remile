@@ -102,6 +102,71 @@ import XCTest
         XCTAssertEqual(project.buffers["main.tex"], "Unfinished LaTeX")
     }
 
+    func testOverleafNavigationResumesTheEditorAfterReference() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = "remile.overleaf-navigation." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        defaults.set(OverleafConnectionNotice.version, forKey: OverleafConnectionNotice.key)
+        let connection = OverleafConnection(id: UUID(), projectID: String(repeating: "a", count: 24),
+                                            name: "Manuscript", account: "Research", branch: "main")
+        let root = OverleafLibrary.projectRoot(connection, directory: directory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try JSONEncoder().encode([connection]).write(to: directory.appendingPathComponent("projects.json"))
+        try Data("Original".utf8).write(to: root.appendingPathComponent("main.tex"))
+        try Data("Section".utf8).write(to: root.appendingPathComponent("section.tex"))
+
+        let library = OverleafLibrary(directory: directory, connectionNoticeDefaults: defaults,
+                                      networkAccess: NetworkAccessGate(defaults: defaults))
+        let model = HomeModel(index: LibraryIndex(location: directory.appendingPathComponent("index.sqlite")), overleaf: library)
+        model.showOverleaf()
+        XCTAssertTrue(library.browsing)
+        let project = try TeXProject(root, historyEnabled: false)
+        model.texProject = project
+        model.resumeEditor()
+        project.visit(file: "section.tex")
+        project.updateBuffer("section.tex", to: "Unfinished section")
+
+        model.showWorkspace(.reference)
+        XCTAssertEqual(model.page, .reference)
+        XCTAssertFalse(model.showsEditor)
+        model.showOverleaf()
+        XCTAssertTrue(model.showsEditor)
+        XCTAssertFalse(library.browsing)
+        XCTAssertTrue(model.texProject === project)
+        XCTAssertEqual(project.selected, "section.tex")
+        XCTAssertEqual(project.buffers["section.tex"], "Unfinished section")
+
+        model.returnFromEditor()
+        XCTAssertTrue(library.browsing)
+        XCTAssertFalse(model.showsEditor)
+        model.showOverleaf()
+        XCTAssertTrue(library.browsing)
+        XCTAssertTrue(model.texProject === project)
+    }
+
+    func testReferenceDestinationIsReadyBeforeOverleafCloses() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = HomeModel(index: LibraryIndex(location: root.appendingPathComponent("index.sqlite")),
+                              overleaf: OverleafLibrary(directory: root.appendingPathComponent("overleaf")))
+        defer { try? FileManager.default.removeItem(at: root) }
+        model.overleaf.browsing = true
+        var destinationAtExit: HomeModel.Page?
+        let observation = model.overleaf.$browsing.dropFirst().sink { browsing in
+            if !browsing { destinationAtExit = model.page }
+        }
+
+        model.showWorkspace(.reference)
+
+        XCTAssertEqual(destinationAtExit, .reference)
+        XCTAssertEqual(model.page, .reference)
+        XCTAssertFalse(model.overleaf.browsing)
+        withExtendedLifetime(observation) {}
+    }
+
     func testNewTabHasItsDocumentBeforeTheWindowIsRegistered() async throws {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

@@ -30,7 +30,6 @@ struct TeXProjectSidebar: View {
                     }
                 })
                 .padding(9)
-            Divider()
             ZStack {
                 files
                     .opacity(state.pane == .outline ? 0 : 1)
@@ -38,7 +37,6 @@ struct TeXProjectSidebar: View {
                     .accessibilityHidden(state.pane == .outline)
                 if state.pane == .outline { outline }
             }
-            Divider()
             EditorSidebarFooter(title: "Settings") { state.settings.toggle() }
                 .accessibilityLabel("LaTeX settings").remileHelp("LaTeX settings")
         }
@@ -149,7 +147,6 @@ private struct TeXProjectSettings: View {
                 Text("Main document")
                 Picker("Main document", selection: $project.main) { ForEach(project.files.filter { $0.hasSuffix(".tex") }, id: \.self) { Text($0).tag($0) } }.labelsHidden()
             }.padding(.horizontal, 16).padding(.bottom, 12)
-            Divider()
             TeXSettings(project: project)
         }.font(RemileType.control).buttonStyle(RemileActionStyle()).background(RemileStyle.background).defaultFocus($closeFocused, true)
     }

@@ -13,6 +13,7 @@ struct TeXFileTree: NSViewRepresentable {
         let column = NSTableColumn(identifier: .init("files")); outline.addTableColumn(column); outline.outlineTableColumn = column
         outline.delegate = context.coordinator; outline.dataSource = context.coordinator
         outline.target = context.coordinator
+        outline.action = #selector(Coordinator.openClickedFile(_:))
         outline.doubleAction = #selector(Coordinator.activateClickedRow(_:))
         outline.activateSelection = { [weak coordinator = context.coordinator] in coordinator?.activateSelection() }
         outline.registerForDraggedTypes([Coordinator.type, .fileURL]); outline.setDraggingSourceOperationMask(.move, forLocal: true)
@@ -233,6 +234,15 @@ struct TeXFileTree: NSViewRepresentable {
             }
         }
         @objc func activateClickedRow(_ sender: NSOutlineView) {
+            activate(row: sender.clickedRow)
+        }
+
+        @objc func openClickedFile(_ sender: NSOutlineView) {
+            guard let event = NSApp.currentEvent,
+                  event.type == .leftMouseDown || event.type == .leftMouseUp,
+                  event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+                  sender.selectedRowIndexes.count == 1, sender.clickedRow >= 0, sender.selectedRow == sender.clickedRow,
+                  let node = sender.item(atRow: sender.clickedRow) as? Node, !node.folder, node.group == nil else { return }
             activate(row: sender.clickedRow)
         }
 

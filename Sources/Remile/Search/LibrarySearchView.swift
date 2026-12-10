@@ -44,23 +44,27 @@ struct LibrarySearchView: View {
     }
     private var searchContent: some View {
         VStack(spacing: 0) {
-            header
-            Divider()
+            header.background(RemileStyle.editorBar)
             GeometryReader { geometry in
                 if model.searching || model.exploring {
                     SearchWaitingView(startedAt: model.searchStartedAt).frame(width: geometry.size.width, height: geometry.size.height)
+                } else if model.summary.folders.isEmpty {
+                    previewAndAsk
                 } else if geometry.size.width < 780 {
+                    let canPreview = model.selectedHit != nil || model.askPresented
                     VStack(spacing: 0) {
-                        RemileSegmentedControl(title: "Search pane", selection: $citationState.compactPreview, options: [false, true], label: { $0 ? "Preview" : "Results" }).padding(10)
+                        if canPreview {
+                            RemileSegmentedControl(title: "Search pane", selection: $citationState.compactPreview, options: [false, true], label: { $0 ? "Preview" : "Results" }).padding(10)
+                        }
                         ZStack {
-                            if citationState.compactPreview {
+                            if canPreview && citationState.compactPreview {
                                 previewAndAsk.modifier(RemileNavigationContent()).transition(RemileMotion.arrival)
                             } else {
                                 sidebar.modifier(RemileNavigationContent()).transition(RemileMotion.arrival)
                             }
                         }.animation(reduceMotion ? nil : RemileMotion.navigation, value: citationState.compactPreview)
                     }
-                } else { ReaderSplit(sizing: .results, minimum: 260, maximum: 520, minimumContent: model.askPresented ? 600 : 420, label: "search results", revealToken: citationState.paneReset.uuidString, pane: { sidebar }, content: { previewAndAsk }) }
+                } else { ReaderSplit(sizing: .results, minimum: 260, maximum: 520, minimumContent: model.askPresented ? 600 : 420, label: "search results", revealToken: citationState.paneReset.uuidString, paneSurface: RemileStyle.sidebar, pane: { sidebar }, content: { previewAndAsk }) }
             }
         }
     }
@@ -77,12 +81,23 @@ struct LibrarySearchView: View {
         }.frame(width: 540, height: 600).background(RemileStyle.background).tint(RemileStyle.accent)
     }
 
-    @ViewBuilder private var previewAndAsk: some View {
-        if model.summary.folders.isEmpty && !model.askPresented {
-            SearchEmptyPane(library: false, add: model.addFolder, settings: { citationState.settingsPresented = true })
-        } else {
-        SearchPreviewSplit(askPresented: model.askPresented, revealToken: citationState.paneReset.uuidString, assistant: { searchAssistant }, preview: { preview })
-        }
+    private var librarySetup: some View {
+        VStack(spacing: 8) {
+            RemileEmptyState("Search your library", systemImage: "doc.text.magnifyingglass",
+                             detail: "Add a folder to search its documents.")
+            Button("Add to Library…", action: model.addFolder).buttonStyle(RemileActionStyle(emphasis: .primary))
+            Button("Search settings") { citationState.settingsPresented = true }
+                .buttonStyle(RemileActionStyle(emphasis: .quiet))
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var previewAndAsk: some View {
+        let needsFolders = model.summary.folders.isEmpty
+        return SearchPreviewSplit(askPresented: model.askPresented, revealToken: citationState.paneReset.uuidString,
+                                  preferAskWhenNarrow: needsFolders, assistant: { searchAssistant }, preview: {
+            if needsFolders { librarySetup }
+            else { preview }
+        })
     }
     private var searchAssistant: some View {
         AssistantPanel(assistant: assistant, passages: [], topic: model.query, select: { source in
@@ -139,10 +154,7 @@ struct LibrarySearchView: View {
     private var libraryButton: some View {
         Button { model.libraryPresented = true } label: { SymbolLabel("Library", systemImage: "folder") }.remileHelp("Manage indexed folders")
     }
-    @ViewBuilder private var sidebar: some View {
-        if model.summary.folders.isEmpty {
-            SearchEmptyPane(library: true, add: model.addFolder, settings: { citationState.settingsPresented = true })
-        } else {
+    private var sidebar: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("\(model.summary.folders.count) \(model.summary.folders.count == 1 ? "folder" : "folders")")
@@ -182,11 +194,11 @@ struct LibrarySearchView: View {
             }
             if let error = model.queryError { Text(error).font(RemileType.caption).foregroundStyle(.secondary).padding(.horizontal, 14) }
             if model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                ContentUnavailableView("Enter a search", systemImage: "text.magnifyingglass").frame(maxWidth: .infinity, maxHeight: .infinity)
+                RemileEmptyState("Enter a search", systemImage: "text.magnifyingglass").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if model.searching {
                 ProgressView("Searching…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if !model.hasSubmittedSearch {
-                ContentUnavailableView("Press Return to search", systemImage: "return").frame(maxWidth: .infinity, maxHeight: .infinity)
+                RemileEmptyState("Press Return to search", systemImage: "return").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if model.results.isEmpty {
                 ContentUnavailableView {
                     Label {
@@ -211,7 +223,7 @@ struct LibrarySearchView: View {
                     }
                 }.font(RemileType.caption).foregroundStyle(.secondary).padding(.horizontal, 14)
                 if model.resultGroups.isEmpty {
-                    ContentUnavailableView("No matching documents", systemImage: "line.3.horizontal.decrease.circle")
+                    RemileEmptyState("No matching documents", systemImage: "line.3.horizontal.decrease.circle")
                 } else {
                     ScrollViewReader { proxy in
                         List(selection: selection) {
@@ -289,7 +301,6 @@ struct LibrarySearchView: View {
                 SymbolLabel("Settings", systemImage: "gearshape").font(RemileType.callout).frame(maxWidth: .infinity, alignment: .leading)
             }.buttonStyle(RemileToolStyle()).padding(12).accessibilityLabel("Search settings").remileHelp("Search settings")
         }.frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        }
     }
     private var coverageTitle: String {
         guard let duration = model.searchDuration else { return "Index coverage" }
@@ -344,48 +355,6 @@ struct LibrarySearchView: View {
         if model.askPresented { assistant.cancel() }
         else { citationState.compactPreview = true }
         model.askPresented.toggle()
-    }
-
-}
-
-/// Matching slots keep the two empty panes on the same visual baseline.
-private struct SearchEmptyPane: View {
-    let library: Bool
-    let add: () -> Void
-    let settings: () -> Void
-    var body: some View {
-        VStack(spacing: 12) {
-            Group {
-                if library { counts }
-                else { counts.hidden().accessibilityHidden(true) }
-            }
-            VStack(spacing: 16) {
-                SymbolIcon(systemName: library ? "folder" : "doc.text.magnifyingglass")
-                    .font(.system(size: 34, weight: .regular)).foregroundStyle(.secondary)
-                    .frame(width: 52, height: 52).accessibilityHidden(true)
-                Text(library ? "Build your library" : "Search your library").font(RemileType.section)
-                Group {
-                    if library { addButton }
-                    else { addButton.hidden().disabled(true).accessibilityHidden(true) }
-                }
-            }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            Group {
-                if library { Divider(); settingsButton }
-                else { Divider().hidden(); settingsButton.hidden().disabled(true).accessibilityHidden(true) }
-            }
-        }
-    }
-    private var counts: some View {
-        HStack { Text("0 folders"); Spacer(); Text("0 indexed") }
-            .font(RemileType.caption).foregroundStyle(.secondary).padding(.horizontal, 14).padding(.top, 14)
-    }
-    private var addButton: some View {
-        Button("Add to Library…", action: add).buttonStyle(RemileActionStyle(emphasis: .primary))
-    }
-    private var settingsButton: some View {
-        Button(action: settings) {
-            SymbolLabel("Settings", systemImage: "gearshape").font(RemileType.callout).frame(maxWidth: .infinity, alignment: .leading)
-        }.buttonStyle(RemileToolStyle()).padding(12).accessibilityLabel("Search settings")
     }
 
 }

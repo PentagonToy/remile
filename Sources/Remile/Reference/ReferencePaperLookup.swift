@@ -125,7 +125,11 @@ enum ReferencePaperLookup {
             let kind = item["type"] as? String ?? ""
             record.type = ["journal-article": "article", "proceedings-article": "inproceedings", "book": "book", "edited-book": "book", "reference-book": "book", "monograph": "book", "book-chapter": "incollection"][kind] ?? "misc"
             record.fields["title"] = title
-            if let abstract = item["abstract"] as? String { record.fields["abstract"] = String(text(abstract).prefix(12_000)) }
+            if let abstract = item["abstract"] as? String {
+                let paragraphs = abstract.replacingOccurrences(of: #"(?i)</(?:[\w.-]+:)?(?:title|p)\s*>"#, with: "$0\n\n", options: .regularExpression)
+                let cleaned = ReferenceText.abstract(text(paragraphs))
+                if !cleaned.isEmpty { record.fields["abstract"] = String(cleaned.prefix(12_000)) }
+            }
             for role in ["author", "editor"] {
                 let names = (item[role] as? [[String: Any]] ?? []).compactMap { person -> String? in
                     let family = (person["family"] as? String).map(text) ?? "", given = (person["given"] as? String).map(text) ?? ""

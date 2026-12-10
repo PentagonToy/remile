@@ -25,11 +25,11 @@ final class WelcomeTourProgress: ObservableObject {
     static let steps = [
         Step(target: "open", title: "Your documents, close at hand", detail: "Open a document. Read, highlight and ask."),
         Step(target: "search", title: "Search your library", detail: "Add folders to your library. Find the matching page."),
-        Step(target: "reference", title: "Keep your references together", detail: "Drop PDFs or BibTeX. Organise references, review duplicates and copy citations."),
+        Step(target: "reference", title: "Keep your references together", detail: "Drop PDFs or BibTeX to build your library."),
         Step(target: "writer", title: "Start with a blank page", detail: "Write a document. Adjust its page layout as you go."),
         Step(target: "markdown", title: "Write in Markdown", detail: "Write a note. Switch to reading when you’re ready."),
         Step(target: "latex", title: "Work with LaTeX", detail: "Edit your source. Compile a PDF. Follow errors to the line."),
-        Step(target: "overleaf", title: "Keep Overleaf within reach", detail: "Open a project and edit as usual. remile syncs changes and flags overlaps that need your input."),
+        Step(target: "overleaf", title: "Work on Overleaf", detail: "Open a project to sync and edit it online."),
         Step(target: "tools", title: "A few useful tools", detail: "Convert, compress or combine your documents."),
         Step(target: "settings", title: "Make it yours", detail: "Choose your appearance, storage and workspace preferences."),
         Step(target: "guide", title: RemileBrand.tagline, detail: "Return here whenever you need a hand.")
@@ -38,9 +38,8 @@ final class WelcomeTourProgress: ObservableObject {
     static let completedPreference = "welcome.tourCompleted.v1"
     @AppStorage(WelcomeTour.completedPreference) private var completed = false
     @StateObject private var state: WelcomeTourProgress
-    let onFirstFinish: () -> Void
-    init(enabled: Bool, openGuide: @escaping () -> Void, progress: WelcomeTourProgress? = nil, onFirstFinish: @escaping () -> Void = {}) {
-        self.enabled = enabled; self.openGuide = openGuide; self.onFirstFinish = onFirstFinish
+    init(enabled: Bool, openGuide: @escaping () -> Void, progress: WelcomeTourProgress? = nil) {
+        self.enabled = enabled; self.openGuide = openGuide
         _state = StateObject(wrappedValue: progress ?? WelcomeTourProgress())
     }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -93,9 +92,7 @@ final class WelcomeTourProgress: ObservableObject {
     }
 
     private func finish() {
-        let isFirstFinish = !completed
         state.transitioning = false; completed = true; state.replay = false; state.step = 0
-        if isFirstFinish { onFirstFinish() }
     }
 }
 private struct SpotlightShape: Shape {

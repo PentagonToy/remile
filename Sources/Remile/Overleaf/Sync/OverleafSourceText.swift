@@ -1,6 +1,6 @@
 import Foundation
 
-/// Conservative character-range reconciliation: overlapping intent remains a review.
+/// Conservative text reconciliation from a common source snapshot.
 enum OverleafSourceText {
     private static let wordRefinementByteLimit = 32 * 1024
     /// Line anchors separate independent changes. Bound the LCS table and fall back
@@ -177,10 +177,14 @@ enum OverleafSourceText {
         if local == remote || remote == base { return local }
         if local == base { return remote }
         let localEdits = try edits(from: base, to: local), remoteEdits = try edits(from: base, to: remote)
+        let localBoundaries = localEdits.map(changesWordBoundary), remoteBoundaries = remoteEdits.map(changesWordBoundary)
+        let checkWords = localBoundaries.contains(true) || remoteBoundaries.contains(true)
+        let localWords = checkWords ? localEdits.map { wordSpan($0, in: base) } : []
+        let remoteWords = checkWords ? remoteEdits.map { wordSpan($0, in: base) } : []
         var combined = localEdits
         let end = base.utf16.count
         let unfinishedEnd = base.last?.isNewline == false ? end : -1
-        for b in remoteEdits {
+        for (remoteIndex, b) in remoteEdits.enumerated() {
             var duplicate = false
             for (index, a) in localEdits.enumerated() {
                 if a.offset == b.offset, a.deleted == b.deleted, a.inserted == b.inserted { duplicate = true; continue }
@@ -192,15 +196,79 @@ enum OverleafSourceText {
                 if let append = continuedLine(a, b, at: unfinishedEnd) {
                     combined[index] = append; duplicate = true; continue
                 }
-                let aEnd = a.offset + a.deleted.utf16.count, bEnd = b.offset + b.deleted.utf16.count
-                // Coarse replacements can already contain a received insertion.
-                // A shared end boundary is ambiguous without a separate anchor.
-                if (!a.deleted.isEmpty && b.deleted.isEmpty && b.offset == aEnd) ||
-                   (!b.deleted.isEmpty && a.deleted.isEmpty && a.offset == bEnd) { throw OverleafSource.Failure.conflict }
-                guard (aEnd <= b.offset || bEnd <= a.offset), a.offset != b.offset else { throw OverleafSource.Failure.conflict }
+                guard independent(a, b) else { throw OverleafSource.Failure.conflict }
+                if checkWords, localBoundaries[index] || remoteBoundaries[remoteIndex] {
+                    guard !localWords[index].overlaps(remoteWords[remoteIndex]) else {
+                        throw OverleafSource.Failure.conflict
+                    }
+                }
             }
             if !duplicate { combined.append(b) }
         }
         return try replacing(base, edits: combined)
+    }
+
+    static func mergePreferringRemote(base: String, local: String, remote: String) throws -> (text: String, recovered: Bool) {
+        do { return (try merge(base: base, local: local, remote: remote), false) }
+        catch OverleafSource.Failure.conflict {
+            let remoteEdits = try edits(from: base, to: remote)
+            let remoteWords = remoteEdits.map { wordSpan($0, in: base) }
+            let independentLocal = try edits(from: base, to: local).filter { localEdit in
+                let localWords = wordSpan(localEdit, in: base)
+                return !remoteWords.contains { $0.overlaps(localWords) }
+                    && remoteEdits.allSatisfy { independent(localEdit, $0) }
+            }
+            // The server text stays authoritative even if a conservative diff cannot isolate a safe local edit.
+            guard !independentLocal.isEmpty,
+                  let serverText = try? replacing(base, edits: remoteEdits),
+                  serverText.utf8.elementsEqual(remote.utf8),
+                  let merged = try? replacing(base, edits: remoteEdits + independentLocal) else {
+                return (remote, true)
+            }
+            return (merged, true)
+        }
+    }
+
+    static func hasOverlappingEdits(base: String, first: String, second: String) throws -> Bool {
+        let firstEdits = try edits(from: base, to: first)
+        let secondEdits = try edits(from: base, to: second)
+        return firstEdits.contains { a in secondEdits.contains { b in !independent(a, b) } }
+    }
+
+    private static func changesWordBoundary(_ edit: OverleafSource.Edit) -> Bool {
+        edit.deleted.filter(\.isWhitespace) != edit.inserted.filter(\.isWhitespace)
+    }
+
+    private static func wordSpan(_ edit: OverleafSource.Edit, in base: String) -> Range<String.Index> {
+        let length = edit.deleted.utf16.count
+        guard let range = Range(NSRange(location: edit.offset, length: length), in: base) else {
+            return base.startIndex..<base.endIndex
+        }
+        var start = range.lowerBound, end = range.upperBound
+        // A separate paragraph does not edit the word before it.
+        if range.isEmpty, edit.inserted.first?.isNewline == true { return range }
+        // A whole word inserted in a gap can be aligned to either side of its spaces.
+        if range.isEmpty, edit.inserted.last?.isWhitespace == true {
+            while start > base.startIndex {
+                let previous = base.index(before: start)
+                if base[previous].isNewline || !base[previous].isWhitespace { break }
+                start = previous
+            }
+        }
+        while start > base.startIndex {
+            let previous = base.index(before: start)
+            if base[previous].isWhitespace { break }
+            start = previous
+        }
+        while end < base.endIndex, !base[end].isWhitespace { end = base.index(after: end) }
+        return start..<end
+    }
+
+    private static func independent(_ a: OverleafSource.Edit, _ b: OverleafSource.Edit) -> Bool {
+        let aEnd = a.offset + a.deleted.utf16.count, bEnd = b.offset + b.deleted.utf16.count
+        // A coarse replacement may already include an insertion at its end.
+        if (!a.deleted.isEmpty && b.deleted.isEmpty && b.offset == aEnd) ||
+           (!b.deleted.isEmpty && a.deleted.isEmpty && a.offset == bEnd) { return false }
+        return (aEnd <= b.offset || bEnd <= a.offset) && a.offset != b.offset
     }
 }

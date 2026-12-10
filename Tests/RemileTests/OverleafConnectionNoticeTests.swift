@@ -41,6 +41,21 @@ final class OverleafConnectionNoticeTests: XCTestCase {
             XCTAssertFalse(library.browsing)
         }
     }
+    @MainActor func testCachedProjectCanOpenOfflineAfterAcceptingNotice() throws {
+        try withUnacceptedNotice { library, _ in
+            library.offlineMode = true
+            var opened = false
+            library.requestConnection { opened = true }
+            XCTAssertFalse(opened)
+            XCTAssertFalse(library.connectionNoticePresented)
+            library.requestConnection(allowOffline: true) { opened = true }
+            XCTAssertTrue(library.connectionNoticePresented)
+            library.respondToConnectionNotice(agree: true)
+            library.finishConnectionNotice()
+            XCTAssertTrue(opened)
+        }
+    }
+
     @MainActor private func withUnacceptedNotice(_ work: (OverleafLibrary, UserDefaults) throws -> Void) throws {
         let suite = "local.remile.tests.overleaf-notice." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

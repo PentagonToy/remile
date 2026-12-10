@@ -1,7 +1,11 @@
 import AppKit
 
 @MainActor final class EditorLineRuler: NSRulerView {
-    init(scroll: NSScrollView) { super.init(scrollView: scroll, orientation: .verticalRuler); ruleThickness = 46 }
+    init(scroll: NSScrollView) {
+        super.init(scrollView: scroll, orientation: .verticalRuler)
+        ruleThickness = 46
+        clipsToBounds = true
+    }
     required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func drawHashMarksAndLabels(in rect: NSRect) {
         NSGraphicsContext.saveGraphicsState()

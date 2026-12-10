@@ -111,7 +111,7 @@ struct ConvertWorkspace: View {
             Group {
                 if model.inputs.isEmpty { emptyState }
                 else {
-                    ReaderSplit(sizing: .sidebar, minimum: ReaderSidebar.minimum, maximum: ReaderSidebar.maximum, minimumContent: 400, label: "conversion files", pane: {
+                    ReaderSplit(sizing: .sidebar, minimum: ReaderSidebar.minimum, maximum: ReaderSidebar.maximum, minimumContent: 400, label: "conversion files", paneSurface: RemileStyle.sidebar, pane: {
                         fileQueue.frame(maxHeight: .infinity).background(RemileStyle.sidebar)
                     }, content: { preview.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity) })
                 }
@@ -190,7 +190,7 @@ struct ConvertWorkspace: View {
                 }
                 if let message = item.message { Text(message).font(RemileType.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                 if let output = item.output { ConversionPreview(url: output).id(output).frame(maxWidth: .infinity, maxHeight: .infinity) }
-                else { ContentUnavailableView("This file needs attention", systemImage: "exclamationmark.triangle").frame(maxWidth: .infinity, maxHeight: .infinity) }
+                else { RemileEmptyState("This file needs attention", systemImage: "exclamationmark.triangle").frame(maxWidth: .infinity, maxHeight: .infinity) }
             } else {
                 VStack(spacing: 12) {
                     SymbolIcon(systemName: "doc.richtext", slot: RemileSymbol.emptySlot, pointSize: RemileSymbol.emptySize).foregroundStyle(.secondary)
@@ -287,7 +287,7 @@ struct ConversionPreview: View {
                 Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: .infinity)
                     .accessibilityLabel("Converted page \(model.page + 1)")
             } else {
-                ContentUnavailableView("Preview unavailable", systemImage: "exclamationmark.triangle")
+                RemileEmptyState("Preview unavailable", systemImage: "exclamationmark.triangle")
             }
         }.task { model.show(initialPage) }.onDisappear { model.stop() }
     }

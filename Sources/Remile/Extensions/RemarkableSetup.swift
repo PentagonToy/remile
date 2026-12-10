@@ -263,7 +263,7 @@ struct RemarkableConsent: View {
     var body: some View {
         VStack(alignment: .leading, spacing: RemileControl.rowSpacing * 2) {
             Text("Enable reMarkable?").font(RemileType.heading)
-            Text("Read documents and handwriting directly from your device over SSH. Your password stays in this Mac’s Keychain.")
+            Text("Read your reMarkable over SSH. Your password stays in Keychain.")
             Text("Developer mode and SSH access must already be enabled. remile does not change device settings or files.")
                 .font(RemileType.caption).foregroundStyle(RemileStyle.secondaryInk)
             HStack {

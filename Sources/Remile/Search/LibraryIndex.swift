@@ -350,7 +350,8 @@ actor LibraryIndex {
 
     private func revision(_ url: URL) throws -> String {
         let values = try url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey, .fileResourceIdentifierKey])
-        return "search-v4:\(values.contentModificationDate?.timeIntervalSince1970 ?? 0):\(values.fileSize ?? 0):\(String(describing: values.fileResourceIdentifier))"
+        let format = url.pathExtension.lowercased() == "pdf" ? "search-v5" : "search-v4"
+        return "\(format):\(values.contentModificationDate?.timeIntervalSince1970 ?? 0):\(values.fileSize ?? 0):\(String(describing: values.fileResourceIdentifier))"
     }
     private func index(_ url: URL, folder: String, force: Bool = false) throws {
         try Task.checkCancellation()
@@ -376,13 +377,14 @@ actor LibraryIndex {
                     return
                 }
                 guard let pdf = PDFDocument(url: url), !pdf.isLocked, pdf.allowsCopying else { throw Failure.invalidPDF }
+                let article = ReferencePDFMetadata.repositoryArticle(pdf)
                 var empty = 0
-                for number in 0..<pdf.pageCount {
+                for number in (article?.page ?? 0)..<pdf.pageCount {
                     try Task.checkCancellation()
                     try autoreleasepool {
                         let body = pdf.page(at: number)?.string ?? ""
                         if body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { empty += 1; return }
-                        let heading = ""
+                        let heading = article?.page == number ? (article?.title ?? "") : ""
                         try execute("INSERT INTO pages(path,page,heading,body) VALUES(?,?,?,?)", [url.path, String(number + 1), heading, body])
                     }
                 }
@@ -541,7 +543,7 @@ actor LibraryIndex {
         while sqlite3_step(rows) == SQLITE_ROW {
             try Task.checkCancellation()
             let raw = text(rows, 3), analysis = SearchPageStructure.analyse(raw, repeatedMargins: repeated, inBibliography: &bibliography)
-            let heading = pdf ? "" : text(rows, 2)
+            let heading = text(rows, 2)
             try execute("INSERT OR REPLACE INTO search_pages(rowid,path,page,heading,body,bibliography) VALUES(?,?,?,?,?,?)", [String(sqlite3_column_int64(rows, 0)), path, text(rows, 1), SearchNormalisation.indexText(heading), SearchNormalisation.indexText(analysis.body), SearchNormalisation.indexText(analysis.bibliography)])
         }
     }

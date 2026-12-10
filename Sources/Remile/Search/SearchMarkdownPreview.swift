@@ -43,7 +43,7 @@ struct SearchMarkdownPreview: View {
             }.padding(14).background(RemileStyle.editorBar)
             Divider()
             if let html = model.html { SearchMarkdownCanvas(html: html, section: hit.page, query: query, dark: colorScheme == .dark, citation: citation, zoom: zoom, wide: zoom.wide) }
-            else if let error = model.error { ContentUnavailableView(error, systemImage: "exclamationmark.triangle") }
+            else if let error = model.error { RemileEmptyState(error, systemImage: "exclamationmark.triangle") }
             else { ProgressView("Loading Markdown…").frame(maxWidth: .infinity, maxHeight: .infinity) }
         }.task(id: hit.path + revision.uuidString) { await model.load(path: hit.path) }
     }

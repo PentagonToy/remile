@@ -16,18 +16,29 @@ final class HomeModel: ObservableObject {
 
     var hasEditor: Bool { texProject != nil || reader.url != nil || writer != nil }
     var showsEditor: Bool { !overleaf.browsing && focus == .editor && hasEditor }
+    var overleafProject: TeXProject? {
+        guard let project = texProject, overleaf.connection(for: project.root) != nil else { return nil }
+        return project
+    }
     var showsLibraryDocument: Bool { !overleaf.browsing && focus == .libraryDocument && libraryReader.url != nil }
     var foregroundReader: ReadingSession { showsLibraryDocument ? libraryReader : reader }
 
     func showWorkspace(_ destination: Page) {
         guard pdfSearchEditing.confirmLeaving() else { return }
         leaveDocumentFocus()
-        overleaf.browsing = false
-        focus = .workspace
         page = destination
+        focus = .workspace
+        overleaf.browsing = false
     }
 
     func showOverleaf() {
+        guard !overleaf.browsing else { return }
+        if overleafProject != nil {
+            if !showsEditor { resumeEditor() }
+        } else { showOverleafLibrary() }
+    }
+
+    private func showOverleafLibrary() {
         guard !overleaf.browsing, pdfSearchEditing.confirmLeaving() else { return }
         leaveDocumentFocus()
         overleaf.openLibrary()
@@ -500,10 +511,11 @@ final class HomeModel: ObservableObject {
         return Array(urls.filter { $0.isFileURL && seen.insert($0.standardizedFileURL.path).inserted }.prefix(20))
     }
 
-    private(set) var returnsToOverleafLibrary = false
+    private var returnsToOverleafLibrary = false
+    var editorBackOpensOverleafLibrary: Bool { returnsToOverleafLibrary || overleafProject != nil }
 
     func returnFromEditor() {
-        if returnsToOverleafLibrary { showOverleaf() }
+        if editorBackOpensOverleafLibrary { showOverleafLibrary() }
         else { showWorkspace(page) }
     }
 
@@ -527,7 +539,11 @@ final class HomeModel: ObservableObject {
         guard texProject?.confirmLeaving() != false else { return false }
         if let project = texProject {
             if !retainConnection || !overleaf.retainWarmProject(project) {
-                Task { await project.liveWorkspace.stop() }; project.releaseWorkspaceResources()
+                Task {
+                    await project.liveWorkspace.finishPendingEdits()
+                    await project.liveWorkspace.stop()
+                }
+                project.releaseWorkspaceResources()
             }
         }
         if !retainConnection { Task { await overleaf.discardWarmProject() } }
@@ -555,7 +571,8 @@ final class HomeModel: ObservableObject {
     }
     func openTeX(_ root: URL) {
         if overleaf.connection(for: root) != nil {
-            overleaf.requestConnection { [weak self] in self?.openTeXProject(root) }
+            let cached = FileManager.default.fileExists(atPath: root.path)
+            overleaf.requestConnection(allowOffline: cached) { [weak self] in self?.openTeXProject(root) }
         } else { openTeXProject(root) }
     }
     private func openTeXProject(_ root: URL) {

@@ -221,8 +221,8 @@ struct OverleafLibraryWorkspace: View {
         let title = folder?.tag.name ?? (state.selectedTag == "untagged" ? "Untagged" : nil)
         return VStack(spacing: 0) {
             header(folderTitle: title, showingTags: browsingTags).padding(.horizontal, 16).padding(.vertical, 6)
-            Divider()
-            ReaderSplit(sizing: .sidebar, minimum: ReaderSidebar.minimum, maximum: ReaderSidebar.maximum, minimumContent: 320, label: "Overleaf tags", pane: { tagList(tags, projects: projects, untaggedCount: untaggedCount, account: account) }, content: { projectList(visible, folders: tags, destination: folder, untaggedCount: untaggedCount, hasProjects: !projects.isEmpty, showFolders: showFolders, account: account) })
+                .background(RemileStyle.editorBar)
+            ReaderSplit(sizing: .sidebar, minimum: ReaderSidebar.minimum, maximum: ReaderSidebar.maximum, minimumContent: 320, label: "Overleaf tags", paneSurface: RemileStyle.sidebar, pane: { tagList(tags, projects: projects, untaggedCount: untaggedCount, account: account) }, content: { projectList(visible, folders: tags, destination: folder, untaggedCount: untaggedCount, hasProjects: !projects.isEmpty, showFolders: showFolders, account: account) })
         }.frame(maxWidth: .infinity, maxHeight: .infinity).font(RemileType.control).background(RemileStyle.background)
             .sheet(isPresented: $state.managingAccounts, onDismiss: { state.tokenAccount = nil }) {
                 OverleafAccountManager(library: library, selected: state.tokenAccount ?? account?.id,
@@ -392,8 +392,7 @@ struct OverleafLibraryWorkspace: View {
     }
     private func sidebarTag(_ folder: TagFolder, projects: [Card]) -> some View {
         let targeted = tagDropTarget == folder.id
-        let eligible = draggedProject.map { canDrop($0, into: folder, projects: projects) } ?? false
-        let highlight = targeted && eligible
+        let highlight = targeted && draggedProject.map { canDrop($0, into: folder, projects: projects) } == true
         return tagButton(folder.tag.name, id: folder.id, count: folder.count,
                          color: OverleafTagMark.tint(folder.tag.color),
                          dropAction: highlight ? (draggedProject?.sourceTag == nil ? "Add" : "Move") : nil)
@@ -404,7 +403,7 @@ struct OverleafLibraryWorkspace: View {
                     tagDropTarget = nil
                 }
             })) { providers in
-                guard eligible else { return false }
+                guard let draggedProject, canDrop(draggedProject, into: folder, projects: projects) else { return false }
                 return receiveProjectDrag(providers) { drag in
                     guard canDrop(drag, into: folder, projects: projects) else { return }
                     transferProject(drag.projectID, into: folder, removing: drag.sourceTag)
@@ -442,12 +441,12 @@ struct OverleafLibraryWorkspace: View {
                 Text(name).lineLimit(1)
                 Spacer(minLength: 4)
                 Text(dropAction ?? "\(count)").font(RemileType.small)
-                    .foregroundStyle(isTargeted ? RemileStyle.accent : RemileStyle.secondaryInk)
+                    .foregroundStyle(isTargeted || isSelected ? RemileStyle.ink : RemileStyle.secondaryInk)
                     .lineLimit(1).fixedSize()
             }
             .padding(10)
             .background {
-                shape.fill(RemileStyle.accent.opacity(isTargeted ? 0.18 : isSelected ? 0.12 : 0))
+                shape.fill(isTargeted ? RemileStyle.accent.opacity(0.18) : isSelected ? RemileStyle.sidebarSelection : .clear)
                     .animation(selectionMotion, value: isSelected)
             }
             .overlay { shape.strokeBorder(RemileStyle.accent, lineWidth: 1).opacity(isTargeted ? 1 : 0).allowsHitTesting(false) }
@@ -458,10 +457,10 @@ struct OverleafLibraryWorkspace: View {
     private func projectList(_ visible: [Card], folders: [TagFolder], destination: TagFolder?, untaggedCount: Int, hasProjects: Bool, showFolders: Bool, account: OverleafLibrary.Account?) -> some View {
         GeometryReader { geometry in
             let inset: CGFloat = 20
-            let width = min(1440, max(0, geometry.size.width - 2 * inset - ScrollContentSpacing.gutter))
+            let width = max(0, geometry.size.width - 2 * inset - ScrollContentSpacing.gutter)
             let grid = listLayout ? [GridItem(.flexible())] :
-                cardColumns(width: width, minimum: 270, limit: 4, spacing: 14)
-            let folderGrid = cardColumns(width: width, minimum: 218, limit: 6, spacing: 12)
+                Self.cardColumns(width: width, minimum: 270, spacing: 14)
+            let folderGrid = Self.cardColumns(width: width, minimum: 218, spacing: 12)
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .trailing, spacing: RemileControl.spacing) {
                     projectSearch
@@ -494,8 +493,8 @@ struct OverleafLibraryWorkspace: View {
         }
     }
 
-    private func cardColumns(width: CGFloat, minimum: CGFloat, limit: Int, spacing: CGFloat) -> [GridItem] {
-        let count = max(1, min(limit, Int(max(0, width + spacing) / (minimum + spacing))))
+    static func cardColumns(width: CGFloat, minimum: CGFloat, spacing: CGFloat) -> [GridItem] {
+        let count = max(1, Int(max(0, width + spacing) / (minimum + spacing)))
         let tileWidth = max(0, (width - CGFloat(count - 1) * spacing) / CGFloat(count))
         return Array(repeating: GridItem(.fixed(tileWidth), spacing: spacing), count: count)
     }
@@ -714,12 +713,16 @@ struct OverleafLibraryWorkspace: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if library.accounts.isEmpty {
             ContentUnavailableView {
-                Label("No Overleaf accounts", systemImage: "books.vertical")
+                Label {
+                    Text("No Overleaf accounts")
+                } icon: {
+                    SymbolIcon(systemName: "books.vertical", slot: RemileSymbol.emptySlot, pointSize: RemileSymbol.emptySize)
+                }
             } actions: {
                 Button("Add account…") { state.managingAccounts = true }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            ContentUnavailableView(hasProjects ? "No matching projects" : "No projects available", systemImage: "books.vertical")
+            RemileEmptyState(hasProjects ? "No matching projects" : "No projects available", systemImage: "books.vertical")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
@@ -845,7 +848,7 @@ struct OverleafLibraryWorkspace: View {
             OverleafProjectIDButton(project: project)
             Divider()
             Button("Free Up Space…") { manageSpace(project) }
-                .disabled(library.busy || !canConnect || project.liveOnly == true)
+                .disabled(library.busy || !canConnect || !OverleafGit.hasCheckout(library.root(project)))
         }
     }
 

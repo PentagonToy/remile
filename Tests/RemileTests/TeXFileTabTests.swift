@@ -129,6 +129,53 @@ import SwiftUI
         XCTAssertEqual(project.openFiles, ["main.tex", "Artwork/after.svg"])
     }
 
+    func testOutlineClickOpensFileAndShiftClickOnlyExtendsSelection() throws {
+        final class ClickedOutline: NSOutlineView {
+            var rowToClick = -1
+            override var clickedRow: Int { rowToClick }
+        }
+
+        let app = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for name in ["main.tex", "methods.tex"] {
+            try "Source".write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        }
+        let project = try TeXProject(root, historyEnabled: false)
+        let outline = ClickedOutline()
+        outline.allowsMultipleSelection = true
+        let column = NSTableColumn(identifier: .init("files"))
+        outline.addTableColumn(column)
+        outline.outlineTableColumn = column
+
+        let coordinator = TeXFileTree.Coordinator(project, showCollections: false, filter: "")
+        outline.dataSource = coordinator
+        outline.delegate = coordinator
+        coordinator.outline = outline
+        coordinator.reload()
+
+        func click(_ file: String, modifiers: NSEvent.ModifierFlags = [], extending: Bool = false) throws {
+            let row = try XCTUnwrap((0..<outline.numberOfRows).first { (outline.item(atRow: $0) as? TeXFileTree.Node)?.file == file })
+            outline.rowToClick = row
+            outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: extending)
+            let event = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseUp, location: .zero, modifierFlags: modifiers,
+                                                       timestamp: 0, windowNumber: 0, context: nil,
+                                                       eventNumber: 0, clickCount: 1, pressure: 0))
+            app.postEvent(event, atStart: true)
+            let delivered = try XCTUnwrap(app.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true))
+            XCTAssertEqual(delivered.modifierFlags.intersection([.command, .shift]), modifiers)
+            coordinator.openClickedFile(outline)
+        }
+
+        try click("methods.tex")
+        XCTAssertEqual(project.selected, "methods.tex")
+        XCTAssertEqual(project.openFiles, ["main.tex", "methods.tex"])
+        try click("main.tex", modifiers: .shift, extending: true)
+        XCTAssertEqual(outline.selectedRowIndexes.count, 2)
+        XCTAssertEqual(project.selected, "methods.tex")
+    }
+
     @MainActor func testFileFilterKeepsAncestorsAndCollectionMembership() {
         let files = ["main.tex", "sections/Methods.tex", "sections/Results.tex"]
         let group = TeXCollections.Group(name: "Manuscript", paths: ["sections/Methods.tex"])

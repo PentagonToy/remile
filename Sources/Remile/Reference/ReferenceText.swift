@@ -79,6 +79,17 @@ enum ReferenceText {
         else { name = display(first).split(whereSeparator: \.isWhitespace).last.map(String.init) ?? "" }
         return name + (names.count > 1 ? " et al." : "")
     }
+    static func abstract(_ source: String) -> String {
+        let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        var lines = trimmed.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+        if lines.count > 1, lines.first?.caseInsensitiveCompare("Abstract") == .orderedSame {
+            lines.removeFirst()
+        }
+        return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: #"\n{3,}"#, with: "\n\n", options: .regularExpression)
+    }
+
     static func field(_ key: String, _ value: String) -> String {
         if ["author", "editor"].contains(key) { return authors(value).map(display).joined(separator: "; ") }
         if ["title", "journal", "booktitle", "publisher", "series", "address", "edition", "note", "keywords", "school", "institution", "organization", "shorttitle"].contains(key) { return display(value) }

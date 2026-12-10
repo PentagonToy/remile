@@ -9,16 +9,13 @@ struct TeXFileTabs: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(AnimationPolicy.preference) private var animations = true
     var body: some View {
-        VStack(spacing: 0) {
-            Divider()
-            HStack(spacing: RemileControl.spacing) {
-                GeometryReader { geometry in tabs(width: geometry.size.width) }
-                if let notice { Text(notice).font(RemileType.caption).foregroundStyle(RemileStyle.accent) }
-                Divider().frame(height: RemileControl.separatorHeight).accessibilityHidden(true)
-                ReaderThemeButton()
-            }.padding(.horizontal, DocumentTabMetrics.inset)
-                .frame(height: DocumentTabMetrics.height).background(RemileStyle.editorBar)
-        }
+        HStack(spacing: RemileControl.spacing) {
+            GeometryReader { geometry in tabs(width: geometry.size.width) }
+            if let notice { Text(notice).font(RemileType.caption).foregroundStyle(RemileStyle.accent) }
+            CopilotCompletionButton()
+            ReaderThemeButton()
+        }.padding(.horizontal, DocumentTabMetrics.inset)
+            .frame(height: DocumentTabMetrics.height).background(RemileStyle.editorBar)
     }
     private func tabs(width: CGFloat) -> some View {
         let gap = DocumentTabMetrics.spacing

@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 @MainActor
@@ -8,6 +9,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
     weak var writingReview: EditorWritingReview?
     var writingRanges: [NSRange] = [] { didSet { scheduleStyle() } }
     var texTheme: TeXEditorTheme?
+    var completionFile: URL?
     var externalRanges: [NSRange] = [] { didSet { if oldValue != externalRanges { scheduleStyle() } } }
     var showExternalEdits = false { didSet { if oldValue != showExternalEdits { scheduleStyle() } } }
     var syncToPreview: ((Int) -> Void)?
@@ -16,15 +18,18 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         return TeXSync.hint(in: view.string, offset: view.selectedRange().location)
     }
     var inspectCitation: ((String) -> Void)?
-    var citationCompletion: ((String, NSRange) async -> EditorCompletion.Context?)?
+    var citationCompletion: ((String, NSRange, Bool) async -> EditorCompletion.Context?)?
     var prepareCitation: ((EditorCompletion.Item) throws -> Void)?
     var citationFailure: ((String) -> Void)?
     private let completion = EditorCompletionPanel()
     private var completionTask: Task<Void, Never>?
+    // Keep an empty next slot out of the source until another citation is entered.
+    private var citationContinuation: (source: String, selection: NSRange)?
     private var pendingFind: NSTextFinder.Action?
     private var pendingCompletion = false
     let findState = EditorFindState()
     private var findHost: NSHostingView<EditorFindBar>?
+    private var draftNotice: NSView?
     private var focusMode = false
     private static let markdownPatterns = ["(?m)^#{1,6}\\s+.*$", "`[^`\\n]+`", "\\*\\*[^*\\n]+\\*\\*", "\\[[^]\\n]+\\]\\([^\\n)]+\\)"].compactMap { try? NSRegularExpression(pattern: $0) }
     private var appliedTheme: String?
@@ -43,7 +48,9 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
     private var styledRange = NSRange(location: 0, length: 0)
     private var scrollObserver: NSObjectProtocol?
     private var settingsObserver: NSObjectProtocol?
+    private var networkObserver: AnyCancellable?
     private var appliedLanguage: String?
+    private var appliedDictionary: [String] = []
     private var spellingSource = ""
     private var spellingExcluded: [NSRange] = []
     var spellingEnabled: Bool {
@@ -53,6 +60,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
     func makeView() -> NSScrollView {
         if let scroll { scroll.removeFromSuperview(); return scroll }
         let scroll = NSScrollView(); scroll.borderType = .noBorder; scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true; scroll.findBarPosition = .belowContent
+        scroll.clipsToBounds = true
         let view = MarkdownSourceTextView(frame: .zero)
         view.isRichText = false; view.allowsUndo = true; view.usesFindBar = true; view.isIncrementalSearchingEnabled = true
         view.isAutomaticQuoteSubstitutionEnabled = false; view.isAutomaticDashSubstitutionEnabled = false
@@ -64,7 +72,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         view.textContainer?.widthTracksTextView = true; view.textContainerInset = NSSize(width: 24, height: 24)
         view.delegate = self; view.setAccessibilityLabel("Markdown source")
         view.backgroundColor = NSColor(RemileStyle.surface); view.textColor = NSColor(RemileStyle.ink)
-        view.sourceInteraction = { [weak self] in self?.fadeFlash(); self?.writingReview?.dismissSuggestion() }
+        view.sourceInteraction = { [weak self] in self?.fadeFlash(); self?.writingReview?.dismissSuggestion(); self?.dismissDraftNotice() }
         view.inspectCitation = { [weak self] key in self?.inspectCitation?(key) }
         view.proofreadSelection = { [weak self, weak view] range in
             guard let self, let view else { return }
@@ -76,6 +84,10 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         }
         view.completionKey = { [weak self] event in
             guard let self else { return false }
+            if event.keyCode == 53, self.citationContinuation != nil {
+                self.citationContinuation = nil
+                self.completionTask?.cancel()
+            }
             if self.completion.key(event) { return true }
             let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
             if self.texTheme != nil, modifiers == .command, event.charactersIgnoringModifiers == "/" { self.toggleComment(); return true }
@@ -84,7 +96,20 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         view.attached = { [weak self] in self?.applyPendingFind(); if self?.pendingCompletion == true { self?.pendingCompletion = false; self?.complete() } }
         view.findAction = { [weak self] in self?.find($0) }
         view.explicitCompletion = { [weak self] in guard let self, self.texTheme != nil else { return false }; self.complete(); return true }
-        view.resigned = { [weak self] in self?.completion.dismiss(); self?.assistance.cancel() }
+        view.resigned = { [weak self] in
+            self?.citationContinuation = nil
+            self?.completionTask?.cancel()
+            self?.completion.dismiss()
+            self?.assistance.cancel()
+            if let self, CopilotExtension.enabled {
+                CopilotExtension.shared.closeDocument(file: self.completionFile, latex: self.texTheme != nil)
+            }
+        }
+        completion.citationAccepted = { [weak self, weak view] in
+            guard let self, let view else { return }
+            self.citationContinuation = (view.string, view.selectedRange())
+            self.scheduleCompletion(explicit: true)
+        }
         view.focusChanged = { [weak self] focused in
             if focused { self?.scheduleMathPreview() } else { self?.mathPreview.clear() }
         }
@@ -94,11 +119,15 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         findState.layoutChanged = { [weak self] in self?.updateFindBar() }
         scroll.contentView.postsBoundsChangedNotifications = true
         scrollObserver = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: scroll.contentView, queue: .main) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.scheduleStyle(); self?.scroll?.verticalRulerView?.needsDisplay = true }
+            Task { @MainActor [weak self] in self?.dismissDraftNotice(); self?.scheduleStyle(); self?.scroll?.verticalRulerView?.needsDisplay = true }
         }
         settingsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in guard let self, let view = self.textView else { return }; self.applyPreferences(view) }
         }
+        networkObserver = Publishers.CombineLatest(AIUsage.shared.$online, NetworkAccessState.shared.$offline)
+            .dropFirst().sink { [weak self] _ in
+                Task { @MainActor [weak self] in self?.refreshWordCompletion() }
+            }
         return scroll
     }
     private func applyPreferences(_ view: NSTextView) {
@@ -123,12 +152,29 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
             NSSpellChecker.shared.automaticallyIdentifiesLanguages = language == "Automatic"
             if language != "Automatic" { NSSpellChecker.shared.setLanguage(language) }
         }
-        assistance.preferencesChanged()
+        let dictionary = EditorDictionary.current.words
+        if dictionary != appliedDictionary {
+            appliedDictionary = dictionary
+            NSSpellChecker.shared.setIgnoredWords(dictionary, inSpellDocumentWithTag: view.spellCheckerDocumentTag)
+            if spellcheck, view.window != nil {
+                let types = NSTextCheckingResult.CheckingType.spelling.union(.grammar).rawValue
+                view.checkText(in: NSRange(location: 0, length: (view.string as NSString).length), types: types, options: [:])
+            }
+        }
+        refreshWordCompletion()
+    }
+
+    private func refreshWordCompletion() {
+        guard assistance.preferencesChanged(), let view = textView,
+              view.window?.firstResponder === view, !findState.visible, !completion.visible else { return }
+        assistance.schedule(view, file: completionFile, latex: texTheme != nil)
     }
     func update(_ source: String, size: CGFloat, serif: Bool, document: String? = nil) {
         guard let view = textView else { return }
         let sameDocument = documentID == document
         if !sameDocument {
+            dismissDraftNotice()
+            citationContinuation = nil
             completionTask?.cancel()
             assistance.cancel()
             writingReview?.dismissSuggestion()
@@ -139,6 +185,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         }
         var needsStyle = !hasStyled
         if view.string != source, !view.hasMarkedText() {
+            citationContinuation = nil
             needsStyle = true
             let selection = sameDocument && texTheme != nil
                 ? EditorProvenance.anchoredSelection(view.selectedRange(), before: view.string, after: source)
@@ -180,13 +227,55 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         if !sameDocument || needsStyle { scheduleMathPreview() }
     }
     func textDidChange(_ notification: Notification) {
+        dismissDraftNotice()
         findState.sourceChanged()
-        guard let view = textView else { return }; fadeFlash(); changed(view.string); scroll?.verticalRulerView?.needsDisplay = true; scheduleStyle(); if !findState.visible { scheduleCompletion(); assistance.schedule(view) }
+        guard let view = textView else { return }
+        if !continuesCitation(in: view) { citationContinuation = nil }
+        fadeFlash(); changed(view.string); scroll?.verticalRulerView?.needsDisplay = true; scheduleStyle(); if !findState.visible { scheduleCompletion(); assistance.schedule(view, file: completionFile, latex: texTheme != nil) }
         scheduleMathPreview()
+    }
+
+    func showRecoveredDraft(_ draft: OverleafDraft.Recovery) {
+        guard documentID == draft.path, let scroll, let view = textView, let window = view.window,
+              window.isKeyWindow, window.firstResponder === view, !view.hasMarkedText() else { return }
+        let selection = NSRange(location: view.selectedRange().location, length: 0)
+        let screen = view.firstRect(forCharacterRange: selection, actualRange: nil)
+        let caret = scroll.convert(window.convertFromScreen(screen), from: nil)
+        var visible = scroll.convert(scroll.contentView.bounds, from: scroll.contentView)
+        if scroll.rulersVisible, let ruler = scroll.verticalRulerView {
+            let rulerEdge = scroll.convert(ruler.bounds, from: ruler).maxX
+            let leading = min(max(visible.minX, rulerEdge), visible.maxX)
+            visible = CGRect(x: leading, y: visible.minY, width: visible.maxX - leading, height: visible.height)
+        }
+        let textOrigin = view.textContainerOrigin.x + (view.textContainer?.lineFragmentPadding ?? 0)
+        let textStart = scroll.convert(CGPoint(x: textOrigin, y: 0), from: view).x
+        let host = NSHostingView(rootView: RecoveredDraftNotice(draft: draft) { [weak view] in
+            (view?.string ?? "", view?.selectedRange().location ?? 0)
+        })
+        guard let frame = Self.draftNoticeFrame(caret: caret, visible: visible, textStart: textStart, size: host.fittingSize) else { return }
+        dismissDraftNotice()
+        host.frame = frame
+        scroll.addSubview(host, positioned: .above, relativeTo: nil)
+        draftNotice = host
+    }
+
+    static func draftNoticeFrame(caret: CGRect, visible: CGRect, textStart: CGFloat, size: CGSize) -> CGRect? {
+        let margin = textStart - visible.minX
+        guard caret.height > 0, visible.intersects(caret.insetBy(dx: -1, dy: 0)),
+              margin >= size.width, size.height <= visible.height else { return nil }
+        let x = visible.minX + (margin - size.width) / 2
+        let y = min(max(caret.midY - size.height / 2, visible.minY), visible.maxY - size.height)
+        return CGRect(origin: CGPoint(x: x, y: y), size: size)
+    }
+
+    func dismissDraftNotice() {
+        draftNotice?.removeFromSuperview()
+        draftNotice = nil
     }
     func textView(_ view: NSTextView, didCheckTextIn range: NSRange, types checkingTypes: NSTextCheckingTypes, options: [NSSpellChecker.OptionKey: Any] = [:], results: [NSTextCheckingResult], orthography: NSOrthography, wordCount: Int) -> [NSTextCheckingResult] {
         let excluded = spellingExclusions(in: view.string)
-        return results.filter { EditorSpellcheck.accepts($0.range, excluded: excluded) }
+        let inProse = results.filter { EditorSpellcheck.accepts($0.range, excluded: excluded) }
+        return EditorDictionary.current.checkingResults(inProse, in: view.string as NSString)
     }
     func spellingExclusions(in source: String) -> [NSRange] {
         if spellingSource != source { spellingSource = source; spellingExcluded = EditorSpellcheck.excluded(source) }
@@ -210,6 +299,8 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         apply(.init(range: range, text: replacement, selection: NSRange(location: range.location + (replacement as NSString).length, length: 0)), name: "Writing suggestion")
     }
     func suspend() {
+        dismissDraftNotice()
+        citationContinuation = nil
         completionTask?.cancel()
         completionTask = nil
         styling?.cancel()
@@ -223,9 +314,11 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         spellingSource = ""
         spellingExcluded = []
         changed = { _ in }
+        if CopilotExtension.enabled { CopilotExtension.shared.closeDocument(file: completionFile, latex: texTheme != nil) }
     }
     func pasteMarkdown() { (textView as? MarkdownSourceTextView)?.pasteMarkdown(nil) }
     func textViewDidChangeSelection(_ notification: Notification) {
+        if let view = textView, !continuesCitation(in: view) { citationContinuation = nil }
         completion.dismiss(); if focusMode { scheduleStyle() }; if let view = textView { assistance.selectionChanged(view) }
         scheduleMathPreview()
     }
@@ -237,6 +330,11 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         guard equationPreviewEnabled, let document = mathDocument, let view = textView else { return }
         mathPreview.schedule(in: view, document: document)
     }
+    private func continuesCitation(in view: NSTextView) -> Bool {
+        guard let citationContinuation else { return false }
+        return citationContinuation.source == view.string && citationContinuation.selection == view.selectedRange()
+    }
+
     private func scheduleCompletion(explicit: Bool = false) {
         completionTask?.cancel()
         completionTask = Task { @MainActor [weak self] in
@@ -244,8 +342,10 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
             guard !Task.isCancelled, let self, let view = self.textView,
                   view.window?.firstResponder === view, !view.hasMarkedText() else { return }
             let source = view.string, selection = view.selectedRange()
-            let custom = self.texTheme == nil ? nil : await self.citationCompletion?(source, selection)
-            guard !Task.isCancelled, view.string == source, view.selectedRange() == selection else { return }
+            let appending = self.continuesCitation(in: view)
+            let custom = self.texTheme == nil ? nil : await self.citationCompletion?(source, selection, appending)
+            guard !Task.isCancelled, view.string == source, view.selectedRange() == selection,
+                  !appending || self.continuesCitation(in: view) else { return }
             if self.texTheme != nil, ReferenceCitationCompletion.prefix(source, selection: selection) != nil, custom == nil { self.completion.dismiss(); return }
             self.completion.show(in: view, tex: self.texTheme != nil, custom: custom, prepare: self.prepareCitation, failure: self.citationFailure, explicit: explicit)
             if self.completion.visible { self.assistance.cancel() }
@@ -343,7 +443,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         if findState.visible {
             let host = findHost ?? NSHostingView(rootView: EditorFindBar(state: findState))
             host.sizingOptions = []
-            host.frame = NSRect(x: 0, y: 0, width: scroll.bounds.width, height: 41 + (findState.showsReplace ? 36 : 0) + (findState.error == nil ? 0 : 24))
+            host.frame = NSRect(x: 0, y: 0, width: scroll.bounds.width, height: 40 + (findState.showsReplace ? 36 : 0) + (findState.error == nil ? 0 : 24))
             host.autoresizingMask = [.width]
             findHost = host; scroll.findBarView = host; scroll.isFindBarVisible = true
             scroll.findBarViewDidChangeHeight()
@@ -372,6 +472,23 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         view.setSelectedRange(range); view.scrollRangeToVisible(range); view.window?.makeFirstResponder(view)
     }
     func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
+        if texTheme != nil, !textView.hasMarkedText(), affectedCharRange == textView.selectedRange(),
+           continuesCitation(in: textView), let replacementString,
+           textView.undoManager?.isUndoing != true, textView.undoManager?.isRedoing != true {
+            citationContinuation = nil
+            if replacementString == "}" {
+                completionTask?.cancel()
+                textView.setSelectedRange(NSRange(location: affectedCharRange.location + 1, length: 0))
+                return false
+            }
+            if replacementString == "," || replacementString.first.map({ ReferenceBibTeX.validToken(String($0)) }) == true {
+                let insertion = ", " + (replacementString == "," ? "" : replacementString)
+                apply(.init(range: affectedCharRange, text: insertion,
+                            selection: NSRange(location: affectedCharRange.location + insertion.utf16.count, length: 0)),
+                      name: "Continue Citation")
+                return false
+            }
+        }
         if texTheme != nil, !pairing, !textView.hasMarkedText(), replacementString == "}",
            let change = EditorCompletion.closeEnvironment(textView.string, selection: affectedCharRange) {
             pairing = true; defer { pairing = false }; apply(change, name: "Complete Environment"); return false
@@ -735,12 +852,14 @@ struct MarkdownEditor: NSViewRepresentable {
     let serif: Bool
     var texTheme: TeXEditorTheme? = nil
     var documentID: String? = nil
+    var completionFile: URL? = nil
     var externalRanges: [NSRange] = []
     var showExternalEdits = false
     var writingReview: EditorWritingReview? = nil
     func makeNSView(context: Context) -> NSScrollView { controller.makeView() }
     func updateNSView(_ view: NSScrollView, context: Context) {
         controller.texTheme = texTheme
+        controller.completionFile = completionFile
         controller.writingReview = writingReview
         controller.externalRanges = externalRanges; controller.showExternalEdits = showExternalEdits
         let binding = _source

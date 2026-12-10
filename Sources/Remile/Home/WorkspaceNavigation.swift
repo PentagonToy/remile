@@ -2,6 +2,7 @@ import SwiftUI
 
 /// The same destinations remain available above libraries and open documents.
 struct WorkspaceNavigation: View {
+    @Environment(\.colorSchemeContrast) private var contrast
     @ObservedObject var model: HomeModel
     @ObservedObject private var overleaf: OverleafLibrary
     @ObservedObject private var libraryReader: ReadingSession
@@ -20,22 +21,25 @@ struct WorkspaceNavigation: View {
         .padding(.horizontal, 12).padding(.vertical, 4)
         .background(RemileStyle.sidebar)
         .overlay(alignment: .bottom) {
-            Rectangle().fill(RemileStyle.ink.opacity(0.13)).frame(height: 1)
+            if contrast == .increased {
+                Rectangle().fill(RemileStyle.divider(contrast)).frame(height: 1)
+            }
         }
         .accessibilityElement(children: .contain).accessibilityLabel("Workspaces")
     }
 
     private func bar(showsDocumentLabels: Bool) -> some View {
-        HStack(spacing: 4) {
+        let showsOverleafEditor = model.showsEditor && model.overleafProject != nil
+        return HStack(spacing: 4) {
             destination(.home, "Home", symbol: "house")
             destination(.search, "Search", symbol: "magnifyingglass").tourTarget("search")
             destination(.reference, "Reference", symbol: "books.vertical").tourTarget("reference")
-            item("Overleaf", selected: overleaf.browsing, action: model.showOverleaf) { OverleafMark() }.tourTarget("overleaf")
+            item("Overleaf", selected: overleaf.browsing || showsOverleafEditor, action: model.showOverleaf) { OverleafMark() }.tourTarget("overleaf")
             destination(.extensions, "Extensions", symbol: "puzzlepiece.extension", showsLabel: showsDocumentLabels)
             Spacer(minLength: 8)
             if model.hasEditor {
                 item(model.texProject == nil ? (model.writer == nil ? "Document" : "Writer") : "Editor",
-                     showsLabel: showsDocumentLabels, selected: model.showsEditor, action: model.resumeEditor) {
+                     showsLabel: showsDocumentLabels, selected: model.showsEditor && !showsOverleafEditor, action: model.resumeEditor) {
                     SymbolIcon(systemName: "square.and.pencil")
                 }
                 .accessibilityIdentifier("workspace.editor")
@@ -63,11 +67,11 @@ struct WorkspaceNavigation: View {
                                   action: @escaping () -> Void, @ViewBuilder icon: () -> Icon) -> some View {
         Button(action: action) {
             HStack(spacing: 5) {
-                icon().frame(width: RemileControl.iconSlot)
+                icon().frame(width: RemileControl.iconSlot).foregroundStyle(selected ? RemileStyle.accent : RemileStyle.ink)
                 if showsLabel { Text(title).lineLimit(1) }
             }
             .font(RemileType.control.weight(selected ? .semibold : .regular))
-            .foregroundStyle(selected ? RemileStyle.accent : RemileStyle.ink)
+            .foregroundStyle(RemileStyle.ink)
             .padding(.horizontal, showsLabel ? 6 : 4)
             .frame(minWidth: RemileControl.toolHit, minHeight: 34)
             .background(selected ? RemileStyle.accent.opacity(0.13) : .clear,

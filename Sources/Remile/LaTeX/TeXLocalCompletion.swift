@@ -94,20 +94,12 @@ actor TeXLocalCompletion {
             for template in Self.packageCommands[package] ?? [] { add(template, detail: package + " package") }
         }
         guard !matches.isEmpty else { return nil }
-        let exact = matches[Substring(prefix)]
-        let projectItems = matches.values.filter { $0.template != exact?.template }
-            .sorted { $0.template < $1.template }.prefix(12)
         let generic = EditorCompletion.context(source, selection: selection, tex: true)?.items ?? []
         let remaining = generic.filter { matches[EditorCompletion.commandName($0.label)] == nil }
-        var items: [EditorCompletion.Item] = []
-        if let exact, exact.template != prefix {
-            items.append(EditorCompletion.commandItem(exact.template, text: text, cursor: selection.location, detail: exact.detail))
-        }
-        items.append(contentsOf: remaining.prefix { EditorCompletion.commandName($0.label) == prefix })
-        items.append(contentsOf: projectItems.map {
+        let projectItems = matches.values.filter { $0.template != prefix }.map {
             EditorCompletion.commandItem($0.template, text: text, cursor: selection.location, detail: $0.detail)
-        })
-        items.append(contentsOf: remaining.drop { EditorCompletion.commandName($0.label) == prefix })
+        }
+        let items = EditorCompletion.orderedCommands(projectItems + remaining, matching: prefix)
         return items.isEmpty ? nil : .init(range: range, items: Array(items.prefix(12)))
     }
     private static func fileContext(_ command: String, prefix: String, text: NSString, cursor: Int, paths: [String]) -> EditorCompletion.Context? {

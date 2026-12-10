@@ -112,8 +112,7 @@ struct OverleafReviewPanel: View {
                                     if let author = change.author { Text(author).fontWeight(.semibold) }
                                     if let timestamp = change.timestamp { date(timestamp) }
                                     location(change.anchor, highlight: .change, selection: "change:" + change.id)
-                                    Divider().opacity(0.4)
-                                    Text(change.text).strikethrough(!change.insertion, color: RemileStyle.deletion)
+                                    Text(change.text).strikethrough(!change.insertion, color: RemileStyle.deletion).padding(.top, 4)
                                 }.font(RemileType.caption).padding(12).frame(maxWidth: .infinity, alignment: .leading)
                                     .background(
                                         RemileStyle.success.opacity(0.07), in: RoundedRectangle(cornerRadius: 10)
@@ -145,8 +144,7 @@ struct OverleafReviewPanel: View {
                                             {
                                                 location(anchor, highlight: .comment, selection: "thread:" + thread.id)
                                             }
-                                            Divider().opacity(0.4)
-                                            Text(message.text)
+                                            Text(message.text).padding(.top, 4)
                                         }
                                     }
                                 }.font(RemileType.caption).padding(12).frame(maxWidth: .infinity, alignment: .leading)

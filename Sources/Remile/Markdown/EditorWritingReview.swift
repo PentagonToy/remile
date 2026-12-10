@@ -7,6 +7,7 @@ import AppKit
         let source: String
         let enabled: Bool
         let language: String
+        let dictionary: String
     }
     struct Issue: Identifiable { let range: NSRange; let message: String; var replacement: String?; var alternatives: [String] = []; var id: Int { range.location } }
     @Published var issues: [Issue] = []
@@ -33,7 +34,10 @@ import AppKit
             Task { @MainActor in
                 guard let self, self.generation == token, let editor else { return }
                 var issues: [Issue] = []
-                for result in results.prefix(100) where EditorSpellcheck.accepts(result.range, excluded: excluded) {
+                let dictionary = EditorDictionary.current
+                let original = source as NSString
+                for result in dictionary.checkingResults(Array(results.prefix(100)), in: original)
+                    where EditorSpellcheck.accepts(result.range, excluded: excluded) {
                     if result.resultType == .spelling {
                         let choices = NSSpellChecker.shared.guesses(forWordRange: result.range, in: source, language: language == "Automatic" ? nil : language, inSpellDocumentWithTag: tag) ?? []
                         issues.append(.init(range: result.range, message: "Spelling", replacement: choices.first, alternatives: Array(choices.prefix(3))))
@@ -46,7 +50,8 @@ import AppKit
                         }
                     }
                 }
-                for range in EditorSpellcheck.sentenceOpenings(source) where !issues.contains(where: { NSIntersectionRange($0.range, range).length > 0 }) {
+                for range in EditorSpellcheck.sentenceOpenings(source) where !dictionary.protects(range, in: original)
+                    && !issues.contains(where: { NSIntersectionRange($0.range, range).length > 0 }) {
                     let word = (source as NSString).substring(with: range)
                     issues.append(.init(range: range, message: "Grammar", replacement: word.prefix(1).uppercased() + word.dropFirst()))
                 }
@@ -57,12 +62,19 @@ import AppKit
         }
     }
     func dismissSuggestion() { proofreadingTask?.cancel(); proofreadingTask = nil; suggestion?.close(); suggestion = nil }
+    func pauseChecking() {
+        generation = UUID()
+        if checking { checking = false }
+        dismissSuggestion()
+    }
     func suggestSpelling(_ range: NSRange, in view: NSTextView, editor: MarkdownEditorController) -> Bool {
         guard view.isEditable, editor.spellingEnabled, !view.hasMarkedText(),
               range.location != NSNotFound, (1...128).contains(range.length) else { return false }
         let expected = view.string, source = expected as NSString
         guard NSMaxRange(range) <= source.length,
-              EditorSpellcheck.accepts(range, excluded: editor.spellingExclusions(in: expected)) else { return false }
+              EditorSpellcheck.accepts(range, excluded: editor.spellingExclusions(in: expected)),
+              !EditorDictionary.current.protects(range, in: source),
+              let word = EditorDictionary.term(source.substring(with: range)) else { return false }
         let setting = UserDefaults.standard.string(forKey: "editor.language") ?? "Automatic"
         let language = setting == "Automatic" ? nil : setting
         let checker = NSSpellChecker.shared, tag = view.spellCheckerDocumentTag
@@ -80,10 +92,15 @@ import AppKit
             guard misspelling == selection else { return false }
             choices = Array((checker.guesses(forWordRange: selection, in: text, language: language, inSpellDocumentWithTag: tag) ?? []).prefix(3))
         }
-        guard !choices.isEmpty else { return false }
         dismissSuggestion()
         let state = WritingWordState(); state.title = "Spelling"; state.choices = choices
-        return showSuggestion(state, range: range, in: view, editor: editor) != nil
+        return showSuggestion(state, range: range, in: view, editor: editor, addToDictionary: { [weak self, weak view] in
+            guard let view, view.isEditable, view.string == expected,
+                  EditorDictionary.current.adding(word) != nil else { return }
+            EditorDictionaryStore.shared.change(word)
+            view.setSpellingState(0, range: range)
+            self?.dismissSuggestion()
+        }) != nil
     }
 
     func proofread(_ range: NSRange, in view: NSTextView, editor: MarkdownEditorController) {
@@ -111,7 +128,8 @@ import AppKit
         }
     }
 
-    private func showSuggestion(_ state: WritingWordState, range: NSRange, in view: NSTextView, editor: MarkdownEditorController) -> NSPopover? {
+    private func showSuggestion(_ state: WritingWordState, range: NSRange, in view: NSTextView, editor: MarkdownEditorController,
+                                addToDictionary: (() -> Void)? = nil) -> NSPopover? {
         guard let layout = view.layoutManager, let container = view.textContainer, view.window != nil else { return nil }
         var anchor = layout.boundingRect(forGlyphRange: layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil), in: container)
         anchor.origin.x += view.textContainerOrigin.x; anchor.origin.y += view.textContainerOrigin.y
@@ -119,7 +137,7 @@ import AppKit
         guard !anchor.isEmpty else { return nil }
         let expected = view.string
         let popover = NSPopover(); popover.behavior = .transient
-        popover.contentViewController = NSHostingController(rootView: WritingWordSuggestion(state: state) { [weak self, weak editor, weak view] replacement in
+        popover.contentViewController = NSHostingController(rootView: WritingWordSuggestion(state: state, addToDictionary: addToDictionary) { [weak self, weak editor, weak view] replacement in
             if view?.isEditable == true { editor?.replaceWritingIssue(range, with: replacement, source: expected) }
             self?.dismissSuggestion()
         })
@@ -194,14 +212,27 @@ struct EditorWritingReviewButton: View {
 }
 private struct WritingWordSuggestion: View {
     @ObservedObject var state: WritingWordState
+    @Environment(\.colorSchemeContrast) private var contrast
+    let addToDictionary: (() -> Void)?
     let apply: (String) -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(state.title).font(RemileType.caption).foregroundStyle(.secondary)
             if state.loading { ProgressView().controlSize(.small).accessibilityLabel("Finding writing suggestions") }
-            else if state.choices.isEmpty { Text(state.detail ?? "No suggestions").font(RemileType.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+            else if state.choices.isEmpty && addToDictionary == nil { Text(state.detail ?? "No suggestions").font(RemileType.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             ForEach(Array(state.choices.enumerated()), id: \.offset) { _, choice in
                 Button { apply(choice) } label: { Text(choice).font(RemileType.callout.weight(.medium)).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()) }.buttonStyle(.plain)
+            }
+            if let addToDictionary {
+                if !state.choices.isEmpty {
+                    Rectangle().fill(RemileStyle.divider(contrast)).frame(height: 1).accessibilityHidden(true)
+                }
+                Button(action: addToDictionary) {
+                    SymbolLabel("Add to Dictionary", systemImage: "text.book.closed")
+                        .labelStyle(SymbolLabelStyle())
+                }
+                .buttonStyle(RemileActionStyle(emphasis: .quiet))
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }.padding(14).frame(width: state.width).background(RemileStyle.background)
     }

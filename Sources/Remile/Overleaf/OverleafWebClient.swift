@@ -2,7 +2,6 @@ import Foundation
 import WebKit
 
 /// Read-only HTTP requests reuse only remile.'s own signed-in account store.
-/// No editor page or collaboration socket is opened.
 @MainActor enum OverleafWebClient {
     private static var webTransport = Set<UUID>()
     private static func webRequest(_ url: URL, profile: UUID, document: Bool = false) async throws -> Data {
@@ -95,8 +94,8 @@ import WebKit
         request.setValue("https://www.overleaf.com/", forHTTPHeaderField: "Referer")
         let config = URLSessionConfiguration.ephemeral; config.httpCookieStorage = nil; config.urlCache = nil
         let session = URLSession(configuration: config, delegate: RedirectPolicy(), delegateQueue: nil)
-        let lease = try NetworkAccess.gate.watch(session); defer { NetworkAccess.gate.release(lease) }
         defer { session.invalidateAndCancel() }
+        let lease = try NetworkAccess.gate.watch(session); defer { NetworkAccess.gate.release(lease) }
         let bytes: Data, response: URLResponse
         do { (bytes, response) = try await session.data(for: request) }
         catch let error as URLError where error.code == .badServerResponse {

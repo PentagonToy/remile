@@ -7,7 +7,7 @@ struct ReaderThemeButton: View {
     var body: some View {
         Button { selection = scheme == .dark ? ReaderAppearance.light.rawValue : ReaderAppearance.dark.rawValue } label: {
             SymbolIcon(systemName: scheme == .dark ? "sun.max" : "moon")
-                .font(.system(size: 16)).frame(width: RemileControl.toolHit, height: RemileControl.toolHit).contentShape(Rectangle())
+                .frame(width: RemileControl.toolHit, height: RemileControl.toolHit).contentShape(Rectangle())
         }.buttonStyle(RemileCompactToolStyle()).accessibilityLabel(scheme == .dark ? "Switch to light theme" : "Switch to dark theme")
             .accessibilityValue(selection).remileHelp(scheme == .dark ? "Switch to light theme · System is available in Settings" : "Switch to dark theme · System is available in Settings")
     }

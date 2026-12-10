@@ -24,7 +24,10 @@ import UniformTypeIdentifiers
     private var recognitionTask: Task<Void, Never>?
     private var recognitionGeneration = UUID()
     private var networkObserver: NSObjectProtocol?
-    let recognitionLookup: @Sendable (ReferenceRecord) async throws -> ReferenceRecord
+    private let customRecognitionLookup: (@Sendable (ReferenceRecord) async throws -> ReferenceRecord)?
+    var recognitionLookup: @Sendable (ReferenceRecord) async throws -> ReferenceRecord {
+        customRecognitionLookup ?? { try await ReferencePaperLookup.metadata(for: $0) }
+    }
     private var reloadRequested = false
     private var pendingEdits: [() -> Void] = []
     private(set) var duplicates: [UUID: [UUID]] = [:]
@@ -40,8 +43,8 @@ import UniformTypeIdentifiers
     private var loadedVersion: ReferenceRepository.Version?
     func sort(by column: ReferenceColumn) { cachedItems = nil; sorting.select(column) }
     private let history = ReferenceRepository.History()
-    init(repository: ReferenceRepository = ReferenceRepository(), recognitionLookup: @escaping @Sendable (ReferenceRecord) async throws -> ReferenceRecord = ReferencePaperLookup.metadata) {
-        self.repository = repository.recordingHistory(history); self.recognitionLookup = recognitionLookup
+    init(repository: ReferenceRepository = ReferenceRepository(), recognitionLookup: (@Sendable (ReferenceRecord) async throws -> ReferenceRecord)? = nil) {
+        self.repository = repository.recordingHistory(history); self.customRecognitionLookup = recognitionLookup
         networkObserver = NotificationCenter.default.addObserver(forName: NetworkAccessGate.changed, object: NetworkAccess.gate, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { if NetworkAccess.offline { self?.cancelRecognition() } }
         }
@@ -267,6 +270,13 @@ import UniformTypeIdentifiers
     func importFiles(_ urls: [URL], target: ReferenceRecord? = nil, libraryID: UUID? = nil, matchingExisting: Bool = false, onImported: @escaping (Bool) -> Void = { _ in }) {
         guard !busy else { onImported(false); return }
         let library = libraryID ?? destinationLibrary
+        if target == nil {
+            let lookup = customRecognitionLookup
+            perform(completion: { onImported(true) }, failure: { onImported(false) }) { repository in
+                try await ReferenceRecognition.importFiles(urls, repository: repository, library: library, matchingExisting: matchingExisting, lookup: lookup).first?.id
+            }
+            return
+        }
         let receipt = ReferenceRecognition.Receipt()
         perform(completion: { [weak self] in
             onImported(true)
@@ -318,7 +328,7 @@ import UniformTypeIdentifiers
     }
     func applyCleanup(_ changes: [ReferenceCleanup.Change], completion: @escaping () -> Void) { perform(completion: completion, selectResult: false) { try $0.applyCleanup(changes); return nil } }
     func regenerate(_ record: ReferenceRecord? = nil) {
-        let rule = ReferenceKeyRule.current
+        let rule = repository.citationKeyRule
         let library: UUID? = record?.library ?? (selectedLibrary == ReferenceLibrary.allID ? nil : selectedLibrary)
         perform { _ = try $0.regenerate(id: record?.id, expected: record?.revision, libraryID: library, rule: rule); return record?.id }
     }

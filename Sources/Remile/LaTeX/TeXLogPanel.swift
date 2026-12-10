@@ -30,7 +30,7 @@ struct TeXLogPanel: View {
         let all = TeXDiagnostics.displayed(project.diagnostics)
         let grouped = Dictionary(grouping: all, by: \.severity)
         let entries = tab.severity.map { grouped[$0] ?? [] } ?? all
-        let firstErrorID = TeXDiagnostics.primaryError(all)?.id
+        let firstError = TeXDiagnostics.primaryError(all)
         VStack(spacing: 0) {
             if project.setupIssue != nil || !TeXConfiguration.current.missingTools(buffers: project.buffers).isEmpty {
                 HStack {
@@ -42,14 +42,11 @@ struct TeXLogPanel: View {
                     Button("TeX setup") { project.setupNeeded = true }.remileHelp("View missing tools and packages")
                 }.padding(.horizontal, 10).padding(.top, 8)
             }
-            if project.pdf != nil && !project.outputCurrent && !project.compiling && !project.log.isEmpty {
-                Text("Previous build · recompile changes").font(RemileType.caption).foregroundStyle(RemileStyle.warning).padding(.top, 8)
-            }
+            if !project.compiling, !project.log.isEmpty || !all.isEmpty { buildStatus(firstError: firstError) }
             if project.submissionCheck {
                 Text("LaTeX only · 3 passes · no .bib/.bbl or BibTeX/Biber").font(RemileType.small).foregroundStyle(.secondary).padding(.top, 10)
             }
             filters(total: all.count, grouped: grouped).padding(10)
-            Divider()
             if tab == .terminal {
                 ScrollView {
                     Text(project.log.isEmpty ? "No compilation yet" : project.log)
@@ -64,14 +61,40 @@ struct TeXLogPanel: View {
                                 .foregroundStyle(.secondary).padding(16)
                         }
                         ForEach(entries) { entry in
-                            TeXDiagnosticRow(project: project, entry: entry, checkFirst: entry.id == firstErrorID)
+                            TeXDiagnosticRow(project: project, entry: entry, checkFirst: entry.id == firstError?.id) { tab = .terminal }
                         }
                     }.padding(10)
                 }
             }
         }.font(RemileType.control).background(RemileStyle.sidebar)
-            .onAppear { if project.compileFailed { tab = .errors } }
-            .onChange(of: project.compileFailed) { if project.compileFailed { tab = .errors } }
+            .onAppear { selectFailureTab() }
+            .onChange(of: project.compileFailed) { selectFailureTab() }
+    }
+
+    private func selectFailureTab() {
+        if project.compileFailed {
+            tab = project.diagnostics.contains { $0.severity == .error } ? .errors : .terminal
+        }
+    }
+
+    @ViewBuilder private func buildStatus(firstError: TeXDiagnostic?) -> some View {
+        if project.diagnosticsAreStale || project.compileFailed || project.outputCurrent {
+            HStack(spacing: RemileControl.spacing) {
+                if project.diagnosticsAreStale {
+                    Text("Source changed since this build").foregroundStyle(RemileStyle.warning)
+                    Spacer()
+                    Button("Recompile") { project.compile(submissionCheck: project.submissionCheck) }
+                } else if project.compileFailed {
+                    Text(firstError == nil ? (project.message ?? "Build failed") : "Build failed")
+                        .foregroundStyle(RemileStyle.warning)
+                    Spacer()
+                    if firstError == nil || firstError?.isBuildSummary == true { Button("Open Terminal") { tab = .terminal } }
+                } else {
+                    Text("Build succeeded").foregroundStyle(RemileStyle.success)
+                    Spacer()
+                }
+            }.font(RemileType.caption).padding(.horizontal, 10).padding(.top, 8)
+        }
     }
 
     private func filters(total: Int, grouped: [TeXDiagnostic.Severity: [TeXDiagnostic]]) -> some View {
@@ -94,6 +117,7 @@ private struct TeXDiagnosticRow: View {
     @ObservedObject var project: TeXProject
     let entry: TeXDiagnostic
     let checkFirst: Bool
+    let openLog: () -> Void
     @ObservedObject private var usage = AIUsage.shared
     @AppStorage("assistant.provider") private var provider = "Apple Intelligence"
     @State private var showingAdvice = false
@@ -112,18 +136,19 @@ private struct TeXDiagnosticRow: View {
         HStack(spacing: RemileControl.spacing) {
             summary(file: location?.file)
                 .accessibilityElement(children: .combine)
-            if location != nil {
+            if location != nil && !project.diagnosticsAreStale {
                 Button { project.reveal(entry) } label: {
                     SymbolIcon(systemName: "scope").foregroundStyle(RemileStyle.ink)
                 }.buttonStyle(RemileToolStyle()).accessibilityLabel(jumpLabel).remileHelp(jumpLabel)
             }
-            if entry.severity != .info && !entry.isBuildSummary {
+            if entry.severity == .error, !entry.isBuildSummary, !project.diagnosticsAreStale,
+               project.setupIssue == nil, !project.log.isEmpty {
                 Button { showingAdvice = true } label: {
                     GPTMark().frame(width: RemileControl.iconSlot, height: RemileControl.iconSlot)
                 }.buttonStyle(RemileToolStyle()).accessibilityLabel("Suggest a fix with ChatGPT")
                     .disabled(project.compiling || usage.active || usage.reason != nil || provider == "Off")
-                    .remileHelp(provider == "Off" ? "AI off" : usage.reason ?? "Suggest a fix with ChatGPT")
-                    .popover(isPresented: $showingAdvice, arrowEdge: .leading) { TeXChatGPTReview(project: project, diagnostic: entry) }
+                    .remileHelp(provider == "Off" ? "AI off" : usage.reason ?? "Send the source and build error to ChatGPT")
+                    .popover(isPresented: $showingAdvice, arrowEdge: .leading) { TeXChatGPTReview(project: project, diagnostic: entry, openLog: openLog) }
             }
         }.padding(.horizontal, 10).padding(.vertical, 8)
             .background(RemileStyle.surface, in: RoundedRectangle(cornerRadius: RemileRadius.control))
@@ -136,6 +161,10 @@ private struct TeXDiagnosticRow: View {
             VStack(alignment: .leading, spacing: 4) {
                 if checkFirst { Text("Check first").font(RemileType.caption.weight(.semibold)).foregroundStyle(RemileStyle.accent) }
                 Text(entry.displayMessage).font(RemileType.callout).fixedSize(horizontal: false, vertical: true)
+                if let guidance = entry.localGuidance {
+                    Text(guidance).font(RemileType.small).foregroundStyle(RemileStyle.secondaryInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if let file = file ?? entry.file.map({ ($0 as NSString).lastPathComponent }) {
                     Text(file + (entry.line.map { ":\($0)" } ?? ""))
                         .font(RemileType.small).foregroundStyle(RemileStyle.secondaryInk)

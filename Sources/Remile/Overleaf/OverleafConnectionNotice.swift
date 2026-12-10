@@ -9,14 +9,14 @@ struct OverleafConnectionNotice: View {
     var body: some View {
         VStack(alignment: .leading, spacing: RemileControl.rowSpacing * 2) {
             Text("Connect to Overleaf?").font(RemileType.heading)
-            Text("remile. is independent of Overleaf. Projects sync through Overleaf’s Git integration.")
-            Text("Git requires eligible project access. Git updates can move or remove Overleaf comments and tracked changes.")
+            Text("remile is independent of Overleaf. Sync requires Git access.")
+            Text("Git sync can move or remove comments and tracked changes.")
             HStack {
                 ExternalLink("Overleaf terms", destination: URL(string: "https://www.overleaf.com/legal")!)
                     .font(RemileType.caption).foregroundStyle(RemileStyle.accent)
                 Spacer()
-                Button("Disagree", action: disagree).keyboardShortcut(.cancelAction)
-                Button("Agree", action: agree).keyboardShortcut(.defaultAction)
+                Button("Cancel", action: disagree).keyboardShortcut(.cancelAction)
+                Button("Connect", action: agree).keyboardShortcut(.defaultAction)
             }
         }.fixedSize(horizontal: false, vertical: true).padding(RemileControl.rowSpacing * 2)
             .frame(width: 440).background(RemileStyle.background).tint(RemileStyle.accent)

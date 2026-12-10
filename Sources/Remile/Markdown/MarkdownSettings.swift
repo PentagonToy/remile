@@ -15,6 +15,7 @@ struct MarkdownSettingsForm: View {
                 RemileSettingsStepper(title: "Source text", value: $size, range: 11...32, formatted: "\(Int(size)) pt")
                 Toggle("Line numbers", isOn: $numbers)
                 Toggle("Check spelling and grammar", isOn: $spelling)
+                EditorDictionaryRow()
                 Toggle("Pair brackets and math delimiters", isOn: $autoPair)
             }
             Section("Preview") {

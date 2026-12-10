@@ -62,7 +62,8 @@ final class StorageLocationsTests: XCTestCase {
 
         try StoragePaths.scheduleReference(library, opening: true, defaults: defaults)
         try StoragePaths.applyPendingReference(defaults: defaults)
-        XCTAssertTrue(StoragePaths.isReadOnly(library, defaults: defaults))
+        XCTAssertFalse(StoragePaths.isReadOnly(library, defaults: defaults))
+        defaults.set(library.path, forKey: StoragePaths.readOnlyPreference)
         XCTAssertEqual(StorageLocation.root(defaults: defaults).path, second.path)
 
         try StoragePaths.scheduleFolder(directory, opening: false, defaults: defaults)
@@ -106,7 +107,7 @@ final class StorageLocationsTests: XCTestCase {
         XCTAssertNotNil(defaults.data(forKey: StoragePaths.pendingFolder))
         try StoragePaths.applyPendingFolder(defaults: defaults)
         XCTAssertEqual(StoragePaths.reference(defaults: defaults), library.resolvingSymlinksInPath())
-        XCTAssertTrue(StoragePaths.isReadOnly(StoragePaths.reference(defaults: defaults), defaults: defaults))
+        XCTAssertFalse(StoragePaths.isReadOnly(StoragePaths.reference(defaults: defaults), defaults: defaults))
     }
 
     func testICloudConnectsExistingStorageWithoutWaitingForRelaunch() throws {
@@ -123,12 +124,11 @@ final class StorageLocationsTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        XCTAssertTrue(StorageFolderPicker.shouldOfferSetup(defaults: defaults))
         try StoragePaths.useICloudDrive(root, defaults: defaults)
-        XCTAssertFalse(StorageFolderPicker.shouldOfferSetup(defaults: defaults))
         XCTAssertNil(defaults.data(forKey: StoragePaths.pendingFolder))
         try StoragePaths.useICloudDrive(root, defaults: defaults)
         XCTAssertEqual(StoragePaths.reference(defaults: defaults), library.resolvingSymlinksInPath())
+        XCTAssertFalse(StoragePaths.isReadOnly(StoragePaths.reference(defaults: defaults), defaults: defaults))
         XCTAssertFalse(FileManager.default.fileExists(atPath: shared.appendingPathComponent("Search").path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: shared.appendingPathComponent("Documents").path))
     }
@@ -162,7 +162,7 @@ final class StorageLocationsTests: XCTestCase {
         XCTAssertNil(defaults.data(forKey: StoragePaths.pendingFolder))
     }
 
-    @MainActor func testStorageSetupRendersBothChoices() throws {
+    @MainActor func testICloudSetupRendersInBothAppearances() throws {
         _ = NSApplication.shared
         for dark in [false, true] {
             let view = NSHostingView(rootView: StorageSetup(iCloud: FileManager.default.temporaryDirectory)

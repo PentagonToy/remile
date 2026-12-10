@@ -71,7 +71,8 @@ final class RemarkableSetupTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         XCTAssertEqual(ExtensionCardLayout.count(for: 480), 1)
         XCTAssertEqual(ExtensionCardLayout.count(for: 760), 2)
-        XCTAssertEqual(ExtensionCardLayout.count(for: 1100), 3)
+        XCTAssertEqual(ExtensionCardLayout.count(for: 839), 2)
+        XCTAssertEqual(ExtensionCardLayout.count(for: 840), 3)
         XCTAssertEqual(ExtensionCardLayout.count(for: 1800), 3)
         for width in [480.0, 760.0, 1100.0] {
             for dark in [false, true] {

@@ -22,10 +22,6 @@ final class RemarkableExtensionModel: ObservableObject {
     private let devices = RemarkableDevices()
     private var credentials = RemarkableCredentialSession()
     private var folder: URL?
-    init() {
-        loadDevices()
-    }
-
     func loadDevices(migrateLegacy: Bool = false) {
         guard !busy else { return }
         let hasLegacy = migrateLegacy ? devices.migrateLegacy() : RemarkableCredentials.exists()
@@ -294,7 +290,14 @@ enum RemarkableExtensionSheet: String, Identifiable {
 }
 
 enum ExtensionCardLayout {
-    static func count(for width: CGFloat) -> Int { max(1, min(3, Int((max(0, width - 72) + 24) / 264))) }
+    static let spacing = RemileControl.rowSpacing * 2
+    static let inset = RemileControl.rowSpacing * 3
+    static let maximumWidth: CGFloat = 1080
+
+    static func count(for width: CGFloat) -> Int {
+        let available = min(maximumWidth, max(0, width - 2 * inset))
+        return max(1, min(3, Int((available + spacing) / (240 + spacing))))
+    }
 }
 
 struct ExtensionsWorkspace: View {
@@ -311,13 +314,17 @@ struct ExtensionsWorkspace: View {
     var body: some View {
         GeometryReader { geometry in
             ScrollView {
-                VStack(alignment: .leading, spacing: RemileControl.rowSpacing * 2) {
-                    Text("Extensions").font(.largeTitle.weight(.semibold))
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: RemileControl.rowSpacing * 2), count: ExtensionCardLayout.count(for: geometry.size.width)), alignment: .leading, spacing: RemileControl.rowSpacing * 2) {
+                VStack(alignment: .leading, spacing: ExtensionCardLayout.spacing) {
+                    Text("Extensions").font(RemileType.windowTitle).accessibilityAddTraits(.isHeader)
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: ExtensionCardLayout.spacing),
+                                             count: ExtensionCardLayout.count(for: geometry.size.width)),
+                              alignment: .leading, spacing: ExtensionCardLayout.spacing) {
                         remarkableCard
                         ZoteroExtensionCard(references: references, showReference: showReference)
-                    }.frame(maxWidth: 1008, alignment: .leading)
-                }.padding(RemileControl.rowSpacing * 3).frame(maxWidth: .infinity, alignment: .leading)
+                        CopilotExtensionCard()
+                    }
+                }.frame(maxWidth: ExtensionCardLayout.maximumWidth)
+                    .padding(ExtensionCardLayout.inset).frame(maxWidth: .infinity)
             }
         }.sheet(item: $sheet) { page in
             switch page {
@@ -344,7 +351,7 @@ struct ExtensionsWorkspace: View {
                 }
             }
             Button("Cancel", role: .cancel) {}
-        } message: { Text("Connection tools will be deleted. Enabling again requires a download. Imported references and PDFs will remain.") }
+        } message: { Text("Enabling again downloads the tools. Your references and PDFs stay.") }
         .alert("Connection tools", isPresented: Binding(get: { setupError != nil }, set: { if !$0 { setupError = nil } })) {
             Button("OK") { setupError = nil }
         } message: { Text(setupError ?? "") }

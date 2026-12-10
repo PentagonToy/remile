@@ -123,8 +123,11 @@ struct ReferenceCleanupReview: View {
         }.padding(14).background(RemileStyle.surface, in: RoundedRectangle(cornerRadius: 7)).disabled(model.busy)
     }
     private func empty(_ text: String) -> some View {
-        VStack(spacing: 10) { SymbolIcon(systemName: "checkmark.circle").foregroundStyle(RemileStyle.accent); Text(text).font(RemileType.callout).foregroundStyle(.secondary) }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        VStack(spacing: 10) {
+            SymbolIcon(systemName: "checkmark.circle", slot: RemileSymbol.emptySlot, pointSize: RemileSymbol.emptySize)
+                .foregroundStyle(RemileStyle.accent).accessibilityHidden(true)
+            Text(text).font(RemileType.callout).foregroundStyle(.secondary)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
     @MainActor private func startLookup(_ records: [ReferenceRecord]) {
         let locals = Dictionary(uniqueKeysWithValues: state.changes.map { ($0.id, $0.after) })

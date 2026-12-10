@@ -23,6 +23,7 @@ struct ReaderSettings: View {
     @AppStorage(ReaderScrolling.preference) private var elasticScrolling = true
     @AppStorage(ReaderAppearance.preference) private var appearance = ReaderAppearance.system.rawValue
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorSchemeContrast) private var contrast
     @ObservedObject private var windows = RemileWindows.shared
     @State private var section = Category.general
     @State private var advanced = AdvancedSection.interface
@@ -35,13 +36,22 @@ struct ReaderSettings: View {
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }.padding(.horizontal, 22).padding(.vertical, 16)
-            Divider()
+                .background(RemileStyle.editorBar)
+                .overlay(alignment: .bottom) {
+                    if contrast == .increased {
+                        Rectangle().fill(RemileStyle.divider(contrast)).frame(height: 1)
+                    }
+                }
             HStack(spacing: 0) {
                 VStack(spacing: 6) {
                     ForEach(Category.allCases, id: \.self) { category($0) }
                     Spacer()
                 }.padding(12).frame(width: 142).background(RemileStyle.sidebar)
-                Divider()
+                    .overlay(alignment: .trailing) {
+                        if contrast == .increased {
+                            Rectangle().fill(RemileStyle.divider(contrast)).frame(width: 1)
+                        }
+                    }
                 VStack(alignment: .leading, spacing: 0) {
                     HStack {
                         Text(section.rawValue).font(RemileType.heading)
@@ -51,7 +61,7 @@ struct ReaderSettings: View {
                                 ForEach(AdvancedSection.allCases, id: \.self) { item in Text(item.rawValue).tag(item) }
                             }.labelsHidden().fixedSize()
                         }
-                    }.padding(.horizontal, 22).padding(.top, 16)
+                    }.padding(.horizontal, 22).padding(.top, 16).padding(.bottom, 8)
                     content
                 }.frame(maxWidth: .infinity, maxHeight: .infinity).background(RemileStyle.background).smoothScrolling()
             }
@@ -64,7 +74,7 @@ struct ReaderSettings: View {
                     NotificationCenter.default.post(name: WorkspaceLayout.didRestoreDefaults, object: nil)
                 }
             } message: {
-                Text("Appearance, layout and editing preferences return to their defaults on this Mac. Your documents, recent files, accounts and storage stay in place.")
+                Text("Resets preferences on this Mac. Your files, accounts and storage stay in place.")
             }
     }
 
@@ -79,6 +89,10 @@ struct ReaderSettings: View {
                         RemileSegmentedControl(title: "Theme", selection: $appearance, options: ReaderAppearance.allCases.map(\.rawValue), label: { $0 })
                             .frame(width: 220)
                     }
+                }
+                Section("Writing") {
+                    EditorLanguageSettings()
+                    EditorDictionaryRow()
                 }
                 Section("Version & updates") { RemileUpdateSettings() }
             }.formStyle(.grouped).scrollContentBackground(.hidden)
@@ -96,7 +110,6 @@ struct ReaderSettings: View {
                         Toggle("Workspace artwork", isOn: $sidebarArtwork)
                         Toggle("Elastic scrolling", isOn: $elasticScrolling)
                     }
-                    Section("Writing") { EditorLanguageSettings() }
                     Section("Preferences") {
                         Button("Restore Default Preferences…") { confirmsDefaultPreferences = true }
                     }
@@ -132,11 +145,9 @@ struct LibrarySearchSettings: View {
             }
             Section("Suggestions") {
                 Toggle("Suggest spelling corrections", isOn: $spellingSuggestions)
-                SettingsHint("Choose a correction when no matches are found.")
             }
             Section("Search scope") {
                 Toggle("Include bibliography matches", isOn: $includeBibliography)
-                SettingsHint("Search detected reference lists as well as the main text.")
             }
         }.formStyle(.grouped).scrollContentBackground(.hidden).font(RemileType.control)
     }

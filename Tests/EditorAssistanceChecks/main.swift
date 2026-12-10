@@ -50,6 +50,15 @@ Task { @MainActor in
  let command = #"\subsub"#
  check(EditorCompletion.context(command, selection: caret(command), tex: true)!.items.contains { $0.insertion == #"\subsubsection{}"# }, "Common section commands are available locally")
  let incomplete = #"\sec{Existing}"#
+ let cite = #"\ci"#
+ let citations = EditorCompletion.context(cite, selection: caret(cite), tex: true)!.items
+ check(Array(citations.prefix(3).map(\.label)) == [#"\cite{}"#, #"\citep{}"#, #"\citet{}"#], "Command names order the base citation command before variants")
+ let sectionQuery = #"\sec"#
+ let definitions = ["main.tex": #"\newcommand{\sectiondetail}[1]{#1}"#]
+ let localSections = await local.context(sectionQuery, selection: caret(sectionQuery), file: "main.tex", paths: [], buffers: definitions)!.items
+ check(localSections.map(\.label) == [#"\section{}"#, #"\sectiondetail{}"#], "Standard and project commands share name ordering")
+ let exactSection = #"\sectiondetail"#
+ check(await local.context(exactSection, selection: caret(exactSection), file: "main.tex", paths: [], buffers: definitions)?.items.first?.insertion == #"\sectiondetail{}"#, "Exact project matches retain their template")
  let section = EditorCompletion.context(incomplete, selection: NSRange(location: 4, length: 0), tex: true)!.items.first { $0.label == #"\section{}"# }!
  check(section.insertion == #"\section"# && section.caret == 9, "Existing arguments are not duplicated by command completion")
  let explicit = #"\p"#

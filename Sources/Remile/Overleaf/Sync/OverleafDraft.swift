@@ -1,0 +1,165 @@
+import Foundation
+
+/// Protect text entered after the last working-copy save, including while Git is running.
+struct OverleafDraft: Codable {
+    struct Recovery: Sendable {
+        let path: String
+        let file: URL
+
+        struct Preview: Sendable {
+            let source: String
+            let change: NSRange?
+        }
+
+        func preview(comparedTo current: String, near caret: Int) throws -> Preview {
+            let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard values.isRegularFile == true, values.isSymbolicLink != true else { throw OverleafSourceFiles.Failure.invalid }
+            let handle = try FileHandle(forReadingFrom: file)
+            defer { try? handle.close() }
+            let data = try handle.read(upToCount: OverleafDraft.textLimit + 1) ?? Data()
+            guard data.count <= OverleafDraft.textLimit, let saved = String(data: data, encoding: .utf8) else {
+                throw OverleafSourceFiles.Failure.invalid
+            }
+            try Task.checkCancellation()
+            var nearest: NSRange?, distance = Int.max, shift = 0
+            var differences: [NSRange] = []
+            let offset = max(0, min(caret, current.utf16.count))
+            let edits = (try? OverleafSourceText.edits(from: current, to: saved)) ?? []
+            for edit in edits {
+                let end = edit.offset + edit.deleted.utf16.count
+                let length = edit.inserted.utf16.count
+                let gap = max(edit.offset - offset, offset - end, 0)
+                if length > 0 {
+                    let range = NSRange(location: edit.offset + shift, length: length)
+                    differences.append(range)
+                    if gap < distance { nearest = range; distance = gap }
+                }
+                shift += length - edit.deleted.utf16.count
+            }
+            guard let nearest else { return Preview(source: saved, change: nil) }
+            let lines = (saved as NSString).lineRange(for: nearest)
+            let related = differences.filter { NSIntersectionRange($0, lines).length > 0 }
+            return Preview(source: saved, change: related.reduce(nearest, NSUnionRange))
+        }
+    }
+    private static let textLimit = 4_000_000
+    private static let recoveryPath = ".git/remile-draft-recovery"
+    let path: String
+    let base: String
+    let text: String
+
+    static func directory(_ root: URL) -> URL { root.appendingPathComponent(".git/remile-drafts") }
+
+    private static func file(_ path: String, root: URL) -> URL {
+        directory(root).appendingPathComponent(SourceDigest.sha256(path) + ".json")
+    }
+
+    static func write(path: String, base: String, text: String, root: URL) throws {
+        if base == text { try remove(path, root: root); return }
+        guard OverleafSourceFiles.validPath(path), text.utf8.count <= textLimit else { throw OverleafSourceFiles.Failure.invalid }
+        let directory = try TeXFileSystem.url(".git/remile-drafts", root: root)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try JSONEncoder().encode(Self(path: path, base: base, text: text)).write(to: file(path, root: root), options: .atomic)
+    }
+
+    static func remove(_ path: String, root: URL) throws {
+        do { try FileManager.default.removeItem(at: file(path, root: root)) }
+        catch let error as CocoaError where error.code == .fileNoSuchFile { }
+    }
+
+    private static func entries(_ root: URL) throws -> [URL] {
+        let dir = try TeXFileSystem.url(".git/remile-drafts", root: root)
+        do {
+            return try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey], options: .skipsHiddenFiles)
+                .filter { $0.pathExtension == "json" }
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile { return [] }
+    }
+
+    static func hasEntries(_ root: URL) throws -> Bool { try !entries(root).isEmpty }
+
+    static func recoveredCopies(_ root: URL) throws -> URL? {
+        let directory = try TeXFileSystem.url(recoveryPath, root: root)
+        do {
+            let copies = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
+            return copies.isEmpty ? nil : directory
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
+    }
+
+    static func keepRecoveryCopy(path: String, text: String, root: URL) throws -> Recovery {
+        guard OverleafSourceFiles.validPath(path), text.utf8.count <= textLimit else { throw OverleafSourceFiles.Failure.invalid }
+        let identity = SourceDigest.sha256(path + "|" + SourceDigest.sha256(text))
+        let directory = try TeXFileSystem.url(recoveryPath + "/" + identity, root: root)
+        let manager = FileManager.default
+        let destination = directory.appendingPathComponent((path as NSString).lastPathComponent)
+        try manager.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let contents = Data(text.utf8)
+        if manager.fileExists(atPath: destination.path) {
+            let values = try destination.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+            guard values.isRegularFile == true, values.isSymbolicLink != true, values.fileSize == contents.count,
+                  try Data(contentsOf: destination) == contents else { throw OverleafSourceFiles.Failure.invalid }
+        } else {
+            try contents.write(to: destination, options: .atomic)
+        }
+        return Recovery(path: path, file: destination)
+    }
+
+    static func restore(_ root: URL) throws -> URL? {
+        for entry in try entries(root) {
+            try Task.checkCancellation()
+            var draft: Self?
+            do {
+                let decoded = try Self.read(entry, root: root)
+                draft = decoded
+                try decoded.apply(root: root)
+                try FileManager.default.removeItem(at: entry)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                try archive(entry, draft: draft, root: root)
+            }
+        }
+        return try recoveredCopies(root)
+    }
+
+    private static func read(_ entry: URL, root: URL) throws -> Self {
+        let attributes = try entry.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
+        guard attributes.isRegularFile == true, attributes.isSymbolicLink != true,
+              (attributes.fileSize ?? Int.max) <= textLimit * 12 + 16_384 else { throw OverleafSourceFiles.Failure.invalid }
+        let draft = try JSONDecoder().decode(Self.self, from: Data(contentsOf: entry))
+        guard OverleafSourceFiles.validPath(draft.path), OverleafSourceFiles.source(draft.path),
+              entry.lastPathComponent == file(draft.path, root: root).lastPathComponent,
+              draft.base.utf8.count <= textLimit, draft.text.utf8.count <= textLimit else {
+            throw OverleafSourceFiles.Failure.invalid
+        }
+        return draft
+    }
+
+    private func apply(root: URL) throws {
+        let target = try TeXFileSystem.url(path, root: root)
+        let targetAttributes = try target.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
+        guard targetAttributes.isRegularFile == true, targetAttributes.isSymbolicLink != true,
+              (targetAttributes.fileSize ?? Int.max) <= Self.textLimit else { throw OverleafSourceFiles.Failure.invalid }
+        let current = try String(contentsOf: target, encoding: .utf8)
+        if current != text {
+            let restored = try OverleafSourceText.merge(base: base, local: text, remote: current)
+            try restored.write(to: target, atomically: true, encoding: .utf8)
+        }
+    }
+
+    private static func archive(_ entry: URL, draft: Self?, root: URL) throws {
+        let directory = try TeXFileSystem.url(recoveryPath + "/" + UUID().uuidString, root: root)
+        let manager = FileManager.default
+        try manager.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        do {
+            try manager.moveItem(at: entry, to: directory.appendingPathComponent("draft.json"))
+        } catch {
+            try? manager.removeItem(at: directory)
+            throw error
+        }
+        if let draft {
+            let name = (draft.path as NSString).lastPathComponent
+            // The original journal remains available if a readable copy cannot be written.
+            try? Data(draft.text.utf8).write(to: directory.appendingPathComponent(name), options: .withoutOverwriting)
+        }
+    }
+}

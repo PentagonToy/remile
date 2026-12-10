@@ -3,6 +3,19 @@ import PDFKit
 @testable import Remile
 
 final class ReferenceMaintenanceTests: XCTestCase {
+    func testAbstractFormattingHidesPublisherHeadingAndIndentation() throws {
+        let body = "Developing accurate models takes time.\n\nOur results are reproducible."
+        let stored = "Abstract\n                  \n                    Developing accurate models takes time.\n \n    Our results are reproducible."
+        let record = ReferenceRecord(fields: ["abstract": stored])
+        XCTAssertEqual(ReferenceMetadata.rows(record).last?.value, body)
+        XCTAssertEqual(record.fields["abstract"], stored)
+        XCTAssertEqual(ReferenceText.abstract("Abstract reasoning helps."), "Abstract reasoning helps.")
+
+        let data = Data(#"{"message":{"title":["A test paper"],"abstract":"<jats:title>Abstract</jats:title><jats:p>Developing accurate models takes time.</jats:p><jats:p>Our results are reproducible.</jats:p>"}}"#.utf8)
+        let fetched = try XCTUnwrap(ReferencePaperLookup.parseCrossref(data, single: true).first)
+        XCTAssertEqual(fetched.fields["abstract"], body)
+    }
+
     @MainActor func testReferenceContextMenuKeepsKeyActionsAtRootAndBuildsFreshMenus() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let workspace = ReferenceWorkspace(model: ReferenceModel(repository: ReferenceRepository(root: root)), goHome: {})

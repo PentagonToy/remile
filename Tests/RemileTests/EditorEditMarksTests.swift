@@ -102,8 +102,8 @@ final class EditorEditMarksTests: XCTestCase {
         XCTAssertNil(store.read(for: root.appendingPathComponent(file)))
         let remote = "% New heading\n" + after + "\nA new conclusion."
         let plan = TeXProject.LiveFileInstall(root: root, editRevision: project.editRevision, fileRevision: project.fileRevision,
-                                              expected: [moved: Data(after.utf8)], result: [moved: Data(remote.utf8)],
-                                              paths: [moved], moved: [:], matchesRemote: true)
+                                              expectedDisk: [moved: Data(after.utf8)], result: [moved: Data(remote.utf8)],
+                                              paths: [moved], moved: [:], matchesRemote: true, recoveredDrafts: [])
         try project.installLiveFiles(plan)
         XCTAssertEqual(project.editRanges(in: moved), [(remote as NSString).range(of: second)])
         let changed = remote.replacingOccurrences(of: "% New heading", with: "% A collaborator added a longer heading")
@@ -111,6 +111,23 @@ final class EditorEditMarksTests: XCTestCase {
         let reopened = try TeXProject(root, historyEnabled: false, editMarkStore: store)
         XCTAssertEqual(reopened.editRanges(in: moved), [(changed as NSString).range(of: second)])
         XCTAssertEqual(reopened.openFiles, ["main.tex"])
+    }
+
+    @MainActor func testReadingSessionChecksDirtyBytesAfterEachEditAndSave() throws {
+        let folder = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("Note.md")
+        try Data("Café".utf8).write(to: url)
+        let reader = ReadingSession()
+        try reader.open(url, recordRecent: false)
+        XCTAssertFalse(reader.dirty)
+        reader.document.content = .markdown("Cafe\u{301}")
+        XCTAssertTrue(reader.dirty)
+        XCTAssertTrue(reader.dirty)
+        XCTAssertTrue(reader.save())
+        XCTAssertFalse(reader.dirty)
+        reader.document.content = .markdown("")
+        XCTAssertTrue(reader.dirty)
     }
 
     @MainActor func testMarkdownSaveAndReopenKeepsUnchangedMarkedText() throws {

@@ -34,6 +34,7 @@ The inspected reference corpus informed interaction design and protocol compatib
 | `ayakaleaf-pro-server-pro`, an Overleaf server reference | AGPL-3.0 | Project-list response fields and separation of live presence from source operations. |
 | `overleaf-textarea-master` | GPL-3.0 | Source-aware prose filtering and editor behaviour. |
 | [autoresearcherUI](https://github.com/Fchaubard/autoresearcherui) | MIT | Explicit review and observable progress. |
+| [Obsidian GitHub Copilot](https://github.com/Pierrad/obsidian-github-copilot) | Apache-2.0 in the inspected checkout | Reviewed the editor integration and language-server lifecycle. The remile client uses GitHub’s published protocol. |
 
 Development references are not redistribution permissions. Earlier bounded source comparisons were not a complete provenance audit and do not establish independent authorship, including for artwork or translated adaptations. Any incorporated GPL or AGPL material needs review under its actual licence.
 
@@ -51,9 +52,25 @@ SSH passwords are stored in a non-synchronising, device-only macOS Keychain item
 
 Zotero integration is remile-authored Swift code using Zotero’s [documented local API](https://www.zotero.org/support/dev/web_api/v3/local_api). No Zotero application, SDK, citation-style bundle or translators are shipped. Zotero, reMarkable, Overleaf, OpenAI and ChatGPT names and marks belong to their respective owners. remile. is independent and is not presented as endorsed by those providers.
 
-Software licences do not grant access to accounts, permission to use private APIs or rights to redistribute imported papers. Connected services retain their own terms. In particular, Overleaf’s [Acceptable Use Policy](https://www.overleaf.com/legal) restricts unsupported interfaces and automated access. Release 0.2.3 and later use the documented Git integration for source synchronisation and removes the collaboration socket. Comments and suggestions retain a separate, narrowly scoped private web-interface exception. That exception remains subject to provider terms and permission review. Earlier release binaries retain their previous behaviour. The reMarkable connection in 0.2.3 and later uses device SSH access, not cloud account access. SSH access does not grant permission to redistribute device software or imported documents. A user’s opt-in is not provider approval.
+Software licences do not grant access to accounts, permission to use private APIs or rights to redistribute imported papers. Connected services retain their own terms. In particular, Overleaf’s [Acceptable Use Policy](https://www.overleaf.com/legal) restricts unsupported interfaces and automated access. Current releases use the documented Git integration for source synchronisation. Comments and suggestions retain a separate, narrowly scoped private web-interface exception. That exception remains subject to provider terms and permission review. Earlier release binaries retain their previous behaviour. The reMarkable connection in 0.2.3 and later uses device SSH access, not cloud account access. SSH access does not grant permission to redistribute device software or imported documents. A user’s opt-in is not provider approval.
 
 Imported PDFs, annotations, metadata and project templates retain their existing rights. Local copying, storage sharing, citation-key changes or metadata edits do not transfer copyright or make those materials MIT-licensed.
+
+### GitHub Copilot word completion
+
+The optional extension downloads GitHub’s unmodified [Copilot Language Server 1.578.0](https://github.com/github/copilot-language-server-release/releases/tag/1.578.0) directly from GitHub after an explicit setup action. It checks the SHA-256 digest for the selected Mac architecture before unpacking. The server stays outside the remile bundle. GitHub lists the server package as MIT. Its complete [upstream MIT notice](others/licences/COPILOT-LANGUAGE-SERVER.txt) accompanies the app and downloaded runtime. The archive’s own files stay with the runtime.
+
+GitHub Copilot uses GitHub’s device sign-in flow and published language-server protocol. While Copilot word completion is on, remile sends a bounded excerpt from the active document and its file identifier to the language server to request the current word’s completion. remile identifies the connection by its product name and uses the generic system paper-plane symbol for its control. The GitHub Logo Policy applies separately from the server’s software licence. [Language Server protocol](https://github.com/github/copilot-language-server-release#communication-protocol) · [Copilot terms](https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features#github-copilot) · [Account policies](https://docs.github.com/en/copilot/how-tos/manage-your-account/manage-policies) · [GitHub Logo Policy](https://docs.github.com/en/site-policy/other-site-policies/github-logo-policy)
+
+### Integration artwork and boundaries
+
+| Integration | UI and implementation | Policy reference |
+| --- | --- | --- |
+| GitHub Copilot | Product name and the native `paperplane` SF Symbol. Published protocol with a separate GitHub runtime download. | [GitHub Logo Policy](https://docs.github.com/en/site-policy/other-site-policies/github-logo-policy) |
+| Apple Intelligence | The native `apple.intelligence` symbol identifies inference through Apple’s Foundation Models. | [SF Symbols guidance](https://developer.apple.com/design/human-interface-guidelines/sf-symbols) |
+| reMarkable | Product name and generic handwriting SF Symbol. Device SSH and separately downloaded local conversion tools. | [Developer Mode](https://developer.remarkable.com/documentation/developer-mode) |
+| Zotero | Product name and a text “Z” in remile’s own typography. Authored Swift client for the documented local API. | [Zotero trademark terms](https://www.zotero.org/support/terms/trademark) |
+| Overleaf | Product name and native leaf SF Symbol in current releases. Documented Git source sync. Review’s private web interface remains a separate terms question. | [Overleaf logos](https://www.overleaf.com/for/partners/logos) and [service terms](https://www.overleaf.com/legal) |
 
 ## ChatGPT account connection
 

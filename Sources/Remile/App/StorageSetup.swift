@@ -2,11 +2,6 @@ import AppKit
 import SwiftUI
 
 enum StorageFolderPicker {
-    static func shouldOfferSetup(defaults: UserDefaults = .standard) -> Bool {
-        [StorageLocation.preference, StoragePaths.referencePreference, StoragePaths.pendingFolder,
-         StorageLocation.pendingPreference, StoragePaths.pendingReferencePreference].allSatisfy { defaults.object(forKey: $0) == nil }
-    }
-
     static var iCloudDrive: URL? {
         let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs")
         return (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true ? url : nil
@@ -32,13 +27,15 @@ struct StorageSetup: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Where will you work?").font(RemileType.windowTitle).accessibilityAddTraits(.isHeader)
-                Text("Choose where to keep Reference and your Overleaf library.")
+                Text("iCloud Drive").font(RemileType.windowTitle).accessibilityAddTraits(.isHeader)
+                Text("Keep your remile libraries in iCloud.")
                     .foregroundStyle(RemileStyle.secondaryInk).fixedSize(horizontal: false, vertical: true)
             }
-            HStack(spacing: RemileControl.rowSpacing) {
-                choice("On This Mac", systemName: "laptopcomputer", enabled: !preparing) { dismiss() }
-                choice("iCloud Drive", systemName: "icloud", enabled: iCloud != nil && !preparing, action: connect)
+            HStack(spacing: RemileControl.spacing) {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(preparing)
+                Button("Use iCloud Drive", action: connect).buttonStyle(RemileActionStyle(emphasis: .primary))
+                    .keyboardShortcut(.defaultAction).disabled(iCloud == nil || preparing)
             }
             if preparing {
                 DeferredProgress {
@@ -55,23 +52,6 @@ struct StorageSetup: View {
         .font(RemileType.control).padding(24).frame(width: 472)
         .background(RemileStyle.surface).presentationBackground(RemileStyle.surface)
         .interactiveDismissDisabled(preparing)
-    }
-
-    private func choice(_ title: String, systemName: String, enabled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 8) {
-                SymbolIcon(systemName: systemName, slot: RemileSymbol.featureSlot, pointSize: RemileSymbol.featureSize)
-                    .foregroundStyle(RemileStyle.accent).accessibilityHidden(true)
-                Text(title).font(RemileType.control.weight(.semibold))
-            }
-            .foregroundStyle(RemileStyle.ink)
-            .frame(maxWidth: .infinity, minHeight: 84)
-            .background(RemileStyle.background, in: RoundedRectangle(cornerRadius: RemileRadius.card))
-            .overlay(RoundedRectangle(cornerRadius: RemileRadius.card).strokeBorder(RemileStyle.ink.opacity(0.13)))
-            .contentShape(RoundedRectangle(cornerRadius: RemileRadius.card))
-        }
-        .buttonStyle(RemilePressStyle()).modifier(RemilePointerFeedback())
-        .disabled(!enabled).opacity(enabled ? 1 : 0.6)
     }
 
     private func connect() {

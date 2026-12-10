@@ -8,6 +8,7 @@ struct ChatGPTSettings: View {
     @ObservedObject private var usage = AIUsage.shared
     @ObservedObject private var network = NetworkAccessState.shared
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorSchemeContrast) private var contrast
     @AppStorage("assistant.provider") private var provider = "Apple Intelligence"
     @AppStorage(AIConfiguration.fallbackPreference) private var fallback = true
     @AppStorage(AIConfiguration.writingPreference) private var writing = true
@@ -22,7 +23,7 @@ struct ChatGPTSettings: View {
         } else { content }
     }
     private var content: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 10) {
             if showsHeading { HStack { Text("AI").font(RemileType.heading); Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.cancelAction) } }
             Picker("Use", selection: $provider) {
                 ForEach(AIConfiguration.Mode.allCases, id: \.rawValue) { mode in
@@ -36,19 +37,22 @@ struct ChatGPTSettings: View {
                 connectionControls
             }
             if provider != "Off" {
-                Divider()
-                Toggle("Writing suggestions", isOn: $writing)
-                SettingsHint("Select text and right-click for suggestions.")
-                DisclosureGroup("Writing options") {
-                    VStack(alignment: .leading, spacing: 10) {
+                sectionDivider
+                VStack(alignment: .leading, spacing: 10) {
+                    Toggle("Writing suggestions", isOn: $writing)
+                    SettingsHint("Select text and right-click for suggestions.")
+                    DisclosureGroup("Writing options") {
                         Toggle("Grammar suggestions", isOn: $grammar)
-                    }.toggleStyle(.checkbox).padding(.top, 10).padding(.leading, 18).disabled(!writing)
+                            .toggleStyle(.checkbox).frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 10).padding(.leading, 18).disabled(!writing)
+                    }
                 }
             }
             if provider == "ChatGPT" {
+                sectionDivider
                 DisclosureGroup("Usage & connection details") { usageControls.padding(.top, 10).padding(.leading, 18) }
             }
-            Divider()
+            sectionDivider
             AssistantHistorySettings()
         }.frame(maxWidth: .infinity, alignment: .leading)
             .task(id: shouldLoadModels) {
@@ -56,6 +60,9 @@ struct ChatGPTSettings: View {
                     await connection.loadModels()
                 }
             }
+    }
+    private var sectionDivider: some View {
+        Rectangle().fill(RemileStyle.divider(contrast)).frame(height: 1).accessibilityHidden(true)
     }
     private var shouldLoadModels: Bool {
         refreshModelsOnAppear && provider == "ChatGPT" && connection.connected && !connection.needsSignIn && canConnect

@@ -14,8 +14,10 @@ struct MarkdownWorkspace: View {
     @StateObject private var editor = MarkdownEditorController()
     @StateObject private var assistant = DocumentAssistant()
     @StateObject private var writing = EditorWritingReview()
+    @AppStorage("markdown.lineNumbers") private var lineNumbers = true
     @AppStorage("markdown.spellcheck") private var spellcheck = true
     @AppStorage("editor.language") private var language = "Automatic"
+    @AppStorage(EditorDictionary.preference) private var dictionary = ""
     @StateObject private var preview = MarkdownPreviewModel()
     @AppStorage("editor.showExternalEdits") private var showExternalEdits = false
     @AppStorage("editor.focusMode") private var focusMode = false
@@ -47,23 +49,24 @@ struct MarkdownWorkspace: View {
         let visible: Bool
         let live: Bool
     }
-    private var editorView: some View { MarkdownEditor(source: $source, controller: editor, size: min(32, max(11, fontSize)), serif: serif, documentID: fileURL?.path, externalRanges: session?.externalEdits ?? [], showExternalEdits: showExternalEdits, writingReview: writing) }
+    private var editorView: some View { MarkdownEditor(source: $source, controller: editor, size: min(32, max(11, fontSize)), serif: serif, documentID: fileURL?.path, completionFile: fileURL, externalRanges: session?.externalEdits ?? [], showExternalEdits: showExternalEdits, writingReview: writing) }
     private var previewView: some View { MarkdownPreview(source: source, scale: zoom.scale, wide: zoom.wide, fileURL: fileURL, serif: serif, model: preview) }
     var body: some View {
         VStack(spacing: 0) {
             ViewThatFits(in: .horizontal) { editorToolbar(compact: false); editorToolbar(compact: true) }
-            Divider()
-            ReaderSplit(sizing: .outline, isPresented: presentation.outline, animatesResizing: false, minimum: 180, maximum: 300, minimumContent: 580, label: "outline", revealToken: presentation.paneReset.uuidString, pane: {
+            ReaderSplit(sizing: .outline, isPresented: presentation.outline, animatesResizing: false, minimum: 180, maximum: 300, minimumContent: 580, label: "outline", revealToken: presentation.paneReset.uuidString, paneSurface: RemileStyle.sidebar,
+                        contentSurface: presentation.mode == .read ? RemileStyle.background : lineNumbers ? RemileStyle.editorBar : RemileStyle.surface,
+                        pane: {
                 outlinePanel.opacity(presentation.outline ? 1 : 0)
                     .animation(reduceMotion ? nil : RemileMotion.panel, value: presentation.outline)
             }, content: { documentContent })
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            Divider()
             HStack(spacing: 14) {
                 Text(presentation.mode == .read ? "Reading" : "Markdown source")
                 Spacer()
                 if presentation.printing { ProgressView().controlSize(.small); Text("Preparing print…") }
                 Text("\(preview.wordCount) words")
+                if presentation.mode != .read { CopilotCompletionButton() }
                 ReaderThemeButton()
             }.font(RemileType.caption).foregroundStyle(.secondary).padding(.horizontal, 12).frame(height: 32).background(RemileStyle.editorBar)
         }
@@ -81,10 +84,12 @@ struct MarkdownWorkspace: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("remile.exportMarkdownPDF"))) { event in if event.object as? ReadingSession === session { exportPDF() } }
         .font(RemileType.control).tint(DocumentTone.accent(pdf: false))
-        .task(id: EditorWritingReview.Request(source: source, enabled: spellcheck, language: language)) {
+        .task(id: workspaceForeground ? EditorWritingReview.Request(source: source, enabled: spellcheck, language: language, dictionary: dictionary) : nil) {
+            guard workspaceForeground else { writing.pauseChecking(); return }
             await writing.check(source, enabled: spellcheck, language: language, editor: editor)
         }
-        .task(id: PreviewRequest(source: source, url: previewURL, visible: presentation.mode != .edit, live: livePreview)) {
+        .task(id: workspaceForeground ? PreviewRequest(source: source, url: previewURL, visible: presentation.mode != .edit, live: livePreview) : nil) {
+            guard workspaceForeground else { return }
             let includeHTML = presentation.mode != .edit && (livePreview || preview.html == nil)
             await preview.render(source, url: previewURL, includeHTML: includeHTML)
         }
@@ -193,7 +198,6 @@ struct MarkdownWorkspace: View {
     private var outlinePanel: some View {
         VStack(spacing: 0) {
             DisclosureGroup("Outline", isExpanded: $presentation.expanded) { EmptyView() }.font(RemileType.callout.weight(.semibold)).padding(12)
-            Divider()
             if presentation.expanded {
                 if preview.sections.isEmpty { Text("No headings in this file").font(RemileType.small).foregroundStyle(.secondary).padding(12) }
                 else { ScrollView {
@@ -207,13 +211,12 @@ struct MarkdownWorkspace: View {
                 } }
             }
             if !presentation.expanded || preview.sections.isEmpty { Spacer(minLength: 0) }
-            Divider()
             EditorSidebarFooter(title: "Settings") { presentation.settings = true }.accessibilityLabel("Markdown settings").remileHelp("Markdown settings")
         }.frame(maxHeight: .infinity, alignment: .top).background(RemileStyle.sidebar)
             .animation(reduceMotion ? nil : RemileMotion.disclosure, value: presentation.expanded)
     }
     private var documentContent: some View {
-        ReaderSplit(side: .trailing, isPresented: presentation.ask, animatesResizing: false, initial: 330, minimum: 240, maximum: 420, minimumContent: 280, preferPaneWhenNarrow: true, label: "Markdown Ask", revealToken: presentation.paneReset.uuidString, pane: {
+        ReaderSplit(side: .trailing, isPresented: presentation.ask, animatesResizing: false, initial: 330, minimum: 240, maximum: 420, minimumContent: 280, preferPaneWhenNarrow: true, label: "Markdown Ask", revealToken: presentation.paneReset.uuidString, paneSurface: RemileStyle.surface, pane: {
             ZStack {
                 if presentation.ask {
                     AssistantPanel(assistant: assistant, passages: [], topic: fileURL?.deletingPathExtension().lastPathComponent ?? "this document", select: { item in editor.reveal(line: item.location.unit); presentation.ask = false }, close: { presentation.ask = false }, retrieve: { question in
@@ -233,7 +236,7 @@ struct MarkdownWorkspace: View {
             case .edit:
                 editorView.modifier(RemileNavigationContent()).transition(RemileMotion.arrival)
             case .split:
-                ReaderSplit(sizing: .equal, minimum: 280, maximum: .greatestFiniteMagnitude, minimumContent: 280, preferPaneWhenNarrow: true, label: "Markdown editor", revealToken: presentation.paneReset.uuidString, pane: { editorView }, content: { previewView })
+                ReaderSplit(sizing: .equal, minimum: 280, maximum: .greatestFiniteMagnitude, minimumContent: 280, preferPaneWhenNarrow: true, label: "Markdown editor", revealToken: presentation.paneReset.uuidString, paneSurface: RemileStyle.surface, contentSurface: RemileStyle.background, pane: { editorView }, content: { previewView })
                     .modifier(RemileNavigationContent()).transition(RemileMotion.arrival)
             }
         }.animation(reduceMotion ? nil : RemileMotion.navigation, value: presentation.mode)

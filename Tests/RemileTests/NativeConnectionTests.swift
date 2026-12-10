@@ -210,6 +210,24 @@ import XCTest
                     && failure.requestID == "fixture-response", "retain nested stream failure details")
         }
     }
+    func testLaTeXRepairKeepsTheNextStepShortAndRequiresAUniqueEdit() throws {
+        let nextStep = "Check that \\input{methods} points to an existing file."
+        let noEdit = try JSONEncoder().encode(["before": "", "after": "", "reason": nextStep + "\nMore context."])
+        let reply = try ChatGPTEdit.parseRepair("```json\n" + String(decoding: noEdit, as: UTF8.self) + "\n```", source: "Source")
+        XCTAssertNil(reply.edit)
+        XCTAssertEqual(reply.nextStep, nextStep)
+
+        let long = try JSONEncoder().encode(["before": "", "after": "", "reason": String(repeating: "Long explanation. ", count: 15)])
+        XCTAssertNil(try ChatGPTEdit.parseRepair(String(decoding: long, as: UTF8.self), source: "Source").nextStep)
+
+        let edit = #"{"before":"\\textbff","after":"\\textbf","reason":"Correct the command."}"#
+        let source = "Hello \\textbff{world}."
+        let fix = try XCTUnwrap(ChatGPTEdit.parseRepair(edit, source: source).edit)
+        XCTAssertEqual(fix.shortReason, "Correct the command.")
+        XCTAssertEqual(try fix.applying(to: source), "Hello \\textbf{world}.")
+        XCTAssertThrowsError(try ChatGPTEdit.parseRepair(edit, source: source + source))
+    }
+
     func testExactEditsAndCollections() throws {
         let source = "Hello \\textbff{world}."
         let suggestion = try JSONSerialization.data(withJSONObject: [

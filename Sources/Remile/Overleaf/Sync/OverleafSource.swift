@@ -35,12 +35,23 @@ enum OverleafSource {
         let inserted: String
         static func between(_ before: String, _ after: String) throws -> Edit {
             try OverleafSource.validate(before); try OverleafSource.validate(after)
-            let a = Array(before.unicodeScalars), b = Array(after.unicodeScalars)
-            var start = 0, tail = 0
-            while start < min(a.count, b.count), a[start] == b[start] { start += 1 }
-            while tail < min(a.count, b.count) - start, a[a.count - tail - 1] == b[b.count - tail - 1] { tail += 1 }
-            func text(_ scalars: ArraySlice<Unicode.Scalar>) -> String { String(String.UnicodeScalarView(scalars)) }
-            return Edit(offset: text(a[..<start]).utf16.count, deleted: text(a[start..<(a.count - tail)]), inserted: text(b[start..<(b.count - tail)]))
+            let a = before.unicodeScalars, b = after.unicodeScalars
+            var startA = a.startIndex, startB = b.startIndex, offset = 0
+            var endA = a.endIndex, endB = b.endIndex
+            while startA < endA, startB < endB {
+                let scalar = a[startA]
+                guard scalar == b[startB] else { break }
+                offset += scalar.value > 0xFFFF ? 2 : 1
+                a.formIndex(after: &startA)
+                b.formIndex(after: &startB)
+            }
+            while startA < endA, startB < endB {
+                let previousA = a.index(before: endA), previousB = b.index(before: endB)
+                guard a[previousA] == b[previousB] else { break }
+                endA = previousA
+                endB = previousB
+            }
+            return Edit(offset: offset, deleted: String(a[startA..<endA]), inserted: String(b[startB..<endB]))
         }
     }
 }

@@ -52,7 +52,7 @@ struct ReferencePreview: View {
                 let linked = model.linkedRemarkable(record)
                 if !linked.isEmpty {
                     VStack(alignment: .leading, spacing: RemileControl.spacing) {
-                        Text("reMarkable").font(RemileType.caption).foregroundStyle(.secondary)
+                        Text("reMarkable").font(RemileType.caption).foregroundStyle(RemileStyle.secondaryInk)
                         ForEach(linked) { source in
                             HStack {
                                 Button {
@@ -67,8 +67,6 @@ struct ReferencePreview: View {
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Divider()
-
                 if record.attachments.count > 1 {
                     Picker("PDF", selection: Binding(get: { self.attachment?.id }, set: {
                         state.requestedPage = nil
@@ -89,7 +87,7 @@ struct ReferencePreview: View {
                             .contextMenu { attachmentActions(attachment, page: index) }
                         pageButton(1, index: index, count: preview.count, attachment: attachment.id)
                     }.frame(maxWidth: .infinity).frame(height: 165)
-                    Text("\(preview.index + 1) / \(preview.count)").font(RemileType.caption).monospacedDigit().foregroundStyle(.secondary)
+                    Text("\(preview.index + 1) / \(preview.count)").font(RemileType.caption).monospacedDigit().foregroundStyle(RemileStyle.secondaryInk)
                 } else if let request, request == state.downloadRequest, let attachment {
                     Button { model.openAttachment(attachment, from: record, page: request.page, openPDF: openPDF) } label: {
                         SymbolLabel("Open PDF", systemImage: "icloud.and.arrow.down")
@@ -111,11 +109,10 @@ struct ReferencePreview: View {
                     }.foregroundStyle(RemileStyle.secondaryInk).frame(maxWidth: .infinity).padding(.vertical, 4)
                     if let request, request == state.failedRequest {
                         Text("This PDF is unavailable. Add another copy to keep reading.")
-                            .font(RemileType.small).foregroundStyle(.secondary)
+                            .font(RemileType.small).foregroundStyle(RemileStyle.secondaryInk)
                             .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
-                Divider()
                 VStack(spacing: 0) {
                     ForEach(ReferenceMetadata.rows(record).filter { $0.id != "title" }) { row in
                         if row.id == "abstract" {
@@ -125,7 +122,7 @@ struct ReferencePreview: View {
                             }.font(RemileType.caption).padding(.vertical, 10)
                         } else {
                             HStack(alignment: .top, spacing: 10) {
-                                Text(row.label).font(RemileType.small).foregroundStyle(.secondary)
+                                Text(row.label).font(RemileType.small).foregroundStyle(RemileStyle.secondaryInk)
                                     .lineLimit(1).fixedSize(horizontal: true, vertical: false).frame(width: 78, alignment: .trailing)
                                 if row.id == "kind", record.trashed == nil, !model.showingTrash {
                                     Menu {
@@ -152,12 +149,29 @@ struct ReferencePreview: View {
                             }.font(RemileType.caption).padding(.vertical, 7).padding(.horizontal, 2).frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
-                }.contextMenu {
+                    if let suggestedKey {
+                        Button("Regenerate key") { model.regenerate(record) }
+                            .buttonStyle(RemileActionStyle(emphasis: .quiet)).font(RemileType.caption)
+                            .disabled(model.busy || state.editingField != nil)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 86)
+                            .remileHelp("Use \(suggestedKey). Update documents using the old key.")
+                    }
+                }.padding(.top, 6).contextMenu {
                     Button("Copy BibTeX", systemImage: "doc.on.clipboard") { model.copy([record]) }
                 }
             }.padding(14).scrollContentGutter()
         }.onDisappear { commit() }.background(RemileStyle.sidebar)
             .task(id: request) { await load(request, attachment: attachment) }
+    }
+    private var suggestedKey: String? {
+        guard !model.repository.isReadOnly, !model.showingTrash, record.trashed == nil,
+              record.citationKeyLocked != true, record.originalKey == nil, record.remarkable == nil, record.zotero == nil,
+              !record.contributors.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !record.year.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let parts = record.key.split(separator: "_", maxSplits: 2)
+        guard parts.count >= 2, parts[0] == "Reference" || parts[1] == "nd" else { return nil }
+        let key = model.repository.citationKeyRule.key(for: record)
+        return key == record.key ? nil : key
     }
     @ViewBuilder private func attachmentActions(_ attachment: ReferenceAttachment, page: Int) -> some View {
         Button("Open PDF") { model.openAttachment(attachment, from: record, page: page, openPDF: openPDF) }
@@ -185,6 +199,7 @@ struct ReferencePreview: View {
                             .accessibilityAction(named: "Edit title") { editTitle() }
                     }
                 }.font(.system(size: 15, weight: .medium)).lineSpacing(4)
+                    .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
 
     }

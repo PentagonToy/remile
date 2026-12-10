@@ -1,0 +1,306 @@
+import AppKit
+import Foundation
+import XCTest
+@testable import Remile
+
+final class CopilotCompletionTests: XCTestCase {
+    func testCompletionUsesUTF16PositionsAndStopsAfterTheNextWord() throws {
+        let before = "Heading\nThe 🌊 tur"
+        let prefix = try XCTUnwrap(InlineWordCompletion(before: before))
+        let context = CopilotWordContext(before: before, after: "", prefix: prefix)
+        XCTAssertEqual(context.row, 1)
+        XCTAssertEqual(context.column, 10)
+
+        func item(_ insertion: String, start: Int, end: Int) -> [String: Any] {
+            ["insertText": insertion, "range": [
+                "start": ["line": 1, "character": start], "end": ["line": 1, "character": end]
+            ]]
+        }
+        let result = try XCTUnwrap(context.suffix(from: item("turbulence increases rapidly", start: 7, end: 10)))
+        XCTAssertEqual(result.text, "bulence increases")
+        XCTAssertEqual(result.acceptedLength, "turbulence increases".utf16.count)
+        XCTAssertTrue(result.partial)
+        XCTAssertEqual(context.suffix(from: item("turbulence increases", start: 7, end: 10))?.partial, false)
+        XCTAssertEqual(context.suffix(from: item("turbulence\nincreases", start: 7, end: 10))?.text, "bulence")
+        XCTAssertEqual(context.suffix(from: item("bulent", start: 10, end: 10))?.text, "bulent")
+        XCTAssertNil(context.suffix(from: item("laminar", start: 7, end: 10)))
+        XCTAssertNil(context.suffix(from: item("turbulence", start: 7, end: 11)))
+        XCTAssertNil(context.suffix(from: item(" will increase", start: 10, end: 10)))
+
+        let initialWord = "Results "
+        let boundary = try XCTUnwrap(InlineWordCompletion(before: initialWord, allowNextWord: true))
+        let next = CopilotWordContext(before: "Heading\n" + initialWord, after: "", prefix: boundary)
+        XCTAssertEqual(next.suffix(from: item("Results indicate that", start: 0, end: 8))?.text, "indicate")
+        XCTAssertNil(next.suffix(from: item("Results \\cite{example}", start: 0, end: 8)))
+        XCTAssertNil(InlineWordCompletion(before: #"\cite "#, allowNextWord: true))
+        XCTAssertNil(InlineWordCompletion(before: "Results\n", allowNextWord: true))
+    }
+
+    func testDownloadDigestRejectsMismatchedData() throws {
+        let archive = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: archive) }
+        try Data("abc".utf8).write(to: archive)
+        XCTAssertNoThrow(try CopilotRuntime.verify(archive,
+            checksum: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"))
+        XCTAssertThrowsError(try CopilotRuntime.verify(archive, checksum: String(repeating: "0", count: 64)))
+    }
+
+    @MainActor func testEditorSwitchKeepsExtensionAvailable() throws {
+        let suite = "remile.copilot.switch." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let copilot = CopilotExtension(defaults: defaults)
+        copilot.toggleCompletion()
+        XCTAssertFalse(CopilotExtension.isEnabled(in: defaults))
+        copilot.setActivated(true)
+        copilot.toggleCompletion()
+        XCTAssertTrue(CopilotExtension.isEnabled(in: defaults))
+        copilot.toggleCompletion()
+        XCTAssertFalse(CopilotExtension.isEnabled(in: defaults))
+        XCTAssertTrue(defaults.bool(forKey: CopilotExtension.activationPreference))
+        copilot.toggleCompletion()
+        copilot.setActivated(false)
+        XCTAssertFalse(CopilotExtension.isEnabled(in: defaults))
+    }
+
+    @MainActor func testOfflineAndReconnectChangeTheEditorProviderWithoutChangingThePreference() {
+        let defaults = UserDefaults.standard
+        let original = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        var fixture = original
+        fixture[CopilotExtension.activationPreference] = true
+        fixture[CopilotExtension.preference] = true
+        fixture[EditorAssistance.inlinePreference] = true
+        fixture[NetworkAccessGate.preference] = false
+        defaults.setVolatileDomain(fixture, forName: UserDefaults.argumentDomain)
+        let usage = AIUsage.shared
+        let wasOnline = usage.online
+        defer { defaults.setVolatileDomain(original, forName: UserDefaults.argumentDomain); usage.online = wasOnline }
+        usage.online = true
+        let editor = EditorAssistance()
+        XCTAssertTrue(CopilotExtension.canComplete)
+
+        usage.online = false
+        XCTAssertTrue(editor.preferencesChanged())
+        XCTAssertTrue(CopilotExtension.enabled)
+        XCTAssertFalse(CopilotExtension.canComplete)
+
+        usage.online = true
+        XCTAssertTrue(editor.preferencesChanged())
+        XCTAssertTrue(CopilotExtension.canComplete)
+
+        fixture[NetworkAccessGate.preference] = true
+        defaults.setVolatileDomain(fixture, forName: UserDefaults.argumentDomain)
+        XCTAssertTrue(editor.preferencesChanged())
+        XCTAssertFalse(CopilotExtension.canComplete)
+        fixture[NetworkAccessGate.preference] = false
+        defaults.setVolatileDomain(fixture, forName: UserDefaults.argumentDomain)
+        XCTAssertTrue(editor.preferencesChanged())
+        XCTAssertTrue(CopilotExtension.canComplete)
+    }
+
+    @MainActor func testOfficialServerHandshakeWhenFixtureIsProvided() async throws {
+        guard let path = ProcessInfo.processInfo.environment["REMILE_COPILOT_FIXTURE"] else {
+            throw XCTSkip("Set REMILE_COPILOT_FIXTURE for the official server smoke check")
+        }
+        let client = try CopilotRPC(executable: URL(fileURLWithPath: path))
+        defer { client.stop() }
+        client.serverRequest = { method, _ in method == "workspace/configuration" ? [] : nil }
+        let response = try await client.request("initialize", [
+            "processId": ProcessInfo.processInfo.processIdentifier,
+            "rootUri": NSNull(), "workspaceFolders": [], "capabilities": [:],
+            "initializationOptions": [
+                "editorInfo": ["name": "remile", "version": "0.3"],
+                "editorPluginInfo": ["name": "remile Copilot smoke check", "version": "1.0"]
+            ]
+        ]) as? [String: Any]
+        XCTAssertNotNil(response?["capabilities"])
+        client.notify("initialized")
+        let status = try await client.request("checkStatus") as? [String: Any]
+        XCTAssertNotNil(status?["status"] as? String)
+    }
+
+    @MainActor func testEditorUsesCopilotThenFallsBackToAppleIntelligence() async throws {
+        _ = NSApplication.shared
+        let defaults = UserDefaults.standard
+        let original = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        var fixture = original
+        fixture[CopilotExtension.activationPreference] = true
+        fixture[CopilotExtension.preference] = true
+        fixture[EditorAssistance.inlinePreference] = true
+        fixture[NetworkAccessGate.preference] = false
+        defaults.setVolatileDomain(fixture, forName: UserDefaults.argumentDomain)
+        let usage = AIUsage.shared
+        let wasOnline = usage.online
+        defer { defaults.setVolatileDomain(original, forName: UserDefaults.argumentDomain); usage.online = wasOnline }
+        usage.online = true
+
+        var copilotHasSuggestion = true
+        var copilotRequests = 0
+        var appleRequests = 0
+        var pending: CheckedContinuation<CopilotExtension.Proposal?, Never>?
+        var pendingApple: CheckedContinuation<String?, Never>?
+        var waitForApple = false
+        defer { pending?.resume(returning: nil); pendingApple?.resume(returning: nil) }
+        let assistance = EditorAssistance(copilot: { context, _, _ in
+            copilotRequests += 1
+            guard copilotHasSuggestion else { return nil }
+            if copilotRequests == 1 {
+                if context.prefix.prefix.isEmpty && copilotHasSuggestion {
+                    return .init(text: "indicate", accepted: {})
+                }
+                return await withCheckedContinuation { pending = $0 }
+            }
+            return context.prefix.prefix == "turx" ? .init(text: "ample", accepted: {}) : nil
+        }, appleCompletion: { completion, _, _ in
+            appleRequests += 1
+            if waitForApple { return await withCheckedContinuation { pendingApple = $0 } }
+            return completion.insertion(for: completion.prefix.isEmpty ? "suggest" : "turbulent")
+        })
+        let frame = NSRect(x: 0, y: 0, width: 550, height: 300)
+        let view = NSTextView(frame: frame)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { assistance.cancel(); window.close() }
+        window.contentView = view
+        XCTAssertTrue(window.makeFirstResponder(view))
+        let source = "The experiment measures turbulence.\nThe experiment measures tur"
+        let cases = [
+            (enabled: true, online: true, typed: "b", expected: "bulence increases", copilot: 1, apple: 0),
+            (enabled: true, online: true, typed: "bulence ", expected: "bulence increases", copilot: 1, apple: 0),
+            (enabled: true, online: true, typed: "bulence in", expected: "bulence increases", copilot: 1, apple: 0),
+            (enabled: true, online: true, typed: "x", expected: "xample", copilot: 2, apple: 0),
+            (enabled: true, online: true, typed: "", expected: "bulent", copilot: 1, apple: 1),
+            (enabled: true, online: false, typed: "", expected: "bulent", copilot: 0, apple: 1),
+            (enabled: false, online: true, typed: "", expected: "bulent", copilot: 0, apple: 1)
+        ]
+        for scenario in cases {
+            fixture[CopilotExtension.activationPreference] = scenario.enabled
+            defaults.setVolatileDomain(fixture, forName: UserDefaults.argumentDomain)
+            usage.online = scenario.online
+            copilotHasSuggestion = !scenario.typed.isEmpty
+            copilotRequests = 0
+            appleRequests = 0
+            view.string = source
+            view.setSelectedRange(NSRange(location: source.utf16.count, length: 0))
+            assistance.schedule(view, file: nil, latex: false)
+            try await Task.sleep(for: .milliseconds(90))
+            XCTAssertTrue(view.subviews.compactMap { $0 as? NSTextField }.isEmpty, "Do not preview a different suggestion while waiting")
+
+            let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+            if copilotHasSuggestion {
+                while pending == nil, ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(5))
+                }
+                let reply = try XCTUnwrap(pending)
+                pending = nil
+                view.insertText(scenario.typed, replacementRange: view.selectedRange())
+                assistance.selectionChanged(view)
+                assistance.schedule(view, file: nil, latex: false)
+                reply.resume(returning: .init(text: "bulence increases", accepted: {}))
+            }
+            while !view.subviews.contains(where: { $0 is NSTextField }), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertEqual(view.subviews.compactMap { ($0 as? NSTextField)?.stringValue }, [String(scenario.expected.dropFirst(scenario.typed.count))])
+            XCTAssertEqual(copilotRequests, scenario.copilot)
+            XCTAssertEqual(appleRequests, scenario.apple)
+            if scenario.typed == "b" {
+                view.insertText("u", replacementRange: view.selectedRange())
+                assistance.selectionChanged(view)
+                assistance.schedule(view, file: nil, latex: false)
+                let nextFrame = ContinuousClock.now.advanced(by: .milliseconds(150))
+                while !view.subviews.contains(where: { ($0 as? NSTextField)?.stringValue == "lence increases" }),
+                      ContinuousClock.now < nextFrame {
+                    try await Task.sleep(for: .milliseconds(5))
+                }
+                XCTAssertEqual(view.subviews.compactMap { ($0 as? NSTextField)?.stringValue }, ["lence increases"])
+                XCTAssertEqual(copilotRequests, 1)
+            }
+            XCTAssertTrue(assistance.accept(view))
+            XCTAssertEqual(view.string, source + scenario.expected)
+        }
+
+        for useCopilot in [true, false] {
+            fixture[CopilotExtension.activationPreference] = useCopilot
+            defaults.setVolatileDomain(fixture, forName: UserDefaults.argumentDomain)
+            copilotHasSuggestion = true
+            copilotRequests = 0
+            appleRequests = 0
+            view.string = "Results "
+            view.setSelectedRange(NSRange(location: view.string.utf16.count, length: 0))
+            assistance.schedule(view, file: nil, latex: false)
+            let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+            while !view.subviews.contains(where: { $0 is NSTextField }), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let expected = useCopilot ? "indicate" : "suggest"
+            XCTAssertEqual(view.subviews.compactMap { ($0 as? NSTextField)?.stringValue }, [expected])
+            XCTAssertEqual(copilotRequests, useCopilot ? 1 : 0)
+            XCTAssertEqual(appleRequests, useCopilot ? 0 : 1)
+            XCTAssertTrue(assistance.accept(view))
+            XCTAssertEqual(view.string, "Results " + expected)
+        }
+
+        waitForApple = true
+        appleRequests = 0
+        view.string = "Results "
+        view.setSelectedRange(NSRange(location: view.string.utf16.count, length: 0))
+        assistance.schedule(view, file: nil, latex: false)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while pendingApple == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let reply = try XCTUnwrap(pendingApple)
+        pendingApple = nil
+        view.insertText("s", replacementRange: view.selectedRange())
+        assistance.selectionChanged(view)
+        assistance.schedule(view, file: nil, latex: false)
+        reply.resume(returning: "suggest")
+        for typed in ["", "u"] {
+            if !typed.isEmpty {
+                view.insertText(typed, replacementRange: view.selectedRange())
+                assistance.selectionChanged(view)
+                assistance.schedule(view, file: nil, latex: false)
+            }
+            let expected = typed.isEmpty ? "uggest" : "ggest"
+            while !view.subviews.contains(where: { ($0 as? NSTextField)?.stringValue == expected }),
+                  ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            XCTAssertEqual(view.subviews.compactMap { ($0 as? NSTextField)?.stringValue }, [expected])
+            XCTAssertEqual(appleRequests, 1)
+        }
+        XCTAssertTrue(assistance.accept(view))
+        XCTAssertEqual(view.string, "Results suggest")
+    }
+
+    @MainActor func testAuthenticatedServerCompletesSyntheticEnglish() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["REMILE_COPILOT_ALLOW_LIVE"] == "1", let path = environment["REMILE_COPILOT_FIXTURE"] else {
+            throw XCTSkip("Opt in to the authenticated Copilot smoke check")
+        }
+        let suite = "remile.copilot.smoke." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let executable = URL(fileURLWithPath: environment["REMILE_COPILOT_INSTALL_FIXTURE"] ?? path)
+        let copilot = CopilotExtension(executable: executable, defaults: defaults)
+        defer { copilot.stop(); defaults.removePersistentDomain(forName: suite) }
+        await copilot.signIn()
+        XCTAssertEqual(copilot.status, .ready, copilot.message ?? "")
+        XCTAssertTrue(CopilotExtension.isEnabled(in: defaults))
+        XCTAssertTrue(FileManager.default.isExecutableFile(atPath: executable.path))
+        let examples = [
+            (false, "The large-eddy simulation resolves the dominant eddies. The filtered equations describe homogeneous isotropic tur"),
+            (true, "\\section{Methods}\nThe results are consistent with fully developed tur")
+        ]
+        for (latex, before) in examples {
+            let prefix = try XCTUnwrap(InlineWordCompletion(before: before))
+            let context = CopilotWordContext(before: before, after: "", prefix: prefix)
+            let proposal = await copilot.complete(context, file: nil, latex: latex)
+            let suffix = try XCTUnwrap(proposal?.text, "GitHub returned no word suffix for the synthetic document")
+            let words = suffix.split(separator: " ")
+            XCTAssertTrue((1...2).contains(words.count))
+            let first = try XCTUnwrap(words.first)
+            XCTAssertEqual(prefix.insertion(for: prefix.prefix + first), String(first))
+        }
+    }
+}

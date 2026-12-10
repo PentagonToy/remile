@@ -15,11 +15,12 @@ enum RemileStyle {
 
     private static let canvasColors: (light: UInt32, dark: UInt32) = (0xECE6DB, 0x1B222B)
     private static let textColors: (light: UInt32, dark: UInt32) = (0x263645, 0xF3EADB)
+    private static let editorBarColors: (light: UInt32, dark: UInt32) = (0xE8E1D5, 0x202A35)
 
     static let background = adaptive(light: canvasColors.light, dark: canvasColors.dark)
     static let surface = adaptive(light: 0xF3EDE2, dark: 0x242E39)
     static let sidebar = adaptive(light: 0xE4DDD1, dark: 0x151C24)
-    static let editorBar = adaptive(light: 0xE8E1D5, dark: 0x202A35)
+    static let editorBar = adaptive(light: editorBarColors.light, dark: editorBarColors.dark)
     static let ink = adaptive(light: textColors.light, dark: textColors.dark)
     static let secondaryInk = adaptive(light: 0x52616D, dark: 0xB4C0CA)
     static let accent = adaptive(light: 0x805B24, dark: 0xD6B777)
@@ -31,7 +32,14 @@ enum RemileStyle {
     static let sourceLinked = accent
     static let sourceUnverified = ink.opacity(0.5)
 
+    static let sidebarSelection = ink.opacity(0.13)
+
+    static func divider(_ contrast: ColorSchemeContrast) -> Color {
+        ink.opacity(contrast == .increased ? 0.45 : 0.10)
+    }
+
     static func canvas(dark: Bool) -> NSColor { rgb(dark ? canvasColors.dark : canvasColors.light) }
+    static func editorBar(dark: Bool) -> NSColor { rgb(dark ? editorBarColors.dark : editorBarColors.light) }
     static func text(dark: Bool) -> NSColor { rgb(dark ? textColors.dark : textColors.light) }
     static func canvasCSS(dark: Bool) -> String { String(format: "#%06X", dark ? canvasColors.dark : canvasColors.light) }
     static func textCSS(dark: Bool) -> String { String(format: "#%06X", dark ? textColors.dark : textColors.light) }

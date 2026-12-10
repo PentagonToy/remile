@@ -16,7 +16,9 @@ cat "$project_directory/Sources/Remile/App/StorageLocation.swift" \
     "$project_directory/Sources/Remile/Search/SearchExpansion.swift" \
     "$project_directory/Sources/Remile/Search/SearchLexicon.swift" \
     "$project_directory/Sources/Remile/Search/SparseSearchRanker.swift" \
+    "$project_directory/Sources/Remile/Reference/ReferencePDFMetadata.swift" \
     "$project_directory/Sources/Remile/Search/LibraryIndex.swift" \
+    "$project_directory/Tests/LibraryChecks/StorageFixture.swift" \
     "$project_directory/Sources/Remile/PDF/PDFAssistantContext.swift" > "$check_directory/reader-assistant-checks.swift"
 cat >> "$check_directory/reader-assistant-checks.swift" <<'SWIFT'
 @_cdecl("__isPlatformVersionAtLeast")

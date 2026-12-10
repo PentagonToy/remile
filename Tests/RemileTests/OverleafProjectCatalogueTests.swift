@@ -3,6 +3,15 @@ import XCTest
 @testable import Remile
 
 final class OverleafProjectCatalogueTests: XCTestCase {
+    @MainActor func testLibraryGridUsesAvailableWidth() throws {
+        let columns = OverleafLibraryWorkspace.cardColumns(width: 2200, minimum: 218, spacing: 12)
+        XCTAssertEqual(columns.count, 9)
+        guard case let .fixed(width) = try XCTUnwrap(columns.first).size else { return XCTFail("Expected fixed columns") }
+        XCTAssertEqual(width * 9 + 12 * 8, 2200, accuracy: 0.01)
+        XCTAssertEqual(OverleafLibraryWorkspace.cardColumns(width: 680, minimum: 218, spacing: 12).count, 3)
+        XCTAssertEqual(OverleafLibraryWorkspace.cardColumns(width: 160, minimum: 270, spacing: 14).count, 1)
+    }
+
     func testProjectDragDistinguishesMovesFromAdds() {
         let account = UUID()
         let projectID = String(repeating: "a", count: 24)
@@ -302,7 +311,7 @@ final class OverleafProjectCatalogueTests: XCTestCase {
         let profile = UUID()
         let projects = ["Open", "Pending", "Legacy"].enumerated().map { index, name in
             OverleafConnection(id: UUID(), profileID: profile, projectID: String(repeating: String(index), count: 24),
-                               name: name, account: "Fixture", branch: "main", liveOnly: index == 2)
+                               name: name, account: "Fixture", branch: "main")
         }
         for project in projects {
             let path = OverleafLibrary.projectRoot(project, directory: root)
@@ -319,7 +328,7 @@ final class OverleafProjectCatalogueTests: XCTestCase {
         XCTAssertEqual(checked, projects.map(\.id))
         XCTAssertEqual(failures[projects[0].id], "Close this project before freeing space.")
         XCTAssertEqual(failures[projects[1].id], "Finish syncing before freeing space.")
-        XCTAssertEqual(failures[projects[2].id], "Git sync is unavailable for this copy.")
+        XCTAssertEqual(failures[projects[2].id], "Connect this copy to Git before freeing space.")
         XCTAssertEqual(library.projects, projects)
         XCTAssertFalse(library.busy)
         for project in projects { XCTAssertTrue(FileManager.default.fileExists(atPath: library.root(project).path)) }
@@ -477,7 +486,7 @@ final class OverleafProjectCatalogueTests: XCTestCase {
         XCTAssertTrue(OverleafWebClient.allowedReadPath("/user/projects"))
         XCTAssertTrue(OverleafWebClient.allowedReadPath("/tag"))
         XCTAssertFalse(OverleafWebClient.allowedReadPath("/user/projects", document: true))
-        for path in ["/tag?all=true", "/user/settings", "/user/projects?all=true", "/user/projects/", "/user/projects/../settings", "/socket.io/1/"] {
+        for path in ["/tag?all=true", "/user/settings", "/user/projects?all=true", "/user/projects/", "/user/projects/../settings", "/internal/events"] {
             XCTAssertFalse(OverleafWebClient.allowedReadPath(path))
         }
     }
@@ -487,7 +496,7 @@ final class OverleafProjectCatalogueTests: XCTestCase {
         XCTAssertTrue(OverleafWebClient.reviewPath("/project/" + id + "/ranges"))
         XCTAssertTrue(OverleafWebClient.reviewPath("/project/" + id + "/changes/users"))
         XCTAssertTrue(OverleafWebClient.reviewPath("/Project/" + id + "/doc/" + id + "/download", document: true))
-        for path in ["/user/projects", "/tag", "/project/" + id + "/compile", "/socket.io/1/", "/project/" + id + "/threads?next=1"] {
+        for path in ["/user/projects", "/tag", "/project/" + id + "/compile", "/internal/events", "/project/" + id + "/threads?next=1"] {
             XCTAssertFalse(OverleafWebClient.reviewPath(path))
         }
     }
