@@ -15,6 +15,13 @@ enum ReferencePDFMetadata {
         let truncatedDOI: String?
     }
 
+    struct PublishedArticle {
+        let page: Int
+        let title: String
+        let doi: String
+        let journal: String?
+    }
+
     static func fields(_ pdf: PDFDocument, fallback: String) -> [String: String] {
         extract(pdf, fallback: fallback).fields
     }
@@ -33,10 +40,11 @@ enum ReferencePDFMetadata {
             let journal = journalHeader(in: text)
             if let title = fields["title"], placeholderTitle(title, journal: journal) { fields.removeValue(forKey: "title") }
             let cover = String(text.prefix(6000))
-            if repositoryCover.firstMatch(in: cover, range: NSRange(cover.startIndex..., in: cover)) != nil {
+            if isRepositoryCover(cover) {
                 if let article = publishedArticle(in: pdf, cover: cover) {
                     fields["title"] = article.title
                     fields["doi"] = article.doi
+                    fields["journal"] = article.journal
                 }
             } else {
                 let joined = joiningDOILines(in: text)
@@ -80,23 +88,58 @@ enum ReferencePDFMetadata {
         })
     }
 
-    private static func publishedArticle(in pdf: PDFDocument, cover: String) -> (title: String, doi: String)? {
+    private static func isRepositoryCover(_ text: String) -> Bool {
+        repositoryCover.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+    }
+
+    static func repositoryArticle(_ pdf: PDFDocument) -> PublishedArticle? {
+        guard pdf.pageCount > 1, let text = pdf.page(at: 0)?.string else { return nil }
+        let cover = String(text.prefix(6000))
+        return isRepositoryCover(cover) ? publishedArticle(in: pdf, cover: cover) : nil
+    }
+
+    private static func publishedArticle(in pdf: PDFDocument, cover: String) -> PublishedArticle? {
+        guard pdf.pageCount > 1 else { return nil }
         // shortcut: Check the next two pages of recognised covers until other layouts have verified fixtures.
-        let coverDOIs = dois(in: cover)
+        let coverDOIs = dois(in: joiningDOILines(in: cover))
         let coverText = compact(cover).lowercased()
-        var article: (title: String, doi: String)?
+        var article: PublishedArticle?
         for index in 1..<min(3, pdf.pageCount) {
             guard let page = pdf.page(at: index), let pageText = page.string else { continue }
+            let journal = journalHeader(in: pageText)
             let lines = String(pageText.prefix(6000)).components(separatedBy: .newlines).prefix(40)
             guard let abstract = lines.firstIndex(where: { compact($0).lowercased().hasPrefix("abstract") }),
-                  let title = prominentTitle(page, journal: journalHeader(in: pageText)) else { continue }
-            let values = dois(in: joiningDOILines(in: lines[..<abstract].joined(separator: "\n")))
+                  let title = prominentTitle(page, journal: journal) else { continue }
+            let cleanTitle = coverTitle(in: cover, matching: title)
+            var values = dois(in: joiningDOILines(in: lines[..<abstract].joined(separator: "\n")))
+            if values.isEmpty, cleanTitle != nil {
+                // Some articles print their DOI in the first-page footer below the abstract.
+                values = coverDOIs.intersection(dois(in: joiningDOILines(in: String(pageText.prefix(12_000)))))
+            }
             guard values.count == 1, let doi = values.first,
-                  coverDOIs.contains(doi) || coverText.contains(title.lowercased()) else { return nil }
+                  coverDOIs.contains(doi) || cleanTitle != nil || coverText.contains(title.lowercased()) else { return nil }
             if let article, article.doi != doi { return nil }
-            article = (title, doi)
+            if article == nil { article = PublishedArticle(page: index, title: cleanTitle ?? title, doi: doi, journal: journal) }
         }
         return article
+    }
+
+    private static func coverTitle(in cover: String, matching title: String) -> String? {
+        func key(_ text: String) -> String {
+            let folded = text.decomposedStringWithCompatibilityMapping.lowercased()
+            return String(folded.filter { $0.isLetter || $0.isNumber })
+        }
+        let target = key(title)
+        let lines = cover.components(separatedBy: .newlines).prefix(30)
+            .map { compact($0.replacingOccurrences(of: "\u{FFFC}", with: "")) }
+            .filter { !key($0).isEmpty }
+        for start in lines.indices {
+            for end in start..<min(start + 4, lines.count) {
+                let candidate = lines[start...end].joined(separator: " ")
+                if key(candidate) == target { return candidate }
+            }
+        }
+        return nil
     }
 
     static func arxivID(in text: String) -> String? {
@@ -164,7 +207,9 @@ enum ReferencePDFMetadata {
         } ?? variants.first
         return (preferred.flatMap(CGImageMetadataTagCopyValue) as? String).map(compact)
     }
-    static func degree(in text: String) -> ReferenceKind? {
+    enum Degree: Equatable { case mastersThesis, doctoralThesis }
+
+    static func degree(in text: String) -> Degree? {
         var cover = String(text.prefix(18_000))
         if let body = cover.range(of: #"(?im)^\s*(?:abstract|introduction|references)\s*$"#, options: .regularExpression) {
             cover = String(cover[..<body.lowerBound])

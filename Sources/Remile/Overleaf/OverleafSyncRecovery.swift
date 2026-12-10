@@ -98,7 +98,8 @@ enum OverleafSyncRecovery {
     }
     private static func files(_ commit: String, at root: URL, objects: inout [String: Data]) throws -> [String: Data] {
         let listing = try OverleafGit.run(["ls-tree", "-rlz", "--full-tree", commit], at: root).text
-        var result: [String: Data] = [:], total = 0, names = Set<String>()
+        var entries: [(path: String, id: String, size: Int)] = []
+        var total = 0, names = Set<String>()
         for row in listing.split(separator: "\0") {
             try Task.checkCancellation()
             let parts = row.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false)
@@ -107,27 +108,51 @@ enum OverleafSyncRecovery {
             guard fields.count == 4, ["100644", "100755"].contains(String(fields[0])), fields[1] == "blob", validObject(String(fields[2])),
                   let size = Int(fields[3]), size >= 0 else { throw invalid() }
             if path.split(separator: "/").contains(where: { $0.hasPrefix(".") }) { continue }
-            guard size <= OverleafSourceFiles.fileLimit, result.count < 10_000, OverleafSourceFiles.validPath(path), result[path] == nil,
+            guard size <= OverleafSourceFiles.fileLimit, entries.count < 10_000, OverleafSourceFiles.validPath(path),
                   names.insert(path.precomposedStringWithCanonicalMapping.lowercased()).inserted else { throw invalid() }
             total += size
             guard total <= OverleafSourceFiles.byteLimit else { throw invalid() }
-            let id = String(fields[2])
-            let bytes: Data
-            if let known = objects[id] { bytes = known }
-            else {
-                bytes = try OverleafGit.run(["cat-file", "blob", id], at: root).data
-                guard bytes.count == size else { throw invalid() }
-                objects[id] = bytes
-            }
-            guard bytes.count == size else { throw invalid() }
-            result[path] = bytes
+            entries.append((path, String(fields[2]), size))
         }
-        return result
+
+        var batch: [(id: String, size: Int)] = [], batchSize = 0, requested = Set<String>()
+        for entry in entries where objects[entry.id] == nil && requested.insert(entry.id).inserted {
+            // Leave room under the Git runner's 32 MiB output limit for batch headers.
+            if batchSize + entry.size > OverleafSourceFiles.fileLimit {
+                try readBlobs(batch, at: root, into: &objects)
+                batch.removeAll(keepingCapacity: true)
+                batchSize = 0
+            }
+            batch.append((entry.id, entry.size))
+            batchSize += entry.size
+        }
+        try readBlobs(batch, at: root, into: &objects)
+
+        return try Dictionary(uniqueKeysWithValues: entries.map { entry in
+            guard let bytes = objects[entry.id], bytes.count == entry.size else { throw invalid() }
+            return (entry.path, bytes)
+        })
+    }
+
+    private static func readBlobs(_ batch: [(id: String, size: Int)], at root: URL, into objects: inout [String: Data]) throws {
+        guard !batch.isEmpty else { return }
+        let input = Data((batch.map(\.id).joined(separator: "\n") + "\n").utf8)
+        let data = try OverleafGit.run(["cat-file", "--batch"], at: root, input: input).data
+        var cursor = data.startIndex
+        for entry in batch {
+            try Task.checkCancellation()
+            let header = Data((entry.id + " blob " + String(entry.size) + "\n").utf8)
+            let start = cursor + header.count, end = start + entry.size
+            guard end < data.endIndex, data[cursor..<start].elementsEqual(header), data[end] == 10 else { throw invalid() }
+            objects[entry.id] = data.subdata(in: start..<end)
+            cursor = end + 1
+        }
+        guard cursor == data.endIndex else { throw invalid() }
     }
     static func finish(_ prepared: OverleafGitSync.Prepared) throws {
         try finishReviewed(prepared.review.connection, root: prepared.review.root, recovery: prepared.recovery.deletingLastPathComponent())
     }
-    static func finishReviewed(_ connection: OverleafConnection, root: URL, recovery: URL, keepPending: Bool = true) throws {
+    static func finishReviewed(_ connection: OverleafConnection, root: URL, recovery: URL) throws {
         let url = receipt(connection, recovery: recovery)
         let stage = stage(connection, recovery: recovery)
         let pending = try OverleafGit.run(["rev-parse", "--verify", pendingReference], at: root, allowFailure: true)
@@ -137,17 +162,13 @@ enum OverleafSyncRecovery {
         guard pending.status == 0 || hasReceipt || hasStage else { return }
         let head = pending.text.trimmingCharacters(in: .whitespacesAndNewlines)
         if pending.status == 0, validObject(head) {
-            if keepPending {
-                let commands = "start\ncreate " + reference() + " " + head + "\ndelete " + pendingReference + " " + head + "\nprepare\ncommit\n"
-                _ = try OverleafGit.run(["update-ref", "--stdin"], at: root, input: Data(commands.utf8))
-            } else {
-                _ = try OverleafGit.run(["update-ref", "-d", pendingReference, head], at: root)
-            }
+            let commands = "start\ncreate " + reference() + " " + head + "\ndelete " + pendingReference + " " + head + "\nprepare\ncommit\n"
+            _ = try OverleafGit.run(["update-ref", "--stdin"], at: root, input: Data(commands.utf8))
         }
         // Remove the receipt first: a crash during cleanup leaves only a reproducible preparation.
         if hasReceipt { try manager.removeItem(at: url) }
         if hasStage { try manager.removeItem(at: stage) }
-        if keepPending { try trimReferences(at: root) }
+        try trimReferences(at: root)
     }
     static func isManagedReference(_ name: String) -> Bool {
         let prefix = "refs/remile/git-recovery/"

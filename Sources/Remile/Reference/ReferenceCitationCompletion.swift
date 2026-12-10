@@ -25,10 +25,16 @@ enum ReferenceCitationPreferences {
 }
 
 enum ReferenceCitationCompletion {
-    struct Prefix: Sendable { let range: NSRange; let query: String; let closing: String }
+    struct Prefix: Sendable {
+        let range: NSRange
+        let query: String
+        let closing: String
+        let separator: String
+        let usedKeys: Set<String>
+    }
     struct Suggestion: Sendable { let record: ReferenceRecord; let project: Bool; var relevance: ReferenceRelevance.Assessment? = nil }
     private static let expression = try! NSRegularExpression(pattern: #"(?<!\\)\\(?:cite|citep|citet|parencite|textcite|autocite|footcite|smartcite|nocite)\*?(?:\[[^\]\r\n]*\]){0,2}\{([^{}\r\n]*)$"#)
-    static func prefix(_ source: String, selection: NSRange) -> Prefix? {
+    static func prefix(_ source: String, selection: NSRange, appending: Bool = false) -> Prefix? {
         let source = source as NSString
         guard selection.length == 0, selection.location > 0, selection.location <= source.length else { return nil }
         // Work on the current line only, with a bounded look-behind.
@@ -43,7 +49,14 @@ enum ReferenceCitationCompletion {
         }
         let raw = line as NSString
         guard let match = expression.firstMatch(in: line, range: NSRange(location: 0, length: raw.length)) else { return nil }
-        let keys = raw.substring(with: match.range(at: 1)), fragment = keys.components(separatedBy: ",").last ?? ""
+        let keys = raw.substring(with: match.range(at: 1)).components(separatedBy: ",")
+        let fragment = keys.last ?? ""
+        let usedKeys = Set((appending ? keys[...] : keys.dropLast()).map { $0.trimmingCharacters(in: .whitespaces) })
+        if appending {
+            guard selection.location < source.length, source.character(at: selection.location) == 125 else { return nil }
+            return Prefix(range: NSRange(location: selection.location, length: 1), query: "", closing: "}",
+                          separator: ", ", usedKeys: usedKeys)
+        }
         let query = fragment.trimmingCharacters(in: .whitespaces)
         guard query.utf16.count <= 160 else { return nil }
         // Preserve preceding keys and whitespace, consume an existing brace only once.
@@ -59,12 +72,14 @@ enum ReferenceCitationCompletion {
         let next = end < source.length ? source.character(at: end) : 0
         let closing = next == 44 ? "" : "}"
         if next == 125 { end += 1 }
-        return Prefix(range: NSRange(location: selection.location - length, length: length + end - selection.location), query: query, closing: closing)
+        return Prefix(range: NSRange(location: selection.location - length, length: length + end - selection.location),
+                      query: query, closing: closing, separator: "", usedKeys: usedKeys)
     }
     static func suggestions(query: String, project: [ReferenceRecord], library: [ReferenceRecord], limit: Int = 8, context: String = "") -> [Suggestion] {
         suggestions(query: query, project: ReferenceCitationIndex(project), library: ReferenceCitationIndex(library), limit: limit, context: context)
     }
-    static func suggestions(query: String, project: ReferenceCitationIndex, library: ReferenceCitationIndex, limit: Int = 8, context: String = "") -> [Suggestion] {
+    static func suggestions(query: String, project: ReferenceCitationIndex, library: ReferenceCitationIndex, limit: Int = 8,
+                            context: String = "", excluding usedKeys: Set<String> = []) -> [Suggestion] {
         let limit = max(0, min(50, limit))
         guard limit > 0 else { return [] }
         let query = ReferenceCitationIndex.fold(query), words = query.split(whereSeparator: \.isWhitespace).map(String.init)
@@ -74,7 +89,7 @@ enum ReferenceCitationCompletion {
         let count = project.count + library.count
         let libraryByKey = Dictionary(grouping: library.entries, by: { $0.record.citationKey })
         var matches: [(entry: ReferenceCitationIndex.Entry, document: ReferenceRelevance.Document, local: Bool, priority: Int, score: Double)] = []
-        var keys = Set<String>()
+        var keys = usedKeys
         for (index, local) in [(project, true), (library, false)] {
             for entry in index.entries {
                 guard !Task.isCancelled else { return [] }

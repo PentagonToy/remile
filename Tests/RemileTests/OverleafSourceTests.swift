@@ -3,6 +3,27 @@ import XCTest
 @testable import Remile
 
 final class OverleafSourceTests: XCTestCase {
+    func testComparisonShowsConflictsPastTheFirstTwoThousandLines() {
+        let unchanged = String(repeating: "Common line\r\n", count: 2_500)
+        let local = unchanged + "Local line"
+        let remote = unchanged + "Overleaf line"
+        let start = OverleafComparisonExcerpt.firstLine(local: local, remote: remote)
+        XCTAssertEqual(start, 2_496)
+        XCTAssertEqual(OverleafComparisonExcerpt(local, startingAt: start).lines.last, "Local line")
+        XCTAssertEqual(OverleafComparisonExcerpt(remote, startingAt: start).lines.last, "Overleaf line")
+    }
+
+    func testComparisonKeepsCommonLinesAlignedAfterEdits() {
+        let comparison = OverleafComparisonRows(
+            local: "Introduction\nLocal wording\nExtra local line\nMethods\nResults",
+            remote: "Introduction\nRemote wording\nMethods\nNew remote line\nResults"
+        )
+        XCTAssertEqual(comparison.rows.map(\.local?.number), [1, 2, 3, 4, nil, 5])
+        XCTAssertEqual(comparison.rows.map(\.remote?.number), [1, 2, nil, 3, 4, 5])
+        XCTAssertEqual(comparison.rows.map(\.changed), [false, true, true, false, true, false])
+        XCTAssertEqual(Set(comparison.rows.map(\.id)).count, comparison.rows.count)
+    }
+
     func testBoundedEditsRoundTripUnicodeAndNewlines() throws {
         let cases = [("", "new"), ("gone", ""), ("a🧭b", "a🧪b"), ("e\u{301}\r\n", "e\u{301} changed\r\n"), ("same", "same"), ("last", "last\n")]
         for (before, after) in cases {

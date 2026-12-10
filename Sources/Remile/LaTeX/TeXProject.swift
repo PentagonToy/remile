@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
     let identity = UUID()
     lazy var liveWorkspace = OverleafOnlineWorkspace()
     lazy var sourceEditor = MarkdownEditorController()
+    var keepsOverleafDrafts = false
     var lastPreviewLocation: TeXSync.PDFLocation?
     @Published var overleafReview: OverleafReviewSnapshot?
     @Published var showsAssistant = false
@@ -87,12 +88,17 @@ import UniformTypeIdentifiers
         }
     }
     @Published private(set) var buffers: [String: String]
+    var isComposingSource: (() -> Bool)?
 
     func updateBuffer(_ file: String, to source: String?) {
         let before = buffers[file]
         guard before != source else { return }
         buffers[file] = source
         buffersChanged([file]) { _ in before }
+        if keepsOverleafDrafts, !importingSource, let source, let base = original[file] {
+            do { try OverleafDraft.write(path: file, base: base, text: source, root: root) }
+            catch { message = "Save failed: " + error.localizedDescription }
+        }
     }
 
     private func replaceBuffers(with next: [String: String]) {
@@ -166,6 +172,10 @@ import UniformTypeIdentifiers
     @Published var pdfJump: PDFJump?
     @Published var sourceJump: SourceJump?
     private var diagnosticSource: URL?
+    private var diagnosticRevision: (Int, Int, String)?
+    var diagnosticsAreStale: Bool {
+        diagnosticRevision.map { $0 != (editRevision, fileRevision, main) } ?? false
+    }
     @Published var syncing = false
     struct PDFJump { let id = UUID(); let location: TeXSync.PDFLocation }
     struct SourceJump { enum Highlight { case comment, change }; let id = UUID(); let location: TeXSync.SourceLocation; var marksLine = true; var highlight: Highlight? = nil }
@@ -197,8 +207,33 @@ import UniformTypeIdentifiers
             files = []; treeFiles = []; buffers = [:]; original = [:]; main = ""; selected = ""
             return
         }
+        let snapshot = try Self.readSourceSnapshot(root)
+        let initial = snapshot.main
+        draftBaseline = draft ? snapshot.buffers : [:]
+        treeFiles = snapshot.treeFiles; files = snapshot.files
+        buffers = snapshot.buffers; original = snapshot.buffers; main = initial; selected = initial
+        openFiles = [initial]
+        treeFolders = snapshot.treeFolders
+        collections = snapshot.collections
+        revisions = historyEnabled ? TeXHistory.read(root) : []; outline = TeXOutlineItem.project(snapshot.buffers, main: initial); captureHistory(file: initial)
+        restoreEditMarks(for: initial)
+        refreshSharedEditMarks(for: initial)
+    }
+
+    struct SourceSnapshot: Sendable {
+        let root: URL
+        let treeFiles: [String]
+        let treeFolders: [String]
+        let files: [String]
+        let buffers: [String: String]
+        let main: String
+        let collections: [TeXCollections.Group]
+    }
+
+    nonisolated static func readSourceSnapshot(_ root: URL) throws -> SourceSnapshot {
         var sources: [String: String] = [:]
         let (paths, folders) = try TeXFileSystem.snapshot(root) { url, relative, size in
+            try Task.checkCancellation()
             guard OverleafSourceFiles.source(relative) else { return }
             guard (size ?? 0) <= 4_000_000 else { throw CocoaError(.fileReadTooLarge) }
             let data = try Data(contentsOf: url)
@@ -207,98 +242,101 @@ import UniformTypeIdentifiers
         }
         let saved = (UserDefaults.standard.dictionary(forKey: "latex.mainDocuments") as? [String: String])?[root.path]
         guard let initial = TeXMainDocument.choose(sources: sources, saved: saved) else { throw TeXFileSystem.Failure(errorDescription: "Add a .tex file to open this project.") }
-        draftBaseline = draft ? sources : [:]
-        treeFiles = paths; files = sources.keys.sorted(); buffers = sources; original = sources; main = initial; selected = initial
-        openFiles = [initial]
-        treeFolders = folders
-        collections = TeXCollections.read(self.root)
-        revisions = historyEnabled ? TeXHistory.read(self.root) : []; outline = TeXOutlineItem.project(sources, main: initial); captureHistory(file: initial)
-        restoreEditMarks(for: initial)
-        refreshSharedEditMarks(for: initial)
+        return .init(root: root, treeFiles: paths, treeFolders: folders, files: sources.keys.sorted(),
+                     buffers: sources, main: initial, collections: TeXCollections.read(root))
     }
     deinit { task?.cancel(); job?.stop(); outlineTask?.cancel(); historyTask?.cancel(); syncTask?.cancel(); TeXCache.discard(cachedBuild); if let draftDirectory { try? FileManager.default.removeItem(at: draftDirectory) } }
     var draftChanged: Bool { isDraft && (buffers != draftBaseline || Set(treeFiles) != Set(draftBaseline.keys) || connectedName != nil) }
     var dirty: Bool { buffers != original || draftChanged }
-    /// Live updates touch one known source, with buffer and disk compare-and-swap checks.
-    func installLiveSource(_ file: String, expected: String, text: String, expectedDisk: String) throws {
-        guard buffers[file] == expected, files.contains(file), treeFiles.contains(file) else { throw OverleafSource.Failure.staleDraft }
-        let url = root.appendingPathComponent(file)
-        guard url.resolvingSymlinksInPath() == url.standardizedFileURL,
-              url.path.hasPrefix(root.path + "/"),
-              try url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else { throw OverleafSource.Failure.staleDraft }
-        let disk = try String(contentsOf: url, encoding: .utf8)
-        guard disk == expectedDisk || disk == expected else { throw OverleafSource.Failure.staleDraft }
-        try OverleafSource.validate(text)
-        if disk != text { try text.write(to: url, atomically: true, encoding: .utf8) }
-        if expected != text {
-            importingSource = true
-            updateBuffer(file, to: text)
-            importingSource = false
-        }
-        original[file] = text
-        saveEditMarks(for: file, text: text)
-        if file == selected { refreshSharedEditMarks(for: file) }
-    }
+    var savedBuffers: [String: String] { original }
     struct LiveFileInstall: Sendable {
         let root: URL
         let editRevision: Int
         let fileRevision: Int
-        let expected: [String: Data]
+        let expectedDisk: [String: Data]
         let result: [String: Data]
         let paths: Set<String>
         let moved: [String: String]
         let matchesRemote: Bool
+        let recoveredDrafts: [OverleafDraft.Recovery]
     }
+
     /// Build a validated immutable plan off-main. The editor must still match its captured revisions at install.
     nonisolated static func prepareLiveInstall(root: URL, buffers: [String: String], editRevision: Int, fileRevision: Int,
-                                               base: [String: Data], result: [String: Data], head: String) throws -> LiveFileInstall {
-        let current = try OverleafSourceFiles.scan(root, buffers: buffers)
+                                               base: [String: Data], result: [String: Data], head: String,
+                                               saved: [String: String]? = nil) throws -> LiveFileInstall {
+        let disk = try OverleafSourceFiles.scan(root)
+        var current = disk
+        for (path, text) in buffers {
+            guard disk[path] != nil else {
+                if saved?[path] != nil, saved?[path] != text { throw OverleafSourceFiles.Failure.stale }
+                continue
+            }
+            let bytes = Data(text.utf8)
+            if let original = saved?[path] {
+                let expected = Data(original.utf8)
+                if disk[path] != expected {
+                    if bytes == expected { continue }
+                    guard let diskText = disk[path].flatMap({ String(data: $0, encoding: .utf8) }) else {
+                        throw OverleafSourceFiles.Failure.stale
+                    }
+                    current[path] = Data(try OverleafSourceText.merge(base: original, local: text, remote: diskText).utf8)
+                    continue
+                }
+            }
+            current[path] = bytes
+        }
         guard try OverleafGit.head(root) == head else { throw OverleafGit.Failure("Git history changed during sync. Review changes.") }
-        let merged = try OverleafGitSync.reconcile(base: base, current: current, result: result)
-        let touched = Set(current.keys).union(merged.keys).filter { current[$0] != merged[$0] }
+        var recoveredDrafts: [OverleafDraft.Recovery] = []
+        let merged = try OverleafGitSync.reconcile(base: base, current: current, result: result) { path, text in
+            recoveredDrafts.append(try OverleafDraft.keepRecoveryCopy(path: path, text: text, root: root))
+        }
+        let touched = Set(current.keys).union(merged.keys).filter { path in
+            if current[path] != merged[path] { return true }
+            guard let text = buffers[path], let bytes = merged[path] else { return false }
+            return !text.utf8.elementsEqual(bytes)
+        }
         return .init(root: root, editRevision: editRevision, fileRevision: fileRevision,
-                     expected: current, result: merged, paths: Set(touched),
-                     moved: OverleafGitSync.exactSourceRenames(base: current, changed: merged), matchesRemote: merged == result)
+                     expectedDisk: disk.filter { touched.contains($0.key) }, result: merged, paths: Set(touched),
+                     moved: OverleafGitSync.exactSourceRenames(base: current, changed: merged),
+                     matchesRemote: merged == result, recoveredDrafts: recoveredDrafts)
     }
-    /// Apply only a current plan. Unbuffered files retain an exact final check against external edits.
+    /// Apply only a current plan and recheck the disk immediately before each write.
     func installLiveFiles(_ plan: LiveFileInstall) throws {
-        let expected = plan.expected, result = plan.result, paths = plan.paths
+        let expectedDisk = plan.expectedDisk, result = plan.result, paths = plan.paths
         let moved = plan.moved
         let textOnly = paths.allSatisfy { buffers[$0] != nil && result[$0] != nil && OverleafSourceFiles.source($0) }
         guard root.standardizedFileURL.path == plan.root.standardizedFileURL.path, editRevision == plan.editRevision, fileRevision == plan.fileRevision,
               !compiling || textOnly else { throw OverleafSourceFiles.Failure.stale }
         guard !paths.isEmpty else { return }
-        for path in paths where buffers[path] == nil || !OverleafSourceFiles.source(path) {
-            let url = try TeXFileSystem.url(path, root: root)
-            var disk: Data?
-            if FileManager.default.fileExists(atPath: url.path) {
-                let values = try url.resourceValues(forKeys: [.isSymbolicLinkKey, .fileSizeKey])
-                guard values.isSymbolicLink != true, (values.fileSize ?? Int.max) <= OverleafSourceFiles.fileLimit else { throw OverleafSourceFiles.Failure.stale }
-                disk = try Data(contentsOf: url, options: .mappedIfSafe)
-            }
-            guard disk == expected[path] else { throw OverleafSourceFiles.Failure.stale }
-        }
+        guard isComposingSource?() != true else { throw OverleafSourceFiles.Failure.stale }
         for path in paths {
             guard OverleafSourceFiles.validPath(path) else { throw OverleafSourceFiles.Failure.invalid }
             if let bytes = result[path], OverleafSourceFiles.source(path) {
                 guard bytes.count <= OverleafSource.textLimit, String(data: bytes, encoding: .utf8) != nil else { throw OverleafSourceFiles.Failure.invalid }
             }
-            _ = try TeXFileSystem.url(path, root: root)
+            let url = try TeXFileSystem.url(path, root: root)
+            guard try liveDiskContents(at: url) == expectedDisk[path] else { throw OverleafSourceFiles.Failure.stale }
         }
         var installed: [String] = []
+        let snapshot: (paths: [String], folders: [String])
         do {
             for path in paths.sorted() {
                 let url = try TeXFileSystem.url(path, root: root)
+                guard try liveDiskContents(at: url) == expectedDisk[path] else { throw OverleafSourceFiles.Failure.stale }
                 if let bytes = result[path] {
                     try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try bytes.write(to: url, options: .atomic)
                 } else if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
                 installed.append(path)
             }
+            snapshot = textOnly ? (treeFiles, treeFolders) : try TeXFileSystem.snapshot(root)
         } catch {
             for path in installed {
-                let url = root.appendingPathComponent(path)
-                if let bytes = expected[path] { try? bytes.write(to: url, options: .atomic) }
+                guard let url = try? TeXFileSystem.url(path, root: root) else { continue }
+                do { guard try liveDiskContents(at: url) == result[path] else { continue } }
+                catch { continue }
+                if let bytes = expectedDisk[path] { try? bytes.write(to: url, options: .atomic) }
                 else { try? FileManager.default.removeItem(at: url) }
             }
             throw error
@@ -327,7 +365,10 @@ import UniformTypeIdentifiers
             }
         }
         importingSource = false
-        (treeFiles, treeFolders) = try TeXFileSystem.snapshot(root)
+        if keepsOverleafDrafts {
+            for path in paths { try? OverleafDraft.remove(path, root: root) }
+        }
+        (treeFiles, treeFolders) = snapshot
         let visiblePaths = Set(treeFiles)
         for path in buffers.keys where !visiblePaths.contains(path) {
             updateBuffer(path, to: nil)
@@ -348,6 +389,14 @@ import UniformTypeIdentifiers
         refreshSharedEditMarks(for: selected)
         openFiles.removeAll { !treeFiles.contains($0) }
         build = nil; outputCurrent = false; fileRevision += 1
+    }
+
+    private func liveDiskContents(at url: URL) throws -> Data? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        let values = try url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey, .fileSizeKey])
+        guard values.isSymbolicLink != true, values.isRegularFile == true,
+              (values.fileSize ?? Int.max) <= OverleafSourceFiles.fileLimit else { throw OverleafSourceFiles.Failure.stale }
+        return try Data(contentsOf: url, options: .mappedIfSafe)
     }
     var source: Binding<String> {
         Binding(get: { self.buffers[self.selected] ?? "" }, set: { source in
@@ -401,9 +450,10 @@ import UniformTypeIdentifiers
         build = nil; outputCurrent = false; fileRevision += 1
     }
     /// Refresh reviewed disk contents without replacing the editor or its document identity.
-    func reloadReviewedFiles(discardUnsaved: Bool = false) throws {
+    func reloadReviewedFiles(discardUnsaved: Bool = false, snapshot prepared: SourceSnapshot? = nil) throws {
         guard discardUnsaved || !dirty else { throw TeXFileSystem.Failure(errorDescription: "The source changed during review. Your unsaved edits were kept. Check changes again.") }
-        let snapshot = try TeXProject(root, historyEnabled: false, displayName: connectedName, editMarkStore: editMarkStore)
+        let snapshot = try prepared ?? Self.readSourceSnapshot(root)
+        guard snapshot.root == root else { throw CancellationError() }
         let selectedBefore = selected
         let trackedChanges = provenance.keys.filter { buffers[$0] != snapshot.buffers[$0] }
         treeFiles = snapshot.treeFiles; treeFolders = snapshot.treeFolders; files = snapshot.files
@@ -455,6 +505,7 @@ import UniformTypeIdentifiers
             for (file, source) in staged {
                 try source.write(to: root.appendingPathComponent(file), atomically: true, encoding: .utf8)
                 original[file] = source
+                if keepsOverleafDrafts { try? OverleafDraft.remove(file, root: root) }
                 saveEditMarks(for: file, text: source)
             }
             message = nil; return true
@@ -463,6 +514,10 @@ import UniformTypeIdentifiers
     func confirmLeaving() -> Bool {
         for file in pendingHistory { captureHistory(file: file) }; historyTask?.cancel(); historyTask = nil
         guard dirty else { syncTask?.cancel(); stop(); discardDraft(); return true }
+        if keepsOverleafDrafts {
+            guard save() else { return false }
+            syncTask?.cancel(); stop(); return true
+        }
         let alert = NSAlert(); alert.messageText = "Save LaTeX project changes?"; alert.addButton(withTitle: "Save"); alert.addButton(withTitle: "Cancel"); alert.addButton(withTitle: "Don’t Save")
         let response = alert.runModal()
         if response == .alertSecondButtonReturn { return false }
@@ -485,9 +540,10 @@ import UniformTypeIdentifiers
         let configuration = selectedConfiguration
         self.submissionCheck = submissionCheck
         outputCurrent = false
+        diagnosticRevision = (editRevision, fileRevision, main)
         if !configuration.missingTools(buffers: buffers, submissionCheck: submissionCheck).isEmpty {
             setupIssue = nil; setupNeeded = false; compileFailed = true; showsLog = submissionCheck || pdf == nil; showsHistory = false
-            message = "TeX tools are missing."
+            log = ""; message = "TeX tools are missing."
             diagnostics = [TeXDiagnostic(id: 0, severity: .error, message: message!, file: nil, line: nil)]
             return
         }
@@ -507,6 +563,7 @@ import UniformTypeIdentifiers
             do {
                 try await self?.refreshFileTree()
                 guard let buffers = self?.buffers, self?.compileID == id else { return }
+                if let self { self.diagnosticRevision = (self.editRevision, self.fileRevision, main) }
                 let (result, issue, alternative) = try await Task.detached {
                     let result = try job.run(root: root, main: main, buffers: buffers, configuration: configuration, output: destination, scratch: scratch, submissionCheck: submissionCheck)
                     let issue = result.pdf == nil ? TeXSetupIssue.detect(result.log) : nil
@@ -585,6 +642,8 @@ import UniformTypeIdentifiers
         }
     }
     private func scheduleHistory() {
+        // The live workspace saves the working copy between Git operations.
+        guard !keepsOverleafDrafts else { return }
         if !historyEnabled || isDraft {
             // Keep one pending save while typing, including during Git I/O.
             // A quiet-period debounce could leave a long session only in RAM.
@@ -670,6 +729,7 @@ import UniformTypeIdentifiers
     @discardableResult func move(_ path: String, to target: String) -> Bool {
         guard !overleafEditingLocked else { return false }
         guard !compiling else { message = "Wait for compilation to finish."; return false }
+        guard !keepsOverleafDrafts || !dirty || save() else { return false }
         do {
             captureHistory(file: selected); try TeXFileSystem.move(root: root, from: path, to: target)
             func mapped(_ file: String) -> String { file == path ? target : file.hasPrefix(path + "/") ? target + file.dropFirst(path.count) : file }
@@ -701,7 +761,8 @@ import UniformTypeIdentifiers
         let alert = NSAlert(); alert.messageText = paths.count == 1 ? "Move “\((paths[0] as NSString).lastPathComponent)” to Trash?" : "Move \(paths.count) items to Trash?"
         if connected { alert.informativeText = "Also deleted from Overleaf." }
         alert.addButton(withTitle: "Move to Trash"); alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn, !overleafEditingLocked else { return }
+        guard alert.runModal() == .alertFirstButtonReturn, !overleafEditingLocked,
+              !keepsOverleafDrafts || !dirty || save() else { return }
         for path in paths {
             do {
                 let removed = files.filter { $0 == path || $0.hasPrefix(path + "/") }

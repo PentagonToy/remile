@@ -9,6 +9,47 @@ final class ReferencePDFTitleTests: XCTestCase {
     private let productionTitle = "ef0c03685 1..66"
     private let articleTitle = "A synthetic study of reacting flows"
 
+    @MainActor func testImportAssignsKeyAfterRecognitionAndKeepsExistingKeys() async throws {
+        let defaults = UserDefaults.standard
+        let domain = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        var online = domain
+        online[NetworkAccessGate.preference] = false
+        defaults.setVolatileDomain(online, forName: UserDefaults.argumentDomain)
+        defer { defaults.setVolatileDomain(domain, forName: UserDefaults.argumentDomain) }
+        let DOI = "10.1000/reference-case"
+        let title = "LES combustion model for premixed flames"
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("Manuscript.pdf")
+        let pdf = try makePDF(infoTitle: title, body: ["doi: " + DOI, "Abstract"])
+        try XCTUnwrap(pdf.dataRepresentation()).write(to: file)
+        let repository = ReferenceRepository(root: root.appendingPathComponent("Library"), keyRule: .surnameYearTwoWords)
+        var existing = try XCTUnwrap(repository.add([ReferenceRecord(fields: ["doi": DOI])]).first)
+        existing.key = "MyExistingKey"
+        let manual = try repository.update(existing, expected: existing.revision, renameKey: true)
+        let lookup: @Sendable (ReferenceRecord) async throws -> ReferenceRecord = { draft in
+            XCTAssertEqual(draft.fields["doi"], DOI)
+            XCTAssertEqual(try repository.records().map(\.citationKey), [manual.citationKey])
+            return ReferenceRecord(fields: ["title": title, "doi": DOI, "author": "Berger, Lukas", "year": "2025"])
+        }
+        let attached = try await ReferenceRecognition.importFiles([file], repository: repository, library: ReferenceLibrary.primaryID, matchingExisting: true, lookup: lookup)
+        XCTAssertEqual(attached.first?.citationKey, "MyExistingKey")
+        XCTAssertEqual(attached.first?.authors, "Berger, Lukas")
+        let imported = try await ReferenceRecognition.importFiles([file], repository: repository, library: ReferenceLibrary.primaryID, matchingExisting: false, lookup: lookup)
+        XCTAssertEqual(imported.map(\.citationKey), ["Berger_2025_LES_combustion"])
+        XCTAssertEqual(imported.first?.attachments.count, 1)
+        XCTAssertEqual(try repository.records().first { $0.id == existing.id }?.key, "MyExistingKey")
+        online[NetworkAccessGate.preference] = true
+        defaults.setVolatileDomain(online, forName: UserDefaults.argumentDomain)
+        let offline = try await ReferenceRecognition.importFiles([file], repository: repository, library: ReferenceLibrary.primaryID, matchingExisting: false, lookup: { _ in
+            XCTFail("Offline import attempted metadata lookup")
+            throw CancellationError()
+        })
+        XCTAssertEqual(offline.map(\.citationKey), ["Reference_nd_LES_combustion"])
+        XCTAssertEqual(offline.first?.attachments.count, 1)
+    }
+
     func testProductionTitleUsesXMPOrPrintedTitle() throws {
         let embedded = try makePDF(infoTitle: productionTitle, xmpTitle: articleTitle)
         XCTAssertEqual(embedded.documentAttributes?[PDFDocumentAttribute.titleAttribute] as? String, productionTitle)
@@ -121,6 +162,57 @@ final class ReferencePDFTitleTests: XCTestCase {
                                    body: ["doi: 10.1234/paper", "Abstract"])
         cover.insert(try XCTUnwrap(matching.page(at: 0)), at: 1)
         XCTAssertEqual(ReferencePDFMetadata.fields(cover, fallback: "File name")["doi"], "10.1234/paper")
+    }
+
+    func testRepositoryCoverMatchesFooterDOIAndIndexesTheArticlePage() async throws {
+        let title = "A novel framework for theoretical flames"
+        let doi = "10.1234/flammability.2026"
+        let cover = try makePDF(infoTitle: productionTitle, body: [
+            "A novel framework for", "theoretical flames", "Citation for published version (APA):",
+            "DOI: " + doi, "Archive rights policy"
+        ])
+        let unrelated = try makePDF(infoTitle: productionTitle, printedTitle: "An unrelated article on something else",
+                                    body: ["Abstract", "https://doi.org/" + doi])
+        cover.insert(try XCTUnwrap(unrelated.page(at: 0)), at: 1)
+        XCTAssertNil(ReferencePDFMetadata.repositoryArticle(cover))
+        cover.removePage(at: 1)
+
+        let article = try makePDF(infoTitle: productionTitle, printedTitle: "A novelframeworkfortheoretical flames",
+                                  body: ["Abstract", "A summary of the research.", "https://doi.org/" + doi])
+        cover.insert(try XCTUnwrap(article.page(at: 0)), at: 1)
+        let fields = ReferencePDFMetadata.fields(cover, fallback: "")
+        XCTAssertEqual(fields["title"], title)
+        XCTAssertEqual(fields["doi"], doi)
+        XCTAssertEqual(ReferencePDFMetadata.repositoryArticle(cover)?.page, 1)
+        try await checkRepositoryCoverIndex(XCTUnwrap(cover.dataRepresentation()), titleQuery: "framework theoretical flames", coverOnlyQuery: "archive rights policy")
+    }
+
+    func testLocalRepositoryCoverFixtureWhenProvided() async throws {
+        guard let path = ProcessInfo.processInfo.environment["REMILE_REPOSITORY_COVER_FIXTURE"] else {
+            throw XCTSkip("Set REMILE_REPOSITORY_COVER_FIXTURE to verify the local repository PDF")
+        }
+        let pdf = try XCTUnwrap(PDFDocument(url: URL(fileURLWithPath: path)))
+        let fields = ReferencePDFMetadata.fields(pdf, fallback: "")
+        XCTAssertEqual(fields["title"], "State-of-the-art in premixed combustion modeling using flamelet generated manifolds")
+        XCTAssertEqual(fields["doi"], "10.1016/j.pecs.2016.07.001")
+        XCTAssertEqual(fields["journal"], "Progress in Energy and Combustion Science")
+        try await checkRepositoryCoverIndex(Data(contentsOf: URL(fileURLWithPath: path)), titleQuery: "premixed combustion modeling using flamelet generated manifolds",
+                                            coverOnlyQuery: #""take down policy""#)
+    }
+
+    private func checkRepositoryCoverIndex(_ pdf: Data, titleQuery: String, coverOnlyQuery: String) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let documents = root.appendingPathComponent("Documents")
+        try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try pdf.write(to: documents.appendingPathComponent("Paper.pdf"))
+        let index = LibraryIndex(location: root.appendingPathComponent("Index.sqlite"))
+        try await index.add(documents)
+        try await index.refresh { _ in }
+        let titleHits = try await index.rankedSearch(titleQuery)
+        XCTAssertEqual(titleHits.first?.page, 2)
+        let coverHits = try await index.rankedSearch(coverOnlyQuery)
+        XCTAssertFalse(coverHits.contains { $0.page == 1 })
     }
 
     func testOrderedXMPCreatorsSurvivePDFImportAndBibTeXExport() throws {

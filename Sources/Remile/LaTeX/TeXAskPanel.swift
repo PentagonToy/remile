@@ -22,7 +22,6 @@ struct TeXAskPanel: View {
                     Spacer()
                     Button(action: close) { SymbolIcon(systemName: "xmark") }.accessibilityLabel("Close Ask")
                 }.buttonStyle(RemileToolStyle()).padding(10)
-                Divider()
                 ManuscriptReviewPanel(project: project)
             } else {
                 AssistantPanel(assistant: assistant, passages: [], topic: project.displayName, select: reveal, close: close, retrieve: retrieve, composerActions: AnyView(composerActions))

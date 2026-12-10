@@ -10,18 +10,14 @@ struct PDFDocumentTabs: View {
     @ObservedObject private var windows = RemileWindows.shared
 
     var body: some View {
-        VStack(spacing: 0) {
-            Divider()
-            HStack(spacing: RemileControl.spacing) {
-                if let reader {
-                    GeometryReader { geometry in
-                        documentTabs(for: reader, availableWidth: geometry.size.width)
-                    }
-                } else { Spacer(minLength: 0) }
-                Divider().frame(height: 16).accessibilityHidden(true)
-                ReaderThemeButton()
-            }.padding(.horizontal, DocumentTabMetrics.inset).frame(height: DocumentTabMetrics.height).background(RemileStyle.editorBar)
-        }
+        HStack(spacing: RemileControl.spacing) {
+            if let reader {
+                GeometryReader { geometry in
+                    documentTabs(for: reader, availableWidth: geometry.size.width)
+                }
+            } else { Spacer(minLength: 0) }
+            ReaderThemeButton()
+        }.padding(.horizontal, DocumentTabMetrics.inset).frame(height: DocumentTabMetrics.height).background(RemileStyle.editorBar)
     }
 
     private func documentTabs(for reader: ReadingSession, availableWidth: CGFloat) -> some View {

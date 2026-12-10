@@ -3,7 +3,15 @@ import WebKit
 
 /// Local, deterministic completion shared by Markdown mathematics and TeX projects.
 enum EditorCompletion {
-    struct Item: Equatable { let label: String; let insertion: String; var caret: Int? = nil; var referenceID: UUID? = nil; var detail: String? = nil; var annotation: String? = nil }
+    struct Item: Equatable {
+        let label: String
+        let insertion: String
+        var caret: Int? = nil
+        var referenceID: UUID? = nil
+        var detail: String? = nil
+        var annotation: String? = nil
+        var continuesCitation = false
+    }
     struct Context { let range: NSRange; let items: [Item] }
     static let environments = ["align", "align*", "aligned", "equation", "equation*", "gather", "gather*", "itemize", "enumerate", "description", "figure", "table", "tabular", "cases", "matrix", "pmatrix", "bmatrix", "split", "document", "abstract"]
     private static let texCommands = MathCompletion.commands + ["item ", "includegraphics{}", "includesvg{}", "section{}", "subsection{}", "subsubsection{}", "chapter{}", "part{}", "paragraph{}", "caption{}", "label{}", "ref{}", "eqref{}", "autoref{}", "cref{}", "pageref{}", "cite{}", "citep{}", "citet{}", "parencite{}", "textcite{}", "texttt{}", "emph{}", "input{}", "include{}", "subfile{}", "usepackage{}", "documentclass{}", "bibliography{}", "bibliographystyle{}", "addbibresource{}", "printbibliography", "newcommand{}{}", "renewcommand{}{}", "newenvironment{}{}{}", "DeclareMathOperator{}{}", "title{}", "author{}", "date{}", "maketitle", "tableofcontents", "footnote{}", "url{}", "href{}{}", "centering", "hline", "toprule", "midrule", "bottomrule", "textwidth", "linewidth", "newpage", "clearpage", "vspace{}", "hspace{}"].map { "\\" + $0 }
@@ -24,6 +32,15 @@ enum EditorCompletion {
 
     static func commandName(_ template: String) -> Substring {
         template.prefix { $0 != "{" && !$0.isWhitespace }
+    }
+
+    static func orderedCommands(_ items: [Item], matching typed: String) -> [Item] {
+        items.sorted { left, right in
+            let a = commandName(left.label), b = commandName(right.label)
+            if (a == typed) != (b == typed) { return a == typed }
+            if a.hasPrefix("\\") != b.hasPrefix("\\") { return a.hasPrefix("\\") }
+            return a == b ? left.label < right.label : a < b
+        }
     }
 
     static func commandItem(_ template: String, text: NSString, cursor: Int, detail: String? = nil) -> Item {
@@ -105,13 +122,7 @@ enum EditorCompletion {
             items.append(commandItem(template, text: value, cursor: selection.location))
         }
         guard !items.isEmpty else { return nil }
-        items.sort { a, b in
-            let aCommand = a.label.hasPrefix("\\"), bCommand = b.label.hasPrefix("\\")
-            let aExact = commandName(a.label) == typed, bExact = commandName(b.label) == typed
-            if aExact != bExact { return aExact }
-            return aCommand == bCommand ? a.label < b.label : aCommand
-        }
-        return Context(range: command, items: Array(items.prefix(8)))
+        return Context(range: command, items: Array(orderedCommands(items, matching: typed).prefix(8)))
     }
 }
 
@@ -129,6 +140,7 @@ enum EditorCompletion {
     private var footer: NSView?
     private var mathPreview: CompletionMathPreview?
     private var previewedTemplate: String?
+    var citationAccepted: (() -> Void)?
     var visible: Bool { panel?.isVisible == true }
     func show(in view: NSTextView, tex: Bool, custom: EditorCompletion.Context? = nil, prepare: ((EditorCompletion.Item) throws -> Void)? = nil, failure: ((String) -> Void)? = nil, explicit: Bool = false) {
         guard view.window?.firstResponder === view, !view.hasMarkedText(), let context = custom ?? EditorCompletion.context(view.string, selection: view.selectedRange(), tex: tex, explicit: explicit), let window = view.window else { dismiss(); return }
@@ -271,6 +283,7 @@ enum EditorCompletion {
         dismiss()
         view.window?.makeFirstResponder(view); view.breakUndoCoalescing(); view.insertText(item.insertion, replacementRange: context.range)
         view.setSelectedRange(NSRange(location: context.range.location + (item.caret ?? (item.insertion as NSString).length), length: 0)); view.undoManager?.setActionName("Complete TeX"); view.breakUndoCoalescing()
+        if item.continuesCitation { citationAccepted?() }
     }
     func dismiss() {
         panel?.orderOut(nil)

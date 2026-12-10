@@ -167,8 +167,6 @@ struct ZoteroExtensionCard: View {
     @AppStorage(ZoteroAccess.enabledKey) private var enabled = false
     @StateObject private var model = ZoteroExtensionModel()
     @State private var showConnection = false
-    @State private var confirming = false
-    @State private var pending = false
     var body: some View {
         HStack(spacing: RemileControl.spacing) {
             Button { showConnection = true } label: {
@@ -179,16 +177,18 @@ struct ZoteroExtensionCard: View {
                     }
                 }.frame(maxWidth: .infinity, minHeight: RemileControl.toolHit, alignment: .leading).contentShape(Rectangle())
             }.buttonStyle(.plain).disabled(!enabled).remileHelp("Choose Zotero libraries")
-            Toggle("Zotero", isOn: Binding(get: { enabled }, set: { pending = $0; confirming = true }))
+            Toggle("Zotero", isOn: $enabled)
                 .labelsHidden().toggleStyle(.switch).controlSize(.small).accessibilityLabel("Enable Zotero")
         }.padding(RemileControl.rowSpacing * 2).frame(maxWidth: .infinity, alignment: .leading)
             .background(RemileStyle.surface, in: RoundedRectangle(cornerRadius: RemileRadius.card))
-            .alert(pending ? "Enable Zotero?" : "Turn off Zotero?", isPresented: $confirming) {
-                Button(pending ? "Enable" : "Turn off") { enabled = pending; if !enabled { model.leave(); Task { await ZoteroCitationSources.shared.clear() } } }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text(pending ? "Use this experimental integration at your own risk. Zotero originals stay unchanged." : "Zotero citation sources will be unavailable. Existing project bibliographies will remain.")
-            }.sheet(isPresented: $showConnection) {
+            .onChange(of: enabled) { _, enabled in
+                if !enabled {
+                    model.leave()
+                    showConnection = false
+                    Task { await ZoteroCitationSources.shared.clear() }
+                }
+            }
+            .sheet(isPresented: $showConnection) {
                 ZoteroConnection(model: model, references: references, showReference: showReference)
             }
     }

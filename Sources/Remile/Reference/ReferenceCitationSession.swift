@@ -18,8 +18,8 @@ import Foundation
     deinit { libraryTask?.cancel(); projectTask?.cancel() }
     func invalidate() { generation = UUID(); libraryTask?.cancel(); libraryTask = nil; selectedLibraries = []; libraryVersion = nil; offered = [:] }
     func release() { invalidate(); projectTask?.cancel(); projectTask = nil; bibliographySources = [:] }
-    func completion(source: String, selection: NSRange, buffers: [String: String]) async -> EditorCompletion.Context? {
-        guard !Task.isCancelled, let prefix = ReferenceCitationCompletion.prefix(source, selection: selection) else { return nil }
+    func completion(source: String, selection: NSRange, buffers: [String: String], appending: Bool = false) async -> EditorCompletion.Context? {
+        guard !Task.isCancelled, let prefix = ReferenceCitationCompletion.prefix(source, selection: selection, appending: appending) else { return nil }
         let requestGeneration = generation
         let choice = ReferenceCitationPreferences.read(context)
         let repository = repository
@@ -66,7 +66,8 @@ import Foundation
         guard !Task.isCancelled, self.generation == generation else { return nil }
         let sentence = ReferenceRelevance.sentence(source, before: selection.location)
         let ranking = Task.detached(priority: .userInitiated) {
-            ReferenceCitationCompletion.suggestions(query: prefix.query, project: projectIndex, library: libraryIndex, context: sentence)
+            ReferenceCitationCompletion.suggestions(query: prefix.query, project: projectIndex, library: libraryIndex,
+                                                    context: sentence, excluding: prefix.usedKeys)
         }
         let suggestions = await withTaskCancellationHandler { await ranking.value } onCancel: { ranking.cancel() }
         guard !Task.isCancelled, self.generation == generation else { return nil }
@@ -88,8 +89,10 @@ import Foundation
             let annotation: String?
             if origin != nil { annotation = suggestion.project ? "Project · Zotero" : "Zotero" }
             else { annotation = suggestion.relevance?.label }
-            return EditorCompletion.Item(label: record.citationKey, insertion: record.citationKey + prefix.closing,
-                referenceID: suggestion.project ? nil : record.id, detail: details.joined(separator: "\n"), annotation: annotation)
+            let key = prefix.separator + record.citationKey
+            return EditorCompletion.Item(label: key, insertion: key + prefix.closing, caret: key.utf16.count,
+                referenceID: suggestion.project ? nil : record.id, detail: details.joined(separator: "\n"), annotation: annotation,
+                continuesCitation: !prefix.closing.isEmpty)
         }
         return EditorCompletion.Context(range: prefix.range, items: items)
     }

@@ -89,7 +89,7 @@ struct PDFOutlinePanel: View {
     }
     var body: some View {
         let entries = Self.entries(document)
-        if entries.isEmpty { ContentUnavailableView("No outline", systemImage: "list.bullet").frame(maxWidth: .infinity, maxHeight: .infinity) }
+        if entries.isEmpty { RemileEmptyState("No outline", systemImage: "list.bullet").frame(maxWidth: .infinity, maxHeight: .infinity) }
         else {
             List(entries) { entry in
                 Button {

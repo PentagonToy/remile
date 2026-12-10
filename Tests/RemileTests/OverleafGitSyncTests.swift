@@ -1,30 +1,161 @@
 import Foundation
+import PDFKit
 import XCTest
 @testable import Remile
 
 final class OverleafGitSyncTests: XCTestCase {
+    func testConnectingGitKeepsTheWorkingCopyAndRecoveredDrafts() throws {
+        try fixture { local, _, remote, connection in
+            let manager = FileManager.default
+            let metadata = local.appendingPathComponent(".git")
+            try manager.removeItem(at: metadata)
+            let source = local.appendingPathComponent("main.tex")
+            let original = try Data(contentsOf: source)
+            let recovered = metadata.appendingPathComponent("remile-draft-recovery/recovered.tex")
+            try manager.createDirectory(at: recovered.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("Saved draft".utf8).write(to: recovered)
+            let hiddenFile = local.appendingPathComponent(".personal")
+            try Data("Local settings".utf8).write(to: hiddenFile)
+
+            let clone = local.deletingLastPathComponent().appendingPathComponent("clone")
+            XCTAssertEqual(try OverleafGit.clone(connection, root: clone, transport: remote.path), "main")
+            try Data("An unsynced edit".utf8).write(to: source)
+            XCTAssertThrowsError(try OverleafGit.verifyLocalSource(root: local, clone: clone))
+            XCTAssertEqual(try String(contentsOf: source, encoding: .utf8), "An unsynced edit")
+            XCTAssertFalse(manager.fileExists(atPath: metadata.appendingPathComponent("HEAD").path))
+
+            try original.write(to: source)
+            try OverleafGit.verifyLocalSource(root: local, clone: clone)
+            XCTAssertThrowsError(try OverleafGit.installGitMetadata(root: local, clone: clone, remote: remote.path) {
+                throw CocoaError(.fileWriteNoPermission)
+            })
+            XCTAssertFalse(OverleafGit.hasCheckout(local))
+            XCTAssertEqual(try String(contentsOf: recovered, encoding: .utf8), "Saved draft")
+            try manager.removeItem(at: clone)
+            _ = try OverleafGit.clone(connection, root: clone, transport: remote.path)
+            try OverleafGit.verifyLocalSource(root: local, clone: clone)
+            var persisted = false
+            try OverleafGit.installGitMetadata(root: local, clone: clone, remote: remote.path) { persisted = true }
+            XCTAssertTrue(persisted)
+            XCTAssertEqual(try Data(contentsOf: source), original)
+            XCTAssertEqual(try String(contentsOf: recovered, encoding: .utf8), "Saved draft")
+            XCTAssertEqual(try String(contentsOf: hiddenFile, encoding: .utf8), "Local settings")
+            XCTAssertEqual(try OverleafGit.head(local), try git(["rev-parse", "main"], remote))
+        }
+    }
+
+    @MainActor func testConnectingGitReusesTheOpenWorkspace() async throws {
+        let manager = FileManager.default
+        let folder = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: folder) }
+        let remote = folder.appendingPathComponent("remote.git")
+        let seed = folder.appendingPathComponent("seed")
+        _ = try git(["init", "--bare", "--initial-branch=main", remote.path], folder)
+        _ = try git(["clone", remote.path, seed.path], folder)
+        let source = "Same open source\n"
+        try Data(source.utf8).write(to: seed.appendingPathComponent("main.tex"))
+        try Data(source.utf8).write(to: seed.appendingPathComponent("chapter.tex"))
+        _ = try git(["add", "."], seed); _ = try git(["commit", "-m", "Seed"], seed); _ = try git(["push"], seed)
+        let remoteHead = try git(["rev-parse", "main"], remote)
+
+        let directory = folder.appendingPathComponent("Library")
+        let connection = OverleafConnection(id: UUID(), projectID: String(repeating: "a", count: 24),
+                                             name: "Fixture", account: "Test", branch: "master")
+        let root = OverleafLibrary.projectRoot(connection, directory: directory)
+        try manager.createDirectory(at: root, withIntermediateDirectories: true)
+        try JSONEncoder().encode([connection]).write(to: directory.appendingPathComponent("projects.json"))
+        try Data(source.utf8).write(to: root.appendingPathComponent("main.tex"))
+        try Data(source.utf8).write(to: root.appendingPathComponent("chapter.tex"))
+        let library = OverleafLibrary(directory: directory)
+        let project = try TeXProject(root, historyEnabled: false)
+        project.compiling = true
+        project.selected = "chapter.tex"
+        let workspace = OverleafOnlineWorkspace(transport: remote.path)
+        await workspace.start(project: project, library: library, connection: connection)
+        await workspace.retry(allowKeychainApproval: true)
+        await workspace.retry()
+
+        XCTAssertTrue(workspace.connected, workspace.issue ?? workspace.gitConnectionIssue ?? "")
+        XCTAssertEqual(library.projects.first?.id, connection.id)
+        XCTAssertEqual(library.projects.first?.branch, "main")
+        XCTAssertTrue(OverleafGit.hasCheckout(root))
+        XCTAssertEqual(project.selected, "chapter.tex")
+        XCTAssertEqual(project.buffers["main.tex"], source)
+        XCTAssertFalse(project.overleafEditingLocked)
+        XCTAssertEqual(try git(["rev-parse", "main"], remote), remoteHead)
+        let transfers = try XCTUnwrap(workspace.automationStatus["lastGitTransfers"] as? [[String: Any]])
+        XCTAssertEqual(transfers.compactMap { $0["phase"] as? String }, ["fetch"])
+        project.stop()
+        await workspace.stop()
+        UserDefaults.standard.removeObject(forKey: "overleaf.synced." + connection.id.uuidString)
+    }
+
     @MainActor func testSyncScheduleBacksOffAndCoalescesEdits() {
         XCTAssertEqual((0...6).map { OverleafOnlineWorkspace.idleDelay(unchangedChecks: $0) }, [30, 30, 60, 60, 60, 60, 60])
         let start = Date(timeIntervalSince1970: 1000)
-        XCTAssertEqual(OverleafOnlineWorkspace.editDeadline(first: start, last: start, attempt: .distantPast), start.addingTimeInterval(5))
-        XCTAssertEqual(OverleafOnlineWorkspace.editDeadline(first: start, last: start.addingTimeInterval(30), attempt: .distantPast), start.addingTimeInterval(20))
-        XCTAssertEqual(OverleafOnlineWorkspace.editDeadline(first: start, last: start, attempt: start), start.addingTimeInterval(15))
+        XCTAssertEqual(OverleafOnlineWorkspace.editDeadline(first: start, last: start, attempt: .distantPast), start.addingTimeInterval(1))
+        XCTAssertEqual(OverleafOnlineWorkspace.editDeadline(first: start, last: start.addingTimeInterval(1), attempt: .distantPast), start.addingTimeInterval(2))
+        XCTAssertEqual(OverleafOnlineWorkspace.editDeadline(first: start, last: start.addingTimeInterval(30), attempt: .distantPast), start.addingTimeInterval(8))
+        XCTAssertEqual(OverleafOnlineWorkspace.editDeadline(first: start, last: start, attempt: start), start.addingTimeInterval(8))
     }
     @MainActor func testCollaborationWindowAndForegroundChecksStayBounded() {
         let now = Date(timeIntervalSince1970: 1000)
-        XCTAssertEqual(OverleafOnlineWorkspace.remoteDelay(unchangedChecks: 9, activeUntil: now.addingTimeInterval(1), now: now), 15)
+        XCTAssertEqual(OverleafOnlineWorkspace.remoteDelay(unchangedChecks: 9, activeUntil: now.addingTimeInterval(1), now: now), 8)
         XCTAssertEqual(OverleafOnlineWorkspace.remoteDelay(unchangedChecks: 1, activeUntil: now, now: now), 30)
         XCTAssertEqual(OverleafOnlineWorkspace.remoteDelay(unchangedChecks: 9, activeUntil: now, now: now), 60)
         XCTAssertEqual(OverleafOnlineWorkspace.foregroundDeadline(now: now, attempt: now.addingTimeInterval(-2)), now.addingTimeInterval(13))
         XCTAssertEqual(OverleafOnlineWorkspace.foregroundDeadline(now: now, attempt: now.addingTimeInterval(-30)), now)
     }
+    func testBrowserOverwriteAfterConfirmedPushKeepsPublishedDraft() throws {
+        try fixture { local, browser, remote, connection in
+            let file = local.appendingPathComponent("main.tex")
+            let browserFile = browser.appendingPathComponent("main.tex")
+            let recovery = local.deletingLastPathComponent().appendingPathComponent("Recovery")
+            let published = "Alpha mac\nBeta two\n"
+            try published.write(to: file, atomically: true, encoding: .utf8)
+            let sent = try OverleafGitSync.synchronise(connection, root: local, recovery: recovery, transport: remote.path)
+            XCTAssertEqual(try git(["show", "main:main.tex"], remote), published.trimmingCharacters(in: .newlines))
+            try OverleafGitSync.advanceLocalBase(sent.prepared)
+            try OverleafSyncRecovery.finish(sent.prepared)
+            _ = try git(["pull", "--ff-only"], browser)
+
+            let disjoint = "Alpha mac\nBeta browser\n"
+            try disjoint.write(to: browserFile, atomically: true, encoding: .utf8)
+            _ = try git(["commit", "-am", "Browser edits another line"], browser)
+            _ = try git(["push"], browser)
+            let incoming = try OverleafGitSync.synchronise(connection, root: local, recovery: recovery, transport: remote.path)
+            XCTAssertNil(try OverleafDraft.recoveredCopies(local))
+            try XCTUnwrap(incoming.prepared.files["main.tex"]).write(to: file)
+            try OverleafGitSync.advanceLocalBase(incoming.prepared)
+            try OverleafSyncRecovery.finish(incoming.prepared)
+
+            let overwritten = "Alpha one\nBeta browsermac\n"
+            try overwritten.write(to: browserFile, atomically: true, encoding: .utf8)
+            _ = try git(["commit", "-am", "Browser finishes an edit from an older base"], browser)
+            _ = try git(["push"], browser)
+            var notices: [OverleafDraft.Recovery] = []
+            let latest = try OverleafGitSync.synchronise(connection, root: local, recovery: recovery, transport: remote.path,
+                                                        recovered: { notices.append($0) })
+            XCTAssertEqual(latest.prepared.files["main.tex"], Data(overwritten.utf8))
+            let archive = try XCTUnwrap(OverleafDraft.recoveredCopies(local))
+            let copies = try FileManager.default.contentsOfDirectory(at: archive, includingPropertiesForKeys: nil)
+            XCTAssertEqual(copies.count, 1)
+            let copy = try XCTUnwrap(copies.first).appendingPathComponent("main.tex")
+            XCTAssertEqual(try String(contentsOf: copy, encoding: .utf8), published)
+            XCTAssertEqual(notices.map(\.path), ["main.tex"])
+            XCTAssertEqual(notices.map { $0.file.resolvingSymlinksInPath() }, [copy.resolvingSymlinksInPath()])
+        }
+    }
+
     func testConfirmedSyncDoesNotMoveAChangedLocalBranch() throws {
         try fixture { local, _, remote, connection in
             let file = local.appendingPathComponent("main.tex")
             try "Prepared writing\n".write(to: file, atomically: true, encoding: .utf8)
             let recovery = local.deletingLastPathComponent().appendingPathComponent("Recovery")
             var transfers: [OverleafGit.Transfer] = []
-            let outcome = try OverleafGitSync.synchronise(connection, root: local, recovery: recovery, transport: remote.path) { transfers.append($0) }
+            let outcome = try OverleafGitSync.synchronise(connection, root: local, recovery: recovery, transport: remote.path,
+                                                          record: { transfers.append($0) })
             XCTAssertEqual(transfers.map(\.phase.rawValue), ["fetch", "verify", "push", "confirm"])
             XCTAssertTrue(transfers.allSatisfy { $0.succeeded && $0.milliseconds >= 0 })
             XCTAssertEqual(try git(["rev-parse", "main"], remote), outcome.prepared.head)
@@ -48,7 +179,7 @@ final class OverleafGitSyncTests: XCTestCase {
         XCTAssertEqual(OverleafGit.transportFailure("the requested url returned error: 429").retryAfter, 300)
         XCTAssertNil(OverleafGit.transportFailure("could not resolve host").httpStatus)
     }
-    @MainActor func testOpeningOverleafDownloadsFirstAndNeverPublishesStaleCache() async throws {
+    @MainActor func testOpeningOverleafPreservesLocalWorkAndNeverPublishesStaleCache() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -71,36 +202,147 @@ final class OverleafGitSyncTests: XCTestCase {
             XCTAssertTrue($0 is OverleafGitSync.OlderSnapshot)
         }
         XCTAssertEqual(try git(["rev-parse", "main"], remote), remoteHead)
-        let extra = local.appendingPathComponent("local-only.tex")
-        try "Local only".write(to: extra, atomically: true, encoding: .utf8)
-        _ = try OverleafGitSync.prepare(connection, root: local, recovery: recovery, transport: remote.path)
         let project = try TeXProject(local, historyEnabled: false, waitForOverleaf: true)
         let workspace = OverleafOnlineWorkspace(transport: remote.path)
         library.offlineMode = true
+        project.compiling = true
         await workspace.start(project: project, library: library, connection: connection)
-        XCTAssertTrue(project.overleafEditingLocked)
-        project.source.wrappedValue = "An edit while offline"
-        XCTAssertTrue(project.buffers.isEmpty)
+        await workspace.retry()
+        XCTAssertFalse(project.overleafEditingLocked)
+        XCTAssertEqual(project.source.wrappedValue, old)
         library.offlineMode = false
+        await workspace.retry()
+        XCTAssertTrue(workspace.requiresGitReview)
+        XCTAssertEqual(try git(["rev-parse", "main"], remote), remoteHead)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), old)
+
+        project.source.wrappedValue = latest
+        workspace.edited()
         await workspace.retry()
         XCTAssertTrue(workspace.connected, workspace.issue ?? "Expected a confirmed download")
         XCTAssertFalse(project.overleafEditingLocked)
-        XCTAssertEqual(project.buffers["main.tex"], latest)
-        XCTAssertNil(project.buffers["local-only.tex"])
-        XCTAssertFalse(FileManager.default.fileExists(atPath: extra.path))
         XCTAssertEqual(try git(["rev-parse", "main"], remote), remoteHead)
-        XCTAssertEqual(try git(["for-each-ref", "--format=%(refname)", "refs/remile"], local), "")
-        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: recovery.path).isEmpty)
         let transfers = try XCTUnwrap(workspace.automationStatus["lastGitTransfers"] as? [[String: Any]])
         XCTAssertEqual(transfers.compactMap { $0["phase"] as? String }, ["fetch"])
-
-        let stamp = Date(timeIntervalSince1970: 123_456)
-        try FileManager.default.setAttributes([.modificationDate: stamp], ofItemAtPath: file.path)
-        XCTAssertFalse(try OverleafGit.refreshCache(connection, root: local, transport: remote.path, record: nil))
-        XCTAssertEqual(try file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, stamp)
         project.stop()
         await workspace.stop()
     }
+    func testUnverifiedCacheKeepsChangesForReviewWithoutPushing() throws {
+        try fixture { local, _, remote, connection in
+            let remoteHead = try git(["rev-parse", "main"], remote)
+            let file = local.appendingPathComponent("main.tex")
+            try "Unverified local source\n".write(to: file, atomically: true, encoding: .utf8)
+            let recovery = local.deletingLastPathComponent().appendingPathComponent("Recovery")
+            XCTAssertThrowsError(try OverleafGitSync.synchronise(connection, root: local, recovery: recovery, transport: remote.path, allowPush: false)) {
+                XCTAssertTrue($0 is OverleafGitSync.ReviewRequired)
+            }
+            XCTAssertEqual(try git(["rev-parse", "main"], remote), remoteHead)
+            XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "Unverified local source\n")
+        }
+    }
+
+    func testDraftRecoverySeparatesConflictsAndContinuesRestoringOtherFiles() throws {
+        try fixture { local, _, _, connection in
+            let file = local.appendingPathComponent("main.tex")
+            let other = local.appendingPathComponent("other.tex")
+            try OverleafDraft.write(path: "main.tex", base: "Alpha one\nBeta two\n", text: "Alpha draft\nBeta two\n", root: local)
+            try OverleafDraft.write(path: "other.tex", base: "Before\n", text: "After\n", root: local)
+            try OverleafDraft.write(path: "missing.tex", base: "Before\n", text: "Keep me\n", root: local)
+            try "Before\n".write(to: other, atomically: true, encoding: .utf8)
+            let recovery = local.deletingLastPathComponent().appendingPathComponent("Recovery")
+            XCTAssertThrowsError(try OverleafGit.checkLocalCopyForRemoval(connection, root: local, recovery: recovery))
+            try "Alpha elsewhere\nBeta two\n".write(to: file, atomically: true, encoding: .utf8)
+            let archive = try XCTUnwrap(OverleafDraft.restore(local))
+            let folders = try FileManager.default.contentsOfDirectory(at: archive, includingPropertiesForKeys: nil)
+            let preserved = try folders.map { folder in
+                try JSONDecoder().decode(OverleafDraft.self, from: Data(contentsOf: folder.appendingPathComponent("draft.json")))
+            }
+            XCTAssertEqual(Set(preserved.map(\.path)), ["main.tex", "missing.tex"])
+            for (folder, draft) in zip(folders, preserved) {
+                XCTAssertEqual(try String(contentsOf: folder.appendingPathComponent(draft.path), encoding: .utf8), draft.text)
+            }
+            XCTAssertFalse(try OverleafDraft.hasEntries(local))
+            XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "Alpha elsewhere\nBeta two\n")
+            XCTAssertEqual(try String(contentsOf: other, encoding: .utf8), "After\n")
+            XCTAssertEqual(try OverleafDraft.restore(local), archive)
+            XCTAssertThrowsError(try OverleafGit.checkLocalCopyForRemoval(connection, root: local, recovery: recovery)) {
+                XCTAssertTrue($0.localizedDescription.contains("recovered drafts"))
+            }
+        }
+    }
+
+    @MainActor func testConflictingDraftDoesNotLockTheOfflineWorkspace() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try git(["init", "--initial-branch=main"], root)
+        try "Current source\n".write(to: root.appendingPathComponent("main.tex"), atomically: true, encoding: .utf8)
+        try OverleafDraft.write(path: "main.tex", base: "Old source\n", text: "My draft\n", root: root)
+        let library = OverleafLibrary(directory: root.appendingPathComponent(".git/test-library"))
+        library.offlineMode = true
+        let project = try TeXProject(root, historyEnabled: false, waitForOverleaf: true)
+        project.compiling = true
+        let live = OverleafOnlineWorkspace()
+        let connection = OverleafConnection(id: UUID(), projectID: String(repeating: "a", count: 24), name: "Fixture", account: "Test", branch: "main")
+        await live.start(project: project, library: library, connection: connection)
+        await live.retry()
+        XCTAssertFalse(project.overleafEditingLocked)
+        XCTAssertFalse(live.loadingRemote)
+        XCTAssertNotNil(live.recoveredDraftsDirectory)
+        XCTAssertEqual(project.source.wrappedValue, "Current source\n")
+        await live.stop()
+    }
+
+    @MainActor func testLastKeystrokeSurvivesReopeningAndDepartingPublishes() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let remote = folder.appendingPathComponent("remote.git"), local = folder.appendingPathComponent("local")
+        let file = local.appendingPathComponent("main.tex")
+        _ = try git(["init", "--bare", "--initial-branch=main", remote.path], folder)
+        _ = try git(["clone", remote.path, local.path], folder)
+        try "First line\n".write(to: file, atomically: true, encoding: .utf8)
+        _ = try git(["add", "."], local); _ = try git(["commit", "-m", "Initial"], local); _ = try git(["push"], local)
+        let library = OverleafLibrary(directory: folder.appendingPathComponent("Library"))
+        let connection = OverleafConnection(id: UUID(), projectID: String(repeating: "a", count: 24), name: "Fixture", account: "Test", branch: "main")
+        library.offlineMode = true
+        let first = try TeXProject(local, historyEnabled: false, waitForOverleaf: true)
+        first.compiling = true
+        let previous = OverleafOnlineWorkspace(transport: remote.path)
+        await previous.start(project: first, library: library, connection: connection)
+        await previous.retry()
+        first.source.wrappedValue = "First line\nLast word"
+        XCTAssertTrue(try OverleafDraft.hasEntries(local))
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "First line\n")
+        // Stop without calling the normal closing or saving paths.
+        await previous.stop()
+
+        let reopened = try TeXProject(local, historyEnabled: false)
+        XCTAssertEqual(reopened.source.wrappedValue, "First line\n")
+        reopened.compiling = true
+        let live = OverleafOnlineWorkspace(transport: remote.path)
+        await live.start(project: reopened, library: library, connection: connection)
+        await live.retry()
+        XCTAssertEqual(reopened.source.wrappedValue, "First line\nLast word")
+        XCTAssertFalse(try OverleafDraft.hasEntries(local))
+        reopened.source.wrappedValue += " offline"
+        XCTAssertTrue(reopened.save())
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "First line\nLast word offline")
+        library.offlineMode = false
+        await live.retry()
+        XCTAssertEqual(try git(["show", "main:main.tex"], remote), "First line\nLast word offline")
+        reopened.source.wrappedValue += " before quit"
+        live.edited()
+        await live.finishPendingEdits()
+        XCTAssertEqual(try git(["show", "main:main.tex"], remote), "First line\nLast word offline before quit")
+        reopened.source.wrappedValue = "First line\nLast word before leaving"
+        live.edited()
+        live.setVisible(false)
+        await live.finishPendingEdits()
+        XCTAssertEqual(try git(["show", "main:main.tex"], remote), "First line\nLast word before leaving")
+        await live.stop()
+    }
+
     func testConcurrentPushRebuildsAgainstNewRemoteAndKeepsLaterLocalWriting() throws {
         try fixture { local, other, remote, connection in
             try "Alpha local\nBeta two\n".write(to: local.appendingPathComponent("main.tex"), atomically: true, encoding: .utf8)
@@ -115,7 +357,10 @@ final class OverleafGitSyncTests: XCTestCase {
             XCTAssertEqual(try String(contentsOf: local.appendingPathComponent("main.tex"), encoding: .utf8), "Alpha local\nBeta two\n")
             let localNow = "Alpha local\nBeta two\nLater local writing\n"
             try localNow.write(to: local.appendingPathComponent("main.tex"), atomically: true, encoding: .utf8)
-            let outcome = try OverleafGitSync.synchronise(connection, root: local, recovery: recovery, transport: remote.path)
+            var phases: [OverleafGit.Transfer.Phase] = []
+            let outcome = try OverleafGitSync.synchronise(connection, root: local, recovery: recovery, transport: remote.path,
+                                                          record: { phases.append($0.phase) })
+            XCTAssertEqual(phases, [.confirm, .verify, .push, .confirm])
             let expected = "Alpha local\nBeta remote\nLater local writing\n"
             XCTAssertEqual(outcome.prepared.files["main.tex"], Data(expected.utf8))
             XCTAssertEqual(try git(["show", "main:main.tex"], remote), expected.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -183,18 +428,25 @@ final class OverleafGitSyncTests: XCTestCase {
             XCTAssertEqual(try git(["rev-parse", "main"], remote), pending.review.remoteHead, "An exact server rollback must also remain a review")
         }
     }
-    func testConcurrentOverlappingEditStillPausesWithoutOverwritingEitherSide() throws {
+    func testConcurrentOverlappingEditRecoversDraftAndKeepsIndependentLocalWriting() throws {
         try fixture { local, other, remote, connection in
-            let localText = "Alpha local\nBeta two\n"
-            try localText.write(to: local.appendingPathComponent("main.tex"), atomically: true, encoding: .utf8)
+            let file = local.appendingPathComponent("main.tex")
+            let localText = "Alpha local\nBeta two\n\nLocal conclusion\n"
+            try localText.write(to: file, atomically: true, encoding: .utf8)
             let recovery = local.deletingLastPathComponent().appendingPathComponent("Recovery")
             _ = try OverleafGitSync.prepare(connection, root: local, recovery: recovery, transport: remote.path)
             try "Alpha remote\nBeta two\n".write(to: other.appendingPathComponent("main.tex"), atomically: true, encoding: .utf8)
-            _ = try git(["add", "."], other); _ = try git(["commit", "-m", "Overlapping edit"], other); _ = try git(["push"], other)
+            _ = try git(["commit", "-am", "Overlapping edit"], other); _ = try git(["push"], other)
             let remoteBefore = try git(["rev-parse", "main"], remote)
-            XCTAssertThrowsError(try OverleafGitSync.synchronise(connection, root: local, recovery: recovery, transport: remote.path)) { XCTAssertTrue($0 is OverleafGitSync.ReviewRequired) }
-            XCTAssertEqual(try git(["rev-parse", "main"], remote), remoteBefore)
-            XCTAssertEqual(try String(contentsOf: local.appendingPathComponent("main.tex"), encoding: .utf8), localText)
+            let outcome = try OverleafGitSync.synchronise(connection, root: local, recovery: recovery, transport: remote.path)
+            let expected = "Alpha remote\nBeta two\n\nLocal conclusion\n"
+            XCTAssertEqual(outcome.prepared.files["main.tex"], Data(expected.utf8))
+            XCTAssertEqual(try git(["show", "main:main.tex"], remote), expected.trimmingCharacters(in: .newlines))
+            XCTAssertEqual(try git(["rev-parse", "main^"], remote), remoteBefore)
+            XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), localText)
+            let drafts = try XCTUnwrap(OverleafDraft.recoveredCopies(local))
+            let entry = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: drafts, includingPropertiesForKeys: nil).first)
+            XCTAssertEqual(try String(contentsOf: entry.appendingPathComponent("main.tex"), encoding: .utf8), localText)
         }
     }
     func testHistoryOnlyRemoteCommitAdvancesBaseWithoutKeepingAStage() throws {
@@ -298,6 +550,25 @@ final class OverleafGitSyncTests: XCTestCase {
             var edited = result; edited[0] = 12
             XCTAssertEqual(base[0], 73, "Copy-on-write must isolate later modifications")
             XCTAssertEqual(resumed.files["same-image.bin"]?[0], 73)
+        }
+    }
+    func testRecoveryReadsBinaryBlobsAcrossBatchBoundaries() throws {
+        try fixture { local, _, remote, connection in
+            var first = Data(repeating: 0, count: 16 * 1024 * 1024)
+            first[0] = 10
+            var second = Data(repeating: 10, count: 16 * 1024 * 1024)
+            second[second.count - 1] = 0
+            try first.write(to: local.appendingPathComponent("first.bin"))
+            try second.write(to: local.appendingPathComponent("second.bin"))
+            _ = try git(["add", "."], local); _ = try git(["commit", "-m", "Binary attachments"], local); _ = try git(["push"], local)
+            try "Changed source\n".write(to: local.appendingPathComponent("main.tex"), atomically: true, encoding: .utf8)
+            let recovery = local.deletingLastPathComponent().appendingPathComponent("Recovery")
+            _ = try OverleafGitSync.prepare(connection, root: local, recovery: recovery, transport: remote.path)
+            let resumed = try OverleafGitSync.prepare(connection, root: local, recovery: recovery, transport: remote.path)
+            XCTAssertTrue(resumed.resumed)
+            XCTAssertEqual(resumed.files["first.bin"], first)
+            XCTAssertEqual(resumed.files["second.bin"], second)
+            XCTAssertEqual(resumed.files["main.tex"], Data("Changed source\n".utf8))
         }
     }
     func testRecoveryReuseBenchmark() throws {
@@ -538,6 +809,12 @@ final class OverleafGitSyncTests: XCTestCase {
             var incoming = current; incoming["main.tex"] = Data("Remote writing\n".utf8)
             let plan = try TeXProject.prepareLiveInstall(root: local, buffers: project.buffers, editRevision: project.editRevision,
                 fileRevision: project.fileRevision, base: current, result: incoming, head: try git(["rev-parse", "HEAD"], local))
+            project.isComposingSource = { true }
+            XCTAssertThrowsError(try project.installLiveFiles(plan)) {
+                XCTAssertEqual($0 as? OverleafSourceFiles.Failure, .stale)
+            }
+            XCTAssertEqual(project.source.wrappedValue, "Alpha one\nBeta two\n")
+            project.isComposingSource = nil
             project.updateBuffer("main.tex", to: "Typing after validation\n")
             XCTAssertThrowsError(try project.installLiveFiles(plan))
             XCTAssertEqual(project.buffers["main.tex"], "Typing after validation\n")
@@ -589,6 +866,33 @@ final class OverleafGitSyncTests: XCTestCase {
             try Data([5, 6]).write(to: file)
             XCTAssertThrowsError(try project.installLiveFiles(plan))
             XCTAssertEqual(try Data(contentsOf: file), Data([5, 6]))
+        }
+    }
+    @MainActor func testSyncWhileCompilingKeepsTypingAndExternalSourceChanges() throws {
+        try fixture { local, _, _, _ in
+            let file = local.appendingPathComponent("main.tex")
+            let base = "Introduction\n\nRelated work\n\nConclusion\n"
+            try base.write(to: file, atomically: true, encoding: .utf8)
+            let project = try TeXProject(local, historyEnabled: false)
+            let head = try git(["rev-parse", "HEAD"], local)
+            let captured = ["main.tex": Data(base.utf8)]
+            let incoming = ["main.tex": Data(base.replacingOccurrences(of: "Introduction", with: "Overleaf introduction").utf8)]
+            project.compiling = true
+            project.updateBuffer("main.tex", to: base.replacingOccurrences(of: "Conclusion", with: "Later conclusion"))
+            @MainActor func plan() throws -> TeXProject.LiveFileInstall {
+                try TeXProject.prepareLiveInstall(root: local, buffers: project.buffers, editRevision: project.editRevision,
+                    fileRevision: project.fileRevision, base: captured, result: incoming, head: head, saved: project.savedBuffers)
+            }
+            let stale = try plan()
+            try base.replacingOccurrences(of: "Related work", with: "External related work").write(to: file, atomically: true, encoding: .utf8)
+            XCTAssertThrowsError(try project.installLiveFiles(stale))
+            let ready = try plan()
+            try project.installLiveFiles(ready)
+            let expected = "Overleaf introduction\n\nExternal related work\n\nLater conclusion\n"
+            XCTAssertEqual(project.buffers["main.tex"], expected)
+            XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), expected)
+            XCTAssertFalse(ready.matchesRemote)
+            XCTAssertTrue(project.compiling)
         }
     }
     @MainActor func testIncomingExactSourceMoveKeepsTheSelectedTabAndMainDocument() throws {
@@ -761,9 +1065,7 @@ final class OverleafGitSyncTests: XCTestCase {
         XCTAssertTrue(workspace.connected, workspace.issue ?? "Not connected")
         library.offlineMode = true; await workspace.networkChanged()
         let checks = workspace.automationStatus["gitChecks"] as? Int
-        project.selected = "note.tex"
-        project.source.wrappedValue = "An edit while offline"
-        XCTAssertEqual(project.buffers["note.tex"], note)
+        XCTAssertFalse(project.overleafEditingLocked)
         await workspace.flush()
         XCTAssertEqual(workspace.automationStatus["gitChecks"] as? Int, checks)
         await workspace.stop()
@@ -828,7 +1130,7 @@ final class OverleafGitSyncTests: XCTestCase {
         let sleepers = workspace.automationStatus["schedulerStarts"] as? Int
         for _ in 0..<100 { workspace.edited() }
         XCTAssertEqual(workspace.automationStatus["schedulerStarts"] as? Int, sleepers, "Typing should reuse a sleeper that already wakes before the next edit deadline")
-        let uploadDeadline = ContinuousClock.now.advanced(by: .seconds(22))
+        let uploadDeadline = ContinuousClock.now.advanced(by: .seconds(14))
         while workspace.pendingDocumentCount > 0, ContinuousClock.now < uploadDeadline {
             try await Task.sleep(for: .milliseconds(150))
         }
@@ -837,7 +1139,7 @@ final class OverleafGitSyncTests: XCTestCase {
         XCTAssertFalse(workspace.requiresGitReview)
         XCTAssertEqual(project.buffers["main.tex"], source.replacingOccurrences(of: "First", with: "Local") + "% Remote collaborator\n")
         let collaborationCheck = try XCTUnwrap(workspace.automationStatus["nextCheckAt"] as? TimeInterval)
-        XCTAssertLessThanOrEqual(collaborationCheck - Date().timeIntervalSince1970, 15, "Incoming work keeps collaboration responsive")
+        XCTAssertLessThanOrEqual(collaborationCheck - Date().timeIntervalSince1970, 8, "Incoming work keeps collaboration responsive")
         let checks = workspace.automationStatus["gitChecks"] as? Int
         workspace.setVisible(false); workspace.setVisible(true); workspace.foregrounded()
         await workspace.flush()
@@ -848,9 +1150,15 @@ final class OverleafGitSyncTests: XCTestCase {
         try updated.write(to: other.appendingPathComponent("main.tex"), atomically: true, encoding: .utf8)
         _ = try git(["add", "."], other); _ = try git(["commit", "-m", "Remote"], other); _ = try git(["push"], other)
         project.compiling = true
-        await workspace.retry()
+        workspace.compilingSource()
+        let fetchDeadline = ContinuousClock.now.advanced(by: .seconds(14))
+        while (project.buffers["main.tex"] != updated || workspace.syncingFiles), ContinuousClock.now < fetchDeadline {
+            try await Task.sleep(for: .milliseconds(150))
+        }
         project.compiling = false
         XCTAssertEqual(project.buffers["main.tex"], updated)
+        let incomingTransfers = try XCTUnwrap(workspace.automationStatus["lastGitTransfers"] as? [[String: Any]])
+        XCTAssertEqual(incomingTransfers.compactMap { $0["phase"] as? String }, ["fetch"])
         XCTAssertEqual(project.identity, identity)
         XCTAssertEqual(workspace.pendingDocumentCount, 0)
         _ = try git(["pull", "--ff-only"], other)
@@ -859,25 +1167,22 @@ final class OverleafGitSyncTests: XCTestCase {
         try updated.write(to: other.appendingPathComponent("main.tex"), atomically: true, encoding: .utf8)
         _ = try git(["add", "."], other); _ = try git(["commit", "-m", "Overlapping writing"], other); _ = try git(["push"], other)
         workspace.edited(); await workspace.retry()
-        XCTAssertTrue(workspace.requiresGitReview)
-        let conflictChecks = workspace.automationStatus["gitChecks"] as? Int
-        workspace.edited()
-        XCTAssertTrue(workspace.requiresGitReview, "Repeated notifications must not retry an unchanged conflict")
-        project.newFile(); XCTAssertTrue(project.finishNewItem("additional.tex"))
-        workspace.edited()
-        XCTAssertFalse(workspace.requiresGitReview, "A new file operation can retry a recoverable conflict too")
-        project.updateBuffer("main.tex", to: updated)
-        workspace.edited()
-        XCTAssertFalse(workspace.requiresGitReview, "New writing retries a source conflict without a comparison click")
-        await workspace.flush()
-        XCTAssertEqual(workspace.automationStatus["gitChecks"] as? Int, conflictChecks, "Automatic retry must retain request spacing")
-        await workspace.retry()
-        XCTAssertTrue(workspace.connected, workspace.issue ?? "Not connected after editing")
+        XCTAssertTrue(workspace.connected, workspace.issue ?? "Not connected after reconciling overlap")
+        XCTAssertFalse(workspace.requiresGitReview)
+        XCTAssertNotNil(workspace.recoveredDraftsDirectory)
+        XCTAssertEqual(project.buffers["main.tex"], updated)
         XCTAssertEqual(workspace.pendingDocumentCount, 0)
+        let preview = PDFDocument()
+        project.pdf = preview
         library.offlineMode = true
         await workspace.networkChanged()
         let checksBeforeLocalSave = workspace.automationStatus["gitChecks"] as? Int
-        project.updateBuffer("main.tex", to: updated + "% Saved without network\n")
+        XCTAssertFalse(project.overleafEditingLocked)
+        XCTAssertTrue(project.pdf === preview)
+        project.selected = "main.tex"
+        let offlineDraft = updated + "% Saved without network\n"
+        project.source.wrappedValue = offlineDraft
+        XCTAssertEqual(project.buffers["main.tex"], offlineDraft)
         workspace.edited()
         try await Task.sleep(for: .milliseconds(1300))
         XCTAssertFalse(project.dirty)
@@ -898,6 +1203,8 @@ final class OverleafGitSyncTests: XCTestCase {
         XCTAssertFalse(workspace.connected)
         XCTAssertTrue(workspace.hasUnconfirmedEdits)
         XCTAssertTrue(workspace.connectionRetriesExhausted)
+        XCTAssertFalse(project.overleafEditingLocked)
+        XCTAssertTrue(project.pdf === preview)
         library.offlineMode = true
         await workspace.networkChanged()
         try FileManager.default.moveItem(at: unavailable, to: remote)
@@ -908,8 +1215,9 @@ final class OverleafGitSyncTests: XCTestCase {
         await workspace.retry()
         XCTAssertTrue(workspace.connected)
         XCTAssertFalse(workspace.hasUnconfirmedEdits)
+        XCTAssertTrue(project.pdf === preview)
         let published = try git(["show", "main:main.tex"], remote)
-        XCTAssertTrue(published.hasSuffix("% Saved without network"))
+        XCTAssertEqual(published, offlineDraft.trimmingCharacters(in: .whitespacesAndNewlines))
         await workspace.stop()
         project.updateBuffer("main.tex", to: updated + "% Offline draft\n")
         await workspace.flush()

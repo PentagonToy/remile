@@ -246,12 +246,12 @@ struct SearchPDFPreview: View {
                 if let message = model.citationMessage { Text(message).font(RemileType.caption).foregroundStyle(.secondary).padding([.horizontal, .bottom], 12) }
                 Divider()
                 if model.loading { ProgressView("Loading PDF…").frame(maxWidth: .infinity, maxHeight: .infinity) }
-                else if let error = model.error { ContentUnavailableView(error, systemImage: "exclamationmark.triangle") }
+                else if let error = model.error { RemileEmptyState(error, systemImage: "exclamationmark.triangle") }
                 else if let document = model.document {
                     if hit.page > 0 && hit.page <= document.pageCount { SearchPDFCanvas(document: document, page: hit.page, query: query, editing: model, revealID: revealID, citation: citation, zoom: zoom, selectionActions: selectionActions(hit)) }
-                    else { ContentUnavailableView("Page changed. Update the Library index.", systemImage: "arrow.clockwise") }
+                    else { RemileEmptyState("Page changed. Update the Library index.", systemImage: "arrow.clockwise") }
                 }
-            } else { ContentUnavailableView(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Search your library" : "Select a result", systemImage: "doc.text.magnifyingglass").frame(maxWidth: .infinity, maxHeight: .infinity) }
+            } else { RemileEmptyState(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Search your library" : "Select a result", systemImage: "doc.text.magnifyingglass").frame(maxWidth: .infinity, maxHeight: .infinity) }
         }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .task(id: DocumentRequest(hitID: hit?.id, revision: revision)) { model.show(hit, revision: revision) }
             .onDisappear { model.close() }

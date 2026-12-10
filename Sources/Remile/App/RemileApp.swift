@@ -4,8 +4,11 @@ import AppKit
 @MainActor
 final class RemileDelegate: NSObject, NSApplicationDelegate {
     private var automationTask: Task<Void, Never>?
+    private var quitSync: Task<Void, Never>?
+    private var quitDeadline: Task<Void, Never>?
     func bind() {
         guard automationTask == nil else { return }
+        EditorDictionaryStore.shared.start()
         Task.detached(priority: .utility) { RetiredPublisherSession.clear(); TeXCache.prune() }
         Task.detached(priority: .utility) {
             if StoragePaths.warmConfiguredStorage() {
@@ -18,12 +21,33 @@ final class RemileDelegate: NSObject, NSApplicationDelegate {
     }
     func applicationWillTerminate(_ notification: Notification) { automationTask?.cancel() }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        for home in RemileWindows.shared.models {
+        guard quitSync == nil else { return .terminateLater }
+        sender.keyWindow?.makeFirstResponder(nil)
+        let homes = RemileWindows.shared.models
+        for home in homes {
             if !home.libraryReader.confirmLeaving() || !home.reader.confirmLeaving() ||
                 home.writer?.confirmLeaving() == false || !home.pdfSearchEditing.confirmLeaving() ||
                 home.texProject?.confirmLeaving() == false { return .terminateCancel }
         }
-        return .terminateNow
+        let workspaces = homes.flatMap { [$0.overleafProject, $0.overleaf.warmProject].compactMap { $0?.liveWorkspace } }
+            .filter { $0.hasUnconfirmedEdits }
+        guard !workspaces.isEmpty else { return .terminateNow }
+        quitSync = Task {
+            await withTaskGroup(of: Void.self) { group in
+                for workspace in workspaces { group.addTask { await workspace.finishPendingEdits() } }
+            }
+            guard !Task.isCancelled else { return }
+            quitDeadline?.cancel()
+            quitSync = nil
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        quitDeadline = Task {
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            quitSync?.cancel()
+            quitSync = nil
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls { RemileWindows.shared.openExternalDocument(url) }

@@ -1,7 +1,14 @@
 import Foundation
+import PDFKit
+import CryptoKit
 
 /// Fill missing fields without overwriting edits. reMarkable PDFs may also use an exact title match.
 enum ReferenceRecognition {
+    struct PreparedPDF: Sendable {
+        let digest: String
+        let draft: ReferenceRecord
+    }
+
     actor Receipt {
         private var saved: [ReferenceRecord] = []
         private var problem: String?
@@ -14,12 +21,15 @@ enum ReferenceRecognition {
         record.trashed == nil && (identifier(record) || (!ReferencePDFMetadata.placeholderTitle(record.title) && record.title != "Untitled reference" && record.title.count >= 20 && record.title.count <= 500))
     }
     static func automaticEligible(_ record: ReferenceRecord) -> Bool {
+        !record.attachments.isEmpty && needsAutomaticMetadata(record)
+    }
+    private static func needsAutomaticMetadata(_ record: ReferenceRecord) -> Bool {
         let pendingPaper = record.remarkable?.fileType == "pdf" && ReferenceKind.classify(record) == .note
         let invalidTitle = ReferencePDFMetadata.placeholderTitle(record.title, journal: record.fields["journal"])
         let needsMetadata = record.contributors.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || record.year.isEmpty || pendingPaper || invalidTitle
             || ReferencePDFMetadata.unreliableAuthor(record.authors, title: record.title)
         let exactTitleCandidate = pendingPaper && record.title.split(whereSeparator: \.isWhitespace).count >= 3
-        return eligible(record) && !record.attachments.isEmpty && needsMetadata && (identifier(record) || exactTitleCandidate)
+        return eligible(record) && needsMetadata && (identifier(record) || exactTitleCandidate)
     }
     private static func identifier(_ record: ReferenceRecord) -> Bool {
         archiveID(record) != nil || ReferenceDuplicates.normaliseDOI(record.fields["doi"] ?? "").hasPrefix("10.")
@@ -94,10 +104,61 @@ enum ReferenceRecognition {
         }
         return result
     }
-    static func importFiles(_ urls: [URL], repository: ReferenceRepository, target: ReferenceRecord? = nil, library: UUID, matchingExisting: Bool = false) async throws -> [ReferenceRecord] {
-        let records = try repository.importFiles(urls, attachingTo: target?.id, expected: target?.revision, libraryID: library, matchingExisting: matchingExisting)
-        let enriched = await enrich(records.filter(automaticEligible), repository: repository)
-        let byID = Dictionary(uniqueKeysWithValues: enriched.map { ($0.id, $0) })
-        return records.map { byID[$0.id] ?? $0 }
+    static func importFiles(_ urls: [URL], repository: ReferenceRepository, library: UUID, matchingExisting: Bool,
+                            lookup: (@Sendable (ReferenceRecord) async throws -> ReferenceRecord)? = nil) async throws -> [ReferenceRecord] {
+        guard !urls.isEmpty, urls.count <= 100, urls.allSatisfy(\.isFileURL) else { throw ReferenceFailure("Choose up to 100 PDF or BibTeX files.") }
+        try repository.requireStorage()
+        guard !repository.isReadOnly else { throw ReferenceFailure("Reference is read only. Select Enable Editing.") }
+        let root = repository.root
+        var metadata: [URL: PreparedPDF] = [:]
+        var fetched: [String: ReferenceRecord] = [:]
+        var attempted = Set<String>()
+        let deadline = Date().addingTimeInterval(6)
+        for url in urls where url.pathExtension.lowercased() == "pdf" {
+            guard !NetworkAccess.offline, Date() < deadline else { break }
+            try Task.checkCancellation()
+            guard let prepared = pdfCandidate(url) else { continue }
+            let draft = prepared.draft
+            metadata[url] = prepared
+            guard needsAutomaticMetadata(draft) else { continue }
+            let identifier = archiveID(draft).map { "arxiv:" + $0 } ?? ReferenceDuplicates.normaliseDOI(draft.fields["doi"] ?? "")
+            do {
+                let result: ReferenceRecord
+                if let cached = fetched[identifier] { result = cached }
+                else {
+                    guard attempted.insert(identifier).inserted else { continue }
+                    if let lookup { result = try await lookup(draft) }
+                    else { result = try await ReferencePaperLookup.pdfMetadata(draft, deadline: deadline) }
+                    fetched[identifier] = result
+                }
+                try Task.checkCancellation()
+                guard !NetworkAccess.offline else { break }
+                var recognised = try merged(draft, with: result)
+                if draft.title == url.deletingPathExtension().lastPathComponent,
+                   let title = result.fields["title"], !ReferencePDFMetadata.placeholderTitle(title) {
+                    recognised.fields["title"] = title
+                }
+                metadata[url] = PreparedPDF(digest: prepared.digest, draft: recognised)
+            } catch { try Task.checkCancellation() }
+        }
+        try Task.checkCancellation()
+        guard repository.root == root else { throw ReferenceFailure("Storage changed. Import the files again.") }
+        return try repository.importFiles(urls, libraryID: library, matchingExisting: matchingExisting, recognisedPDFs: metadata)
+    }
+
+    private static func pdfCandidate(_ url: URL) -> PreparedPDF? {
+        let scope = url.startAccessingSecurityScopedResource()
+        defer { if scope { url.stopAccessingSecurityScopedResource() } }
+        return autoreleasepool {
+            guard let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+                  info.isRegularFile == true, info.isSymbolicLink != true, let size = info.fileSize, size <= 200_000_000,
+                  let bytes = try? Data(contentsOf: url, options: .mappedIfSafe), bytes.count <= 200_000_000,
+                  let pdf = PDFDocument(data: bytes), !pdf.isLocked, pdf.pageCount > 0 else { return nil }
+            var draft = ReferenceRecord()
+            draft.fields = ReferencePDFMetadata.fields(pdf, fallback: url.deletingPathExtension().lastPathComponent)
+            if draft.fields["entrysubtype"] == "preprint" { draft.type = "misc" }
+            let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+            return PreparedPDF(digest: digest, draft: draft)
+        }
     }
 }

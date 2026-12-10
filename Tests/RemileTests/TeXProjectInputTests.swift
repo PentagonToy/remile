@@ -1,7 +1,77 @@
+import AppKit
 import XCTest
 @testable import Remile
 
 final class TeXProjectInputTests: XCTestCase {
+    @MainActor func testAcronymCommandCompletionInsertsItsArgument() async throws {
+        _ = NSApplication.shared
+        let editor = MarkdownEditorController()
+        editor.texTheme = .remile
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 400),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = editor.makeView()
+        defer { editor.suspend(); window.close() }
+        let view = try XCTUnwrap(editor.textView)
+        let completion = TeXLocalCompletion()
+        let buffers = ["settings.tex": #"\usepackage[printonlyused,nolist,withpage]{acronym}"#]
+        editor.citationCompletion = { source, range, _ in
+            await completion.context(source, selection: range, file: "part.tex", paths: ["settings.tex", "part.tex"], buffers: buffers)
+        }
+        let accept = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+        for source in ["", "{}"] {
+            editor.update(source, size: 17, serif: false, document: "part.tex")
+            XCTAssertTrue(window.makeFirstResponder(view))
+            view.setSelectedRange(NSRange(location: 0, length: 0))
+            view.insertText(#"\a"#, replacementRange: view.selectedRange())
+            for _ in 0..<80 where window.childWindows?.contains(where: \.isVisible) != true {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertTrue(window.childWindows?.contains(where: \.isVisible) == true)
+            view.keyDown(with: accept)
+            XCTAssertEqual(view.string, #"\ac{}"#)
+            XCTAssertEqual(view.selectedRange(), NSRange(location: 4, length: 0))
+        }
+    }
+
+    @MainActor func testCitationCompletionInsertsASeparatorWhenTypingAnotherKey() async throws {
+        _ = NSApplication.shared
+        let editor = MarkdownEditorController()
+        editor.texTheme = .remile
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 400),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = editor.makeView()
+        defer { editor.suspend(); window.close() }
+        let view = try XCTUnwrap(editor.textView)
+        let session = ReferenceCitationSession(context: UUID().uuidString)
+        let bibliography = ["main.bib": "@misc{Alpha, title={First}}\n@misc{Beta, title={Second}}"]
+        editor.citationCompletion = { source, range, appending in
+            await session.completion(source: source, selection: range, buffers: bibliography, appending: appending)
+        }
+        let accept = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+        let unfinished = #"\citep{Al"#
+        let finished = #"\citep{Alpha}"#
+        for (next, expected) in [("}", finished), ("B", #"\citep{Alpha, B}"#)] {
+            editor.update(unfinished, size: 17, serif: false, document: "test.tex")
+            view.setSelectedRange(NSRange(location: unfinished.utf16.count, length: 0))
+            editor.complete()
+            for _ in 0..<80 where window.childWindows?.contains(where: \.isVisible) != true {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertTrue(window.childWindows?.contains(where: \.isVisible) == true)
+            view.keyDown(with: accept)
+            XCTAssertEqual(view.string, finished)
+            XCTAssertEqual(view.selectedRange().location, finished.utf16.count - 1)
+            view.insertText(next, replacementRange: view.selectedRange())
+            XCTAssertEqual(view.string, expected)
+        }
+    }
+
     @MainActor func testHiddenWorkspaceReleasesCompletionIndexAndRebuildsItOnDemand() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

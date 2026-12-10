@@ -9,6 +9,7 @@ final class ReadingSession: ObservableObject {
     private(set) var identity = UUID()
     @Published var document = ReadingDocument() {
         didSet {
+            cachedContentChange = nil
             if case .markdown(let before) = oldValue.content, case .markdown(let after) = document.content, before != after { provenance.transition(before: before, after: after); externalEdits = provenance.ranges }
         }
     }
@@ -46,7 +47,8 @@ final class ReadingSession: ObservableObject {
     }
     @Published private(set) var url: URL?
     @Published private(set) var isUntitled = false
-    private var original = Data()
+    private var original = Data() { didSet { cachedContentChange = nil } }
+    private var cachedContentChange: Bool?
     private var observedPDFVersion: PDFFileAccess.Version?
     private var pdfRefreshTask: Task<Void, Never>?
     private var pdfRefreshGeneration = UUID()
@@ -58,7 +60,14 @@ final class ReadingSession: ObservableObject {
         case .markdown(let text): return Data(text.utf8)
         }
     }
-    var dirty: Bool { url != nil && ((isUntitled ? !bytes.isEmpty : bytes != original) || (pdfSession?.hasPendingAnnotations ?? false) || (pdfSession?.hasPendingFormEdits ?? false)) }
+    var dirty: Bool {
+        guard url != nil else { return false }
+        if pdfSession?.hasPendingAnnotations == true || pdfSession?.hasPendingFormEdits == true { return true }
+        if let cachedContentChange { return cachedContentChange }
+        let changed = bytes != original
+        cachedContentChange = changed
+        return changed
+    }
     func open(_ destination: URL, data suppliedData: Data? = nil, recordRecent: Bool = true) throws {
         if destination.standardizedFileURL == url?.standardizedFileURL { return }
         let data = try suppliedData ?? Data(contentsOf: destination)
@@ -157,7 +166,7 @@ final class ReadingSession: ObservableObject {
         if isUntitled {
             let panel = NSSavePanel(); panel.nameFieldStringValue = "Untitled.md"; panel.allowedContentTypes = [.remileMarkdown]
             guard panel.runModal() == .OK, let destination = panel.url else { return false }
-            do { try bytes.write(to: destination, options: .atomic); original = bytes; self.url = destination; isUntitled = false; saveEditMarks(at: destination); NSDocumentController.shared.noteNewRecentDocumentURL(destination); return true }
+            do { let data = bytes; try data.write(to: destination, options: .atomic); original = data; self.url = destination; isUntitled = false; saveEditMarks(at: destination); NSDocumentController.shared.noteNewRecentDocumentURL(destination); return true }
             catch { NSAlert(error: error).runModal(); return false }
         }
         do {
@@ -310,7 +319,6 @@ struct ReadingShell: View {
     @ObservedObject private var libraryReader: ReadingSession
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showsConnectionNotice = false
-    @State private var showsStorageSetup = false
     @State private var displayedWorkspace = false
     @State private var texWindowTitle: (id: UUID, title: String)?
     @StateObject private var tour = WelcomeTourProgress()
@@ -322,16 +330,12 @@ struct ReadingShell: View {
         libraryReader = home.libraryReader
     }
 
-    private var overleafProject: TeXProject? {
-        guard let project = home.texProject, overleaf.connection(for: project.root) != nil else { return nil }
-        return project
-    }
     private var waitingForNetwork: Bool {
-        !network.offline && !overleaf.hasNetwork && (overleaf.browsing || home.showsEditor && overleafProject != nil)
+        !network.offline && !overleaf.hasNetwork && (overleaf.browsing || home.showsEditor && home.overleafProject?.overleafEditingLocked == true)
     }
 
     private func offerConnectionNotice() {
-        guard !network.offline, overleaf.browsing || home.showsEditor else { return }
+        guard !network.offline, overleaf.browsing || home.showsEditor && home.overleafProject?.overleafEditingLocked == true else { return }
         showsConnectionNotice = true
     }
 
@@ -395,7 +399,7 @@ struct ReadingShell: View {
         let connection = overleaf.connection(for: project.root)
         return TeXWorkspace(
             project: project, close: home.returnFromEditor,
-            backTitle: home.returnsToOverleafLibrary ? "Back to Overleaf library" : "Back to workspace",
+            backTitle: home.editorBackOpensOverleafLibrary ? "Back to Overleaf library" : "Back to workspace",
             title: overleaf.title(for: project.root), projectTags: connection.flatMap { overleaf.tags[$0.id] } ?? [],
             freeOverleaf: connection.map { overleaf.isFreeLimited($0) } ?? false,
             overleafConnection: connection, overleafLibrary: overleaf, previewCanvas: home.latexCanvas,
@@ -449,7 +453,7 @@ struct ReadingShell: View {
             Button("Keep Waiting", role: .cancel) {}
             Button("Go to Home") { home.showWorkspace(.home) }
         } message: {
-            Text("You can keep working in remile while your Overleaf project stays open and reconnects.")
+            Text("Your project stays open while remile reconnects.")
         }
     }
 
@@ -470,12 +474,7 @@ struct ReadingShell: View {
         .onReceive(NotificationCenter.default.publisher(for: .remileReplayTour)) { _ in home.showWorkspace(.home) }
         .modifier(WelcomeTour(enabled: !home.showsEditor && !home.showsLibraryDocument && home.page == .home
                              && !home.opening && !home.settingsPresented && !home.guidePresented && !overleaf.presented && !overleaf.browsing,
-                             openGuide: { home.guidePresented = true }, progress: tour, onFirstFinish: {
-                                 showsStorageSetup = StorageFolderPicker.shouldOfferSetup()
-                             }))
-        .sheet(isPresented: Binding(get: { showsStorageSetup && !home.guidePresented }, set: { showsStorageSetup = $0 })) {
-            StorageSetup()
-        }
+                             openGuide: { home.guidePresented = true }, progress: tour))
         .sheet(isPresented: $home.settingsPresented) { ReaderSettings() }
         .onOpenURL { RemileWindows.shared.openExternalDocument($0) }
         .sheet(isPresented: $home.guidePresented) { UserGuide() }

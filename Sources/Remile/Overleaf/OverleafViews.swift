@@ -1,5 +1,115 @@
 import SwiftUI
 
+struct RecoveredDraftNotice: View {
+    let draft: OverleafDraft.Recovery
+    let current: () -> (source: String, caret: Int)
+    @State private var showsPreview = false
+
+    var body: some View {
+        Button { showsPreview.toggle() } label: {
+            SymbolIcon(systemName: "chevron.down", slot: RemileControl.iconSlot - 4, pointSize: RemileSymbol.detailSize)
+                .foregroundStyle(RemileStyle.accent)
+                .frame(height: RemileControl.iconSlot + 2)
+                .background(RemileStyle.accent.opacity(0.18), in: Capsule())
+                .frame(width: RemileControl.height, height: RemileControl.height)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(RemilePressStyle())
+        .modifier(RemilePointerFeedback())
+        .accessibilityLabel("Draft saved on this Mac")
+        .remileHelp("Preview saved draft")
+        .fixedSize()
+        .popover(isPresented: $showsPreview, arrowEdge: .top) {
+            let snapshot = current()
+            RecoveredDraftPreview(draft: draft, current: snapshot.source, caret: snapshot.caret)
+        }
+    }
+}
+
+struct RecoveredDraftPreview: View {
+    let draft: OverleafDraft.Recovery
+    let current: String
+    let caret: Int
+    @State private var preview: OverleafDraft.Recovery.Preview?
+    @State private var failed = false
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Your earlier text").font(RemileType.control.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Text("Saved on this Mac").font(RemileType.caption)
+                    .foregroundStyle(RemileStyle.secondaryInk)
+            }
+            Group {
+                if let preview, !preview.source.isEmpty {
+                    RecoveredDraftSource(preview: preview)
+                } else if preview != nil || failed {
+                    Text(failed ? "The saved draft could not be read." : "The saved draft is empty.")
+                        .font(RemileType.caption).foregroundStyle(RemileStyle.secondaryInk)
+                        .padding(.horizontal, 10)
+                } else {
+                    ProgressView().controlSize(.small).accessibilityLabel("Reading saved draft")
+                        .padding(.horizontal, 10)
+                }
+            }
+            .frame(width: 296, height: 72, alignment: .leading)
+            .background(RemileStyle.surface, in: RoundedRectangle(cornerRadius: RemileRadius.control))
+            .clipShape(RoundedRectangle(cornerRadius: RemileRadius.control))
+            .overlay {
+                RoundedRectangle(cornerRadius: RemileRadius.control)
+                    .strokeBorder(RemileStyle.divider(contrast)).allowsHitTesting(false)
+            }
+        }
+        .padding(14)
+        .foregroundStyle(RemileStyle.ink)
+        .background(RemileStyle.background)
+        .task {
+            let worker = Task.detached(priority: .userInitiated) { try? draft.preview(comparedTo: current, near: caret) }
+            let loaded = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+            guard !Task.isCancelled else { return }
+            preview = loaded
+            failed = loaded == nil
+        }
+    }
+}
+
+private struct RecoveredDraftSource: NSViewRepresentable {
+    let preview: OverleafDraft.Recovery.Preview
+    @Environment(\.colorScheme) private var colorScheme
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSTextView.scrollableTextView()
+        guard let text = scroll.documentView as? NSTextView else { return scroll }
+        scroll.drawsBackground = false
+        scroll.autohidesScrollers = true
+        text.drawsBackground = false
+        text.isEditable = false
+        text.isSelectable = true
+        text.isRichText = false
+        text.layoutManager?.allowsNonContiguousLayout = true
+        text.font = .systemFont(ofSize: 13)
+        let dark = colorScheme == .dark
+        text.textColor = RemileStyle.text(dark: dark)
+        text.textContainerInset = NSSize(width: 8, height: 6)
+        text.string = preview.source
+        text.setAccessibilityLabel("Saved source")
+        if let change = preview.change {
+            let ink = dark ? RemileStyle.amber : RemileStyle.gold
+            let base = RemileStyle.canvas(dark: dark)
+            let highlight = base.blended(withFraction: 0.22, of: ink) ?? base
+            text.layoutManager?.addTemporaryAttribute(.backgroundColor, value: highlight, forCharacterRange: change)
+            DispatchQueue.main.async { [weak text] in
+                text?.scrollRangeToVisible(change)
+            }
+        }
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {}
+}
+
 struct OverleafSyncControl: View {
     @ObservedObject var library: OverleafLibrary
     @ObservedObject var project: TeXProject
@@ -15,6 +125,9 @@ struct OverleafSyncControl: View {
     }
     var body: some View {
         let state = status
+        let ink = state.warning ? RemileStyle.warning : RemileStyle.secondaryInk
+        let drafts = live.recoveredDraftsDirectory
+        let detail = drafts == nil ? state.detail : state.detail + " A local draft is available from the sync menu."
         HStack(spacing: RemileControl.spacing) {
             if needsReview && !compact {
                 Button("Review changes", action: reviewChanges)
@@ -24,26 +137,27 @@ struct OverleafSyncControl: View {
                 if needsReview {
                     Button("Review changes", action: reviewChanges).disabled(live.connecting)
                 }
-                Button("Sync now") { Task { await live.retry(allowKeychainApproval: true) } }
-                    .disabled(!live.enabled || live.connecting || live.reviewing || offline)
+                Button(live.canConnectGit ? "Connect Git" : "Sync now") { Task { await live.retry(allowKeychainApproval: true) } }
+                    .disabled(!live.enabled || live.connecting || live.reviewing || offline || (!live.hasGitCheckout && !live.canConnectGit))
                 Divider()
                 Button("Overleaf projects") { library.openLibrary() }
                 Button("Git token…") { accounts = true }
                 ExternalLink("Open in browser", destination: connection.webURL)
+                if let drafts { Button("Open recovered drafts…") { NSWorkspace.shared.open(drafts) } }
                 if let recovery = live.recoveryDirectory { Button("Recovery copies") { NSWorkspace.shared.open(recovery) } }
             } label: {
                 HStack(spacing: 4) {
                     state.icon
                     if let label = state.label { Text(label).font(RemileType.small) }
                 }
-                .foregroundStyle(state.warning ? RemileStyle.warning : RemileStyle.secondaryInk)
+                .foregroundStyle(ink)
                 .frame(minWidth: RemileControl.toolHit, minHeight: RemileControl.toolHit)
             }
             .menuStyle(.borderlessButton).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-            .accessibilityLabel("Overleaf sync").accessibilityValue(state.detail)
-            .remileHelp(state.detail)
+            .tint(ink)
+            .accessibilityLabel("Overleaf sync").accessibilityValue(detail)
+            .remileHelp(detail)
         }.fixedSize()
-            .sheet(isPresented: $accounts) { OverleafAccountManager(library: library, selected: connection.profileID, requestGitToken: true, prepareRemoval: { _ in false }) { accounts = false } }
             .onAppear {
                 project.canReviewChanges = live.connected && !live.syncingFiles && !live.reviewing && live.pendingDocumentCount == 0
                 project.decideReviewChange = { [weak live] change, accept in
@@ -77,16 +191,40 @@ struct OverleafSyncControl: View {
         if project.dirty, let message = project.message, message.hasPrefix("Save failed:") {
             return (SymbolIcon(systemName: "exclamationmark.circle"), "Couldn’t save", message, true)
         }
-        if offline { return (SymbolIcon(systemName: "icloud.slash"), "Offline", "Overleaf is offline.", false) }
+        if offline {
+            let detail = project.dirty ? "Saving edits on this Mac while offline." : "Your edits stay on this Mac while offline."
+            return (SymbolIcon(systemName: "icloud.slash"), "Offline", detail, false)
+        }
+        if !live.loadingRemote, !live.hasGitCheckout {
+            if live.canConnectGit, live.connecting {
+                return (SymbolIcon(systemName: "arrow.triangle.2.circlepath"), "Connecting…", "Checking this copy against Overleaf.", false)
+            }
+            if let issue = live.gitConnectionIssue {
+                return (SymbolIcon(systemName: "exclamationmark.circle"), "Git not connected", issue, true)
+            }
+            let detail = live.canConnectGit ? "Choose Connect Git to check this copy against Overleaf." : "Git sync is unavailable for this project. Open it in Overleaf to collaborate."
+            return (SymbolIcon(systemName: "icloud.slash"), project.dirty ? "Saving…" : "On this Mac", detail, false)
+        }
         if needsReview { return (SymbolIcon(systemName: "exclamationmark.circle"), compact ? "Review changes" : nil, "Overleaf changes need review.", true) }
-        if let issue = live.issue { return (SymbolIcon(systemName: "exclamationmark.circle"), nil, live.pauseReason + ". " + issue, true) }
-        if live.loadingRemote || live.connecting { return (SymbolIcon(systemName: "arrow.triangle.2.circlepath"), nil, "Checking Overleaf…", false) }
-        if live.syncingFiles { return (SymbolIcon(systemName: "arrow.triangle.2.circlepath"), nil, "Syncing with Overleaf…", false) }
+        if live.syncingFiles {
+            let label = live.pendingDocumentCount > 0 ? "Syncing…" : nil
+            return (SymbolIcon(systemName: "arrow.triangle.2.circlepath"), label, "Syncing with Overleaf.", false)
+        }
+        if let issue = live.issue {
+            let label = live.loadingRemote ? "Couldn’t load" : live.pauseReason
+            return (SymbolIcon(systemName: "exclamationmark.circle"), label, issue, true)
+        }
+        if live.loadingRemote || live.connecting {
+            return (SymbolIcon(systemName: "arrow.triangle.2.circlepath"), "Checking…", "Checking Overleaf.", false)
+        }
         if live.pendingDocumentCount > 0 {
-            return (SymbolIcon(systemName: "icloud"), nil, project.dirty ? "Changes are waiting to be saved and synced." : "Saved on this Mac. Waiting to sync with Overleaf.", false)
+            let waiting = compact ? "Sync queued" : "Waiting to sync"
+            let label = project.dirty ? "Saving…" : waiting
+            let detail = project.dirty ? "Saving edits on this Mac before syncing." : "Saved on this Mac. Waiting to sync with Overleaf."
+            return (SymbolIcon(systemName: "icloud"), label, detail, false)
         }
         if let confirmation = live.lastConfirmedAt {
-            return (SymbolIcon(systemName: "checkmark.icloud"), nil, "Last confirmed with Overleaf " + confirmation.formatted(date: .abbreviated, time: .shortened) + ".", false)
+            return (SymbolIcon(systemName: "checkmark.icloud"), nil, "Synced with Overleaf. Last confirmed " + confirmation.formatted(date: .abbreviated, time: .shortened) + ".", false)
         }
         return (SymbolIcon(systemName: "icloud"), nil, "Saved on this Mac. Connecting to Overleaf automatically.", false)
     }
@@ -126,9 +264,15 @@ struct OverleafComparison: View {
                         VStack(alignment: .leading, spacing: 12) {
                             HStack { Text(selected.path).font(RemileType.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle); Spacer(); Toggle("Combined preview", isOn: $state.combined).toggleStyle(.button).font(RemileType.caption) }
                             if state.combined {
-                                sourceColumn("Combined", selected.conflict ? (state.choices[selected.path].map { $0 ? selected.local : selected.remote } ?? selected.result) : selected.result)
+                                let text = selected.conflict
+                                    ? state.choices[selected.path].map { $0 ? selected.local : selected.remote } ?? selected.result
+                                    : selected.result
+                                let start = OverleafComparisonExcerpt.firstLine(local: selected.local, remote: selected.remote)
+                                sourceColumn("Combined", excerpt: .init(text, startingAt: start))
                             } else {
-                                HStack(spacing: 12) { sourceColumn("Local", selected.local, other: selected.remote); sourceColumn("Overleaf", selected.remote, other: selected.local) }
+                                ComparisonColumns(local: selected.local, remote: selected.remote)
+                                    .equatable()
+                                    .id(selected.path)
                             }
                             if selected.conflict {
                                 Text("Overlapping edits. Choose the version to keep.").font(RemileType.caption)
@@ -153,26 +297,168 @@ struct OverleafComparison: View {
             .background(RemileStyle.background).background(ComparisonWindowSizing())
             .interactiveDismissDisabled(library.busy)
     }
-    private func sourceColumn(_ title: String, _ text: String, other: String? = nil) -> some View {
-        let lines = Array(text.components(separatedBy: "\n").prefix(2000))
-        let compared = other.map { Array($0.components(separatedBy: "\n").prefix(2000)) }
-        let changed = Set(compared?.difference(from: lines).compactMap { change -> Int? in if case .remove(let offset, _, _) = change { return offset }; return nil } ?? [])
-        return VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(RemileType.callout.weight(.semibold))
-            GeometryReader { viewport in
+    private func finish(_ publish: Bool) { Task { await library.finish(choices: state.choices, publish: publish, reload: reload) } }
+}
+
+struct OverleafComparisonExcerpt {
+    let firstLine: Int
+    let lines: [Substring]
+    let hasMore: Bool
+
+    static func firstLine(local: String, remote: String) -> Int {
+        guard local != remote else { return 1 }
+        var line = 1
+        for (lhs, rhs) in zip(local, remote) {
+            guard lhs == rhs else { break }
+            if lhs.isNewline { line += 1 }
+        }
+        return max(1, line - 5)
+    }
+
+    init(_ text: String, startingAt firstLine: Int) {
+        self.firstLine = firstLine
+        var remaining = text[...]
+        for _ in 1..<firstLine {
+            guard let newline = remaining.firstIndex(where: \.isNewline) else { break }
+            remaining = remaining[remaining.index(after: newline)...]
+        }
+        let split = remaining.split(maxSplits: 2_000, omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        lines = Array(split.prefix(2_000))
+        hasMore = split.count > lines.count
+    }
+}
+
+struct OverleafComparisonRows {
+    struct Line {
+        let number: Int
+        let text: Substring
+    }
+
+    struct Row: Identifiable {
+        enum ID: Hashable { case local(Int), remote(Int) }
+
+        let id: ID
+        let local: Line?
+        let remote: Line?
+        let changed: Bool
+    }
+
+    let rows: [Row]
+    let hasMore: Bool
+
+    init(local: String, remote: String) {
+        let start = OverleafComparisonExcerpt.firstLine(local: local, remote: remote)
+        let ours = OverleafComparisonExcerpt(local, startingAt: start)
+        let theirs = OverleafComparisonExcerpt(remote, startingAt: start)
+        let difference = theirs.lines.difference(from: ours.lines)
+        let removals = Set(difference.removals.compactMap { if case let .remove(offset, _, _) = $0 { offset } else { nil } })
+        let insertions = Set(difference.insertions.compactMap { if case let .insert(offset, _, _) = $0 { offset } else { nil } })
+        var localIndex = 0
+        var remoteIndex = 0
+        var aligned: [Row] = []
+        aligned.reserveCapacity(max(ours.lines.count, theirs.lines.count))
+        while localIndex < ours.lines.count || remoteIndex < theirs.lines.count {
+            let removed = removals.contains(localIndex)
+            let inserted = insertions.contains(remoteIndex)
+            let localNumber = start + localIndex
+            let remoteNumber = start + remoteIndex
+            var localLine: Line?
+            var remoteLine: Line?
+            if localIndex < ours.lines.count, removed || !inserted {
+                localLine = Line(number: localNumber, text: ours.lines[localIndex])
+                localIndex += 1
+            }
+            if remoteIndex < theirs.lines.count, inserted || !removed {
+                remoteLine = Line(number: remoteNumber, text: theirs.lines[remoteIndex])
+                remoteIndex += 1
+            }
+            let id: Row.ID = localLine == nil ? .remote(remoteNumber) : .local(localNumber)
+            aligned.append(Row(id: id, local: localLine, remote: remoteLine, changed: removed || inserted))
+        }
+        rows = aligned
+        hasMore = ours.hasMore || theirs.hasMore
+    }
+}
+
+private struct ComparisonColumns: View, Equatable {
+    let local: String
+    let remote: String
+
+    var body: some View {
+        let comparison = OverleafComparisonRows(local: local, remote: remote)
+        GeometryReader { viewport in
+            let insets = RemileControl.spacing * 3 + ScrollContentSpacing.gutter
+            let width = max(0, (viewport.size.width - insets) / 2)
+            VStack(alignment: .leading, spacing: RemileControl.spacing) {
+                HStack(spacing: RemileControl.spacing) {
+                    Text("On this Mac").frame(width: width, alignment: .leading)
+                    Text("Overleaf").frame(width: width, alignment: .leading)
+                }
+                .font(RemileType.callout.weight(.semibold))
+                .padding(.horizontal, RemileControl.spacing)
+
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(comparison.rows) { row in
+                            HStack(alignment: .top, spacing: RemileControl.spacing) {
+                                line(row.local, changed: row.changed, tint: RemileStyle.warning, width: width)
+                                line(row.remote, changed: row.changed, tint: RemileStyle.success, width: width)
+                            }
+                        }
+                        if comparison.hasMore {
+                            Text("Preview shows up to 2,000 lines per version").foregroundStyle(.secondary)
+                        }
+                    }
+                    .font(.system(size: 12, design: .monospaced))
+                    .padding(RemileControl.spacing)
+                    .scrollContentGutter()
+                }
+                .background(RemileStyle.surface, in: RoundedRectangle(cornerRadius: 6))
+            }
+        }
+    }
+
+    private func line(_ value: OverleafComparisonRows.Line?, changed: Bool, tint: Color, width: CGFloat) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: RemileControl.spacing) {
+            if let value {
+                Text(verbatim: String(value.number))
+                    .foregroundStyle(.secondary).frame(width: 40, alignment: .trailing)
+                    .accessibilityLabel("Line \(value.number)")
+                Text(value.text.isEmpty ? " " : value.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+        }
+        .frame(width: width, alignment: .leading)
+        .padding(.vertical, 2)
+        .background(changed && value != nil ? tint.opacity(0.17) : .clear)
+    }
+}
+
+private func sourceColumn(_ title: String, excerpt: OverleafComparisonExcerpt) -> some View {
+    VStack(alignment: .leading, spacing: RemileControl.spacing) {
+        Text(title).font(RemileType.callout.weight(.semibold))
+        GeometryReader { viewport in
             ScrollView([.horizontal, .vertical]) {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
-                        HStack(alignment: .top, spacing: 8) { Text("\(index + 1)").foregroundStyle(.secondary).frame(width: 34, alignment: .trailing); Text(line.isEmpty ? " " : line).textSelection(.enabled).fixedSize(horizontal: true, vertical: false) }
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 2).background(changed.contains(index) ? (title == "Local" ? RemileStyle.warning : RemileStyle.success).opacity(0.17) : .clear)
+                    ForEach(excerpt.lines.indices, id: \.self) { index in
+                        let line = excerpt.lines[index]
+                        HStack(alignment: .top, spacing: RemileControl.spacing) {
+                            Text(verbatim: String(excerpt.firstLine + index))
+                                .foregroundStyle(.secondary).frame(width: 40, alignment: .trailing)
+                            Text(line.isEmpty ? " " : line).textSelection(.enabled).fixedSize(horizontal: true, vertical: false)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 2)
                     }
-                    if text.components(separatedBy: "\n").count > 2000 { Text("First 2,000 lines shown").foregroundStyle(.secondary) }
-                }.font(.system(size: 12, design: .monospaced)).frame(minWidth: max(0, viewport.size.width - 16), alignment: .leading).padding(8)
+                    if excerpt.hasMore { Text("Preview shows up to 2,000 lines").foregroundStyle(.secondary) }
+                }
+                .font(.system(size: 12, design: .monospaced))
+                .frame(minWidth: max(0, viewport.size.width - 16), alignment: .leading)
+                .padding(RemileControl.spacing)
             }
-            }.background(RemileStyle.surface, in: RoundedRectangle(cornerRadius: 6))
-        }.frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-    private func finish(_ publish: Bool) { Task { await library.finish(choices: state.choices, publish: publish, reload: reload) } }
+        }.background(RemileStyle.surface, in: RoundedRectangle(cornerRadius: 6))
+    }.frame(maxWidth: .infinity, maxHeight: .infinity)
 }
 
 /// Applies only to the comparison's own hosting window, leaving the document window unchanged.

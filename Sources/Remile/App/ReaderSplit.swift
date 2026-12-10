@@ -22,13 +22,17 @@ struct ReaderSplit<Pane: View, Content: View>: View {
     var preferPaneWhenNarrow = false
     var label = "Sidebar"
     var revealToken = ""
+    var paneSurface: Color? = nil
+    var contentSurface: Color? = nil
+    var dividerToolbars: (pane: CGFloat, content: CGFloat) = (0, 0)
+    var overlaysBoundary = false
     @ViewBuilder let pane: () -> Pane
     @ViewBuilder let content: () -> Content
     @StateObject private var state = SplitState()
     @State private var hoveringDivider = false
     private final class SplitState: ObservableObject {
         @Published var width: CGFloat?
-        var origin: CGFloat?
+        @Published var origin: CGFloat?
         @Published var collapsed = 0
     }
     static var handleWidth: CGFloat { 24 }
@@ -55,15 +59,21 @@ struct ReaderSplit<Pane: View, Content: View>: View {
             let gutter: CGFloat = isPresented ? Self.handleWidth : 0
             let effective: CGFloat = !isPresented ? 0 : state.collapsed < 0 ? 0 : state.collapsed > 0 ? max(0, geometry.size.width - Self.handleWidth) : narrow ? (preferPaneWhenNarrow ? max(0, geometry.size.width - Self.handleWidth) : 0) : width
             let remaining = max(0, geometry.size.width - gutter - effective)
-            HStack(spacing: 0) {
+            let overlap = overlaysBoundary && !narrow && state.collapsed == 0 ? gutter / 2 : 0
+            let handle = grip(width: width, available: geometry.size.width, drawsBackground: overlap == 0)
+                .frame(width: gutter).clipped().allowsHitTesting(isPresented).accessibilityHidden(!isPresented)
+                .zIndex(overlap > 0 ? 1 : 0)
+            let main = content().frame(width: remaining + overlap, alignment: .leading).clipped()
+                .allowsHitTesting(remaining > 0).accessibilityHidden(remaining == 0)
+            HStack(spacing: -overlap) {
                 if side == .leading {
-                    pane().frame(width: effective, alignment: .leading).clipped().allowsHitTesting(effective > 0).accessibilityHidden(effective == 0)
-                    grip(width: width, available: geometry.size.width).frame(width: gutter).clipped().allowsHitTesting(isPresented).accessibilityHidden(!isPresented)
-                    content().frame(width: remaining, alignment: .leading).clipped().allowsHitTesting(remaining > 0).accessibilityHidden(remaining == 0)
+                    paneRegion(width: effective + overlap)
+                    handle
+                    main
                 } else {
-                    content().frame(width: remaining, alignment: .leading).clipped().allowsHitTesting(remaining > 0).accessibilityHidden(remaining == 0)
-                    grip(width: width, available: geometry.size.width).frame(width: gutter).clipped().allowsHitTesting(isPresented).accessibilityHidden(!isPresented)
-                    pane().frame(width: effective, alignment: .leading).clipped().allowsHitTesting(effective > 0).accessibilityHidden(effective == 0)
+                    main
+                    handle
+                    paneRegion(width: effective + overlap)
                 }
             }.frame(width: geometry.size.width, height: geometry.size.height)
                 .coordinateSpace(name: "reader.split." + label)
@@ -81,14 +91,29 @@ struct ReaderSplit<Pane: View, Content: View>: View {
                 }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+    private func paneRegion(width: CGFloat) -> some View {
+        pane().frame(width: width, alignment: .leading)
+            .background(paneSurface ?? .clear).clipped()
+            .allowsHitTesting(width > 0).accessibilityHidden(width == 0)
+    }
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private func grip(width: CGFloat, available: CGFloat) -> some View {
-        ZStack {
-            Rectangle().fill(hoveringDivider || state.origin != nil ? RemileStyle.accent : RemileStyle.ink.opacity(0.14))
-                .frame(width: 1).allowsHitTesting(false)
-            let narrow = available < minimum + minimumContent + Self.handleWidth
-            if state.collapsed != 0 || narrow {
-                let paneVisible = state.collapsed > 0 || (state.collapsed == 0 && preferPaneWhenNarrow)
+    @Environment(\.colorSchemeContrast) private var contrast
+    @AppStorage(AnimationPolicy.preference) private var animations = true
+
+    private func grip(width: CGFloat, available: CGFloat, drawsBackground: Bool) -> some View {
+        let narrow = available < minimum + minimumContent + Self.handleWidth
+        let canResize = state.collapsed == 0 && !narrow
+        let paneVisible = state.collapsed > 0 || (state.collapsed == 0 && preferPaneWhenNarrow)
+        let active = canResize && (hoveringDivider || state.origin != nil)
+        let showsLine = active || (paneSurface == nil && contentSurface == nil) || contrast == .increased
+
+        return ZStack {
+            Rectangle().fill(active ? RemileStyle.accent : RemileStyle.divider(contrast))
+                .frame(width: 1).opacity(showsLine ? 1 : 0)
+                .animation(animations && !reduceMotion ? RemileMotion.feedback : nil, value: active)
+                .allowsHitTesting(false)
+            if !canResize {
                 let action = narrow ? (paneVisible ? "Show main pane" : "Show " + label) : "Restore split view"
                 Button {
                     state.collapsed = Self.toggledCollapse(state.collapsed, narrow: narrow, preferPane: preferPaneWhenNarrow)
@@ -124,6 +149,28 @@ struct ReaderSplit<Pane: View, Content: View>: View {
                     }.accessibilityAction(named: "Collapse " + label) { state.collapsed = -1 }.remileHelp("Resize " + label)
             }
         }.frame(width: Self.handleWidth).frame(maxHeight: .infinity)
+            .background {
+                Group {
+                    if canResize && drawsBackground {
+                        HStack(spacing: 0) {
+                            if side == .leading {
+                                dividerHalf(paneSurface, toolbarHeight: dividerToolbars.pane)
+                                dividerHalf(contentSurface, toolbarHeight: dividerToolbars.content)
+                            } else {
+                                dividerHalf(contentSurface, toolbarHeight: dividerToolbars.content)
+                                dividerHalf(paneSurface, toolbarHeight: dividerToolbars.pane)
+                            }
+                        }
+                    } else if !canResize && paneVisible { paneSurface }
+                }.allowsHitTesting(false)
+            }
+    }
+
+    private func dividerHalf(_ surface: Color?, toolbarHeight: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            if toolbarHeight > 0 { RemileStyle.editorBar.frame(height: toolbarHeight) }
+            surface ?? .clear
+        }.frame(width: Self.handleWidth / 2)
     }
 
     private func saveWidth(_ width: CGFloat) {

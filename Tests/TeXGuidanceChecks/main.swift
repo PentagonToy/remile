@@ -88,8 +88,22 @@ for safe in ["% documentclass{article}", "\\input{preamble}\n\\begin{document}\n
 check(!TeXDiagnostics.assessed([], main: "main.tex", source: brokenMain).contains { $0.id == -1 })
 let stableErrors = (0..<4).map { TeXDiagnostic(id: $0, severity: .error, message: "Undefined command \\fixture", file: "chapter.tex", line: $0 + 1) }
 check(TeXDiagnostics.prioritised(stableErrors).map(\.id) == [0, 1, 2, 3])
-let boundedEvidence = TeXDiagnostics.repairEvidence(selected: downstream, focus: focus, entries: assessed, file: "main.tex", excerpt: brokenMain, main: "main.tex", preamble: String(repeating: "x", count: 100_000))
+let boundedEvidence = TeXDiagnostics.repairEvidence(selected: downstream, focus: focus, entries: assessed, file: "main.tex", excerpt: brokenMain, main: "main.tex", preamble: String(repeating: "x", count: 100_000), log: String(repeating: "x", count: 12_000) + "Compiler exit")
 check((boundedEvidence["mainPreamble"] as? String)?.count == 6000)
+check((boundedEvidence["compilerOutputTail"] as? String)?.count == 6000)
+check((boundedEvidence["compilerOutputTail"] as? String)?.hasSuffix("Compiler exit") == true)
 check(boundedEvidence["rankingIsHeuristic"] as? Bool == true)
+let nonBlocking = TeXDiagnostics.parse("""
+Package epstopdf Warning: Shell escape feature is not enabled.
+Underfull \\hbox (badness 10000) in paragraph at lines 12--13
+""")
+check(nonBlocking.count == 1 && TeXDiagnostics.primaryError(nonBlocking) == nil)
+check(nonBlocking.first?.localGuidance?.contains("Check the result in the PDF") == true)
+let missingFigure = TeXDiagnostics.parse("""
+Package epstopdf Warning: Shell escape feature is not enabled.
+./main.tex:9: Package pdftex.def Error: File `figure-eps-converted-to.pdf' not found.
+""")
+check(TeXDiagnostics.primaryError(missingFigure)?.message.contains("figure-eps-converted-to.pdf") == true)
+check(TeXDiagnostics.parse("Package another Warning: Shell escape feature is not enabled.").first?.severity == .warning)
 check(!TeXDiagnosticAdvice.instructions.contains("Prefer repairing the existing TeX installation"))
 print("Passed \(checks) TeX guidance and read-only environment checks")

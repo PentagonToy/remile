@@ -22,12 +22,10 @@ struct EditorToolsPanel: View {
         VStack(spacing: 0) {
             Text("Writing tools").font(RemileType.heading)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 20).padding(.vertical, 14)
-            Divider()
+                .padding(.horizontal, 20).padding(.vertical, 14).background(RemileStyle.editorBar)
             if let proposal { review(proposal) }
             else { tools }
-            Divider()
-            footer
+            footer.background(RemileStyle.editorBar)
         }
         .frame(width: 560, height: 392)
         .foregroundStyle(RemileStyle.ink)
@@ -56,7 +54,6 @@ struct EditorToolsPanel: View {
             .padding(.vertical, 8).padding(.horizontal, 4)
             .frame(width: 200).background(RemileStyle.sidebar)
             .disabled(pendingBibliography != nil)
-            Divider()
             if let selection {
                 Example(tool: selection)
                     .padding(20).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

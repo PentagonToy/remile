@@ -4,7 +4,7 @@ import AppKit
 
 /// Sidebar organisation only. Source paths and compiler inputs never change.
 enum TeXCollections {
-    struct Group: Codable, Identifiable, Equatable {
+    struct Group: Codable, Identifiable, Equatable, Sendable {
         var id = UUID()
         var name: String
         var parent: UUID? = nil

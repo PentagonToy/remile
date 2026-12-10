@@ -8,6 +8,13 @@ struct TeXDiagnostic: Identifiable {
     let file: String?
     let line: Int?
     var isBuildSummary: Bool { message.hasPrefix("Latexmk: Errors") || message.hasPrefix("Latexmk: Could not") }
+    var localGuidance: String? {
+        let text = message.lowercased()
+        if severity == .info, text.hasPrefix("underfull") {
+            return "TeX stretched the spacing to fill a line or box. Check the result in the PDF and adjust it only if the spacing looks wrong."
+        }
+        return nil
+    }
     var displayMessage: String {
         if isBuildSummary { return "Build stopped. See Terminal for details." }
         return message.replacingOccurrences(of: #"^(?:!\s+|LaTeX (?:Font )?(?:Warning|Error):\s*)"#,
@@ -61,7 +68,7 @@ enum TeXDiagnostics {
         let first = prioritised(entries).first
         return first.map { priority($0) < 2 ? $0 : selected } ?? selected
     }
-    static func repairEvidence(selected: TeXDiagnostic, focus: TeXDiagnostic, entries: [TeXDiagnostic], file: String, excerpt: String, main: String, preamble: String) -> [String: Any] {
+    static func repairEvidence(selected: TeXDiagnostic, focus: TeXDiagnostic, entries: [TeXDiagnostic], file: String, excerpt: String, main: String, preamble: String, log: String = "") -> [String: Any] {
         func row(_ entry: TeXDiagnostic) -> [String: Any] {
             ["message": String(entry.message.prefix(1200)), "file": entry.file ?? "", "line": entry.line ?? 0]
         }
@@ -69,7 +76,7 @@ enum TeXDiagnostics {
         return ["file": file, "source": excerpt, "diagnostic": row(focus), "selectedDiagnostic": row(selected),
                 "checkFirst": prioritised(entries).prefix(6).map(row),
                 "earliestErrors": entries.filter { $0.severity == .error }.sorted { $0.id < $1.id }.prefix(12).map(row),
-                "mainFile": main, "mainPreamble": String(header.prefix(6000)),
+                "mainFile": main, "mainPreamble": String(header.prefix(6000)), "compilerOutputTail": String(log.suffix(6000)),
                 "errorCount": entries.filter { $0.severity == .error }.count,
                 "warningCount": entries.filter { $0.severity == .warning }.count,
                 "rankingIsHeuristic": true]
@@ -136,6 +143,8 @@ enum TeXDiagnostics {
                     guard let match = continuation.firstMatch(in: next, range: NSRange(location: 0, length: value.length)) else { break }
                     text += " " + value.substring(with: match.range(at: 1))
                 }
+                // This package reports the build's shell setting even when no EPS conversion is needed.
+                if text == "Package epstopdf Warning: Shell escape feature is not enabled." { continue }
             } else if severity == .info {
                 let value = text as NSString
                 if let match = box.firstMatch(in: text, range: NSRange(location: 0, length: value.length)) {

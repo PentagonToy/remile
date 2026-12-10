@@ -31,7 +31,8 @@ func makePDF() -> Data {
 }
 Task { @MainActor in
     do {
-        let bytes = makePDF(), context = PDFAssistantContext(), path = "/fixture/Experiment.pdf"
+        let index = LibraryIndex(location: output.appendingPathComponent("reader-fixture-index.sqlite"))
+        let bytes = makePDF(), context = PDFAssistantContext(index: index), path = "/fixture/Experiment.pdf"
         try bytes.write(to: output.appendingPathComponent("experiment.pdf"))
         let passages = try await context.passages(data: bytes, password: "", path: path, question: "How does concentration affect electrode current?", currentPage: 1, selection: nil) { _ in }
         try check(passages.first?.location.unit == 9, "Question retrieves the relevant page beyond the initial pages")

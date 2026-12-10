@@ -77,13 +77,13 @@ Task { @MainActor in
     CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: "arXiv:1706.03762v7", attributes: [.font: NSFont.systemFont(ofSize: 14)])), queueContext)
     queueContext.endPDFPage(); queueContext.closePDF()
     let queuePDF = output.appendingPathComponent("queue.pdf"); try (queueBytes as Data).write(to: queuePDF)
-    let queueRepository = ReferenceRepository(root: output.appendingPathComponent("QueueReference"))
-    let queueModel = ReferenceModel(repository: queueRepository, recognitionLookup: { _ in try await Task.sleep(for: .seconds(2)); return parsed })
+    let queueRepository = ReferenceRepository(root: output.appendingPathComponent("QueueReference"), keyRule: .surnameYearWord)
+    let queueModel = ReferenceModel(repository: queueRepository, recognitionLookup: { _ in try await Task.sleep(for: .milliseconds(150)); return parsed })
     queueModel.importFiles([queuePDF])
-    for _ in 0..<250 { if queueModel.recognising { break }; try await Task.sleep(for: .milliseconds(20)) }
-    check(!queueModel.busy && queueModel.records.count == 1 && queueModel.recognising, "Imported PDFs are visible and editable while metadata lookup runs")
-    queueModel.cancelRecognition(); try await Task.sleep(for: .milliseconds(400))
-    check(!queueModel.recognising && queueModel.records[0].authors.isEmpty, "Cancelling background recognition keeps the local PDF without a late metadata write")
+    check(queueModel.busy && queueModel.records.isEmpty, "Import does not publish an intermediate citation key")
+    for _ in 0..<250 { if !queueModel.busy { break }; try await Task.sleep(for: .milliseconds(20)) }
+    let recognised = try queueRepository.records().first
+    check(recognised?.citationKey == "Vaswani_2017_Attention" && recognised?.attachments.count == 1, "The initial citation key includes recognised authors and year")
     if CommandLine.arguments.contains("--online") {
         let real = try await ReferencePaperLookup.metadata(for: local)
         check(real.year == "2017" && ReferenceText.authors(real.authors).count == 8, "Live arXiv ID lookup returns eight authors and the original submission year")

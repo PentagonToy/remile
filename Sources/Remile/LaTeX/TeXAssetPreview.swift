@@ -58,7 +58,7 @@ struct TeXAssetPreview: View {
                 Text((project.selected as NSString).lastPathComponent).font(RemileType.caption).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 0)
                 if state.document != nil { ReaderPageControl(current: controller.page, total: controller.pages, go: controller.go); ReaderZoomControls(zoom: zoom) }
-            }.buttonStyle(RemileToolStyle()).frame(height: 32).padding(.horizontal, 10).background(RemileStyle.editorBar)
+            }.buttonStyle(RemileToolStyle()).frame(height: RemileControl.toolHit).padding(.horizontal, 10).background(RemileStyle.editorBar)
             if state.loading { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
             else if let document = state.document { TeXPDFPreview(document: document, zoom: zoom, controller: controller, jump: nil) }
             else {
@@ -71,7 +71,7 @@ struct TeXAssetPreview: View {
                 } description: { Text(state.error ?? "This file has no built-in preview.") }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-        }.task(id: project.root.path + "/" + project.selected + String(project.fileRevision)) { await load() }
+        }.background(TeXPDFPreview.canvas).task(id: project.root.path + "/" + project.selected + String(project.fileRevision)) { await load() }
     }
     @MainActor private func load() async {
         state.loading = true; state.document = nil; state.error = nil

@@ -4,8 +4,13 @@ import PDFKit
 
 struct WriterSurface: NSViewRepresentable {
     @ObservedObject var model: WriterModel
+    @AppStorage(EditorDictionary.preference) private var dictionary = ""
+    @AppStorage("editor.spellcheck") private var spelling = true
     func makeNSView(context: Context) -> WriterDesk { WriterDesk(model: model) }
-    func updateNSView(_ desk: WriterDesk, context: Context) { desk.update() }
+    func updateNSView(_ desk: WriterDesk, context: Context) {
+        model.canvas?.updateSpelling(dictionary, enabled: spelling)
+        desk.update()
+    }
     static func dismantleNSView(_ desk: WriterDesk, coordinator: ()) { desk.suspend() }
 
 }
@@ -26,6 +31,9 @@ struct WriterSurface: NSViewRepresentable {
     private var displayedPageStyle: WriterPageStyle?
     private var configuredSize = CGSize.zero
     private var configuredColumns = 0
+    private var storedDictionary = ""
+    private var dictionary = EditorDictionary("")
+    private var spelling = true
     var exporting = false
     override var isFlipped: Bool { true }
     var currentPage: Int { sheets.firstIndex(where: { $0.frame.intersects(visibleRect) }) ?? 0 }
@@ -82,8 +90,38 @@ struct WriterSurface: NSViewRepresentable {
         text.backgroundColor = .white; text.textColor = .black; text.insertionPointColor = .black
         text.textContainerInset = .zero; text.isVerticallyResizable = false; text.isHorizontallyResizable = false
         text.typingAttributes = model.attributes
+        configureSpelling(text)
         return text
     }
+
+    func updateSpelling(_ stored: String, enabled: Bool) {
+        guard storedDictionary != stored || spelling != enabled else { return }
+        storedDictionary = stored; dictionary = EditorDictionary(stored); spelling = enabled
+        for sheet in sheets { sheet.texts.forEach(configureSpelling) }
+        if let text = model.activeText ?? sheets.first?.text { recheckSpelling(text) }
+        for shape in shapeViews.values { shape.updateSpelling() }
+    }
+
+    func configureSpelling(_ view: NSTextView) {
+        if view.isContinuousSpellCheckingEnabled != spelling { view.isContinuousSpellCheckingEnabled = spelling }
+        if view.isGrammarCheckingEnabled != spelling { view.isGrammarCheckingEnabled = spelling }
+        NSSpellChecker.shared.setIgnoredWords(dictionary.words, inSpellDocumentWithTag: view.spellCheckerDocumentTag)
+    }
+
+    func recheckSpelling(_ view: NSTextView) {
+        guard spelling, view.window != nil, !view.string.isEmpty else { return }
+        let types = NSTextCheckingResult.CheckingType.spelling.union(.grammar).rawValue
+        view.checkText(in: NSRange(location: 0, length: view.string.utf16.count), types: types, options: [:])
+    }
+
+    func spellingResults(_ results: [NSTextCheckingResult], in view: NSTextView) -> [NSTextCheckingResult] {
+        dictionary.checkingResults(results, in: view.string as NSString)
+    }
+
+    func textView(_ view: NSTextView, didCheckTextIn range: NSRange, types: NSTextCheckingTypes, options: [NSSpellChecker.OptionKey: Any], results: [NSTextCheckingResult], orthography: NSOrthography, wordCount: Int) -> [NSTextCheckingResult] {
+        spellingResults(results, in: view)
+    }
+
     @discardableResult private func addSheet() -> WriterPaper {
         let texts = columnFrames().map { makeText($0) }
         let paper = WriterPaper(frame: CGRect(origin: .zero, size: model.pageSize), texts: texts, model: model, number: sheets.count + 1)
@@ -487,6 +525,7 @@ struct WriterSurface: NSViewRepresentable {
         view.textColor = WriterPalette.colour(object.hex); view.backgroundColor = .white; view.drawsBackground = false
         view.isRichText = false; view.allowsUndo = false; view.delegate = self; view.textContainerInset = .zero
         view.alignment = NSTextAlignment(rawValue: object.alignment) ?? .left
+        model.canvas?.configureSpelling(view)
         if object.kind == .table {
             view.tab = { [weak self] backwards in
                 guard let self, let cell = self.editingCell, let object = self.object else { return }
@@ -499,6 +538,14 @@ struct WriterSurface: NSViewRepresentable {
         view.finished = { [weak self] in self?.finishText() }; editor = view; addSubview(view); window?.makeFirstResponder(view)
     }
     func textDidChange(_ notification: Notification) { guard var item = object, let editor else { return }; if let cell = editingCell, item.cells.indices.contains(cell) { item.cells[cell] = String(editor.string.prefix(2_000)) } else { item.text = String(editor.string.prefix(10_000)) }; model?.update(item, undoable: false) }
+    func updateSpelling() {
+        guard let editor, let canvas = model?.canvas else { return }
+        canvas.configureSpelling(editor)
+        canvas.recheckSpelling(editor)
+    }
+    func textView(_ view: NSTextView, didCheckTextIn range: NSRange, types: NSTextCheckingTypes, options: [NSSpellChecker.OptionKey: Any], results: [NSTextCheckingResult], orthography: NSOrthography, wordCount: Int) -> [NSTextCheckingResult] {
+        model?.canvas?.spellingResults(results, in: view) ?? results
+    }
     private func finishText() { guard let view = editor else { return }; editor = nil; editingCell = nil; view.finished = nil; view.removeFromSuperview(); model?.finishDrag(from: original); needsDisplay = true }
 }
 

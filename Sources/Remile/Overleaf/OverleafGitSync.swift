@@ -2,15 +2,20 @@ import Foundation
 
 /// Git owns transport. Private snapshots own recovery; the editor never undergoes a pull/reset.
 enum OverleafGitSync {
+    private static let recentPublication = "refs/remile/last-publication"
+    private static let publicationRecoveryWindow: TimeInterval = 120
     struct ReviewRequired: LocalizedError {
         let errorDescription: String?
         let retryAfterEditing: Bool
         init(_ message: String, retryAfterEditing: Bool = false) { errorDescription = message; self.retryAfterEditing = retryAfterEditing }
     }
     struct RemoteAdvanced: LocalizedError {
+        let head: String
         let errorDescription: String? = "Overleaf changed during sync. Your work is kept and sync will retry."
     }
-    struct OlderSnapshot: Error {}
+    struct OlderSnapshot: LocalizedError {
+        var errorDescription: String? { "This edit matches an older Overleaf version. Review changes before syncing. Your work is kept." }
+    }
     struct Prepared: Sendable {
         let review: OverleafGit.Review
         let files: [String: Data]
@@ -21,14 +26,18 @@ enum OverleafGitSync {
         var resumed = false
     }
     /// Reprepare once when the remote advances or pending local work changes.
-    static func synchronise(_ connection: OverleafConnection, root: URL, recovery: URL, transport: String? = nil, record: OverleafGit.RecordTransfer? = nil) throws -> (prepared: Prepared, remoteChanged: Bool) {
+    static func synchronise(_ connection: OverleafConnection, root: URL, recovery: URL, transport: String? = nil,
+                            allowPush: Bool = true, recovered: ((OverleafDraft.Recovery) -> Void)? = nil,
+                            record: OverleafGit.RecordTransfer? = nil) throws -> (prepared: Prepared, remoteChanged: Bool) {
+        var fetchedRemote: String?
         for attempt in 0..<2 {
             try Task.checkCancellation()
-            let prepared = try prepare(connection, root: root, recovery: recovery, transport: transport, record: record)
+            let prepared = try prepare(connection, root: root, recovery: recovery, transport: transport,
+                                       fetchedRemote: fetchedRemote, mergeOverlappingText: allowPush, recovered: recovered, record: record)
             let remoteChanged = prepared.review.remoteHead != prepared.originalHead
             if prepared.review.changes.isEmpty && !prepared.resumed { return (prepared, remoteChanged) }
             do {
-                let confirmed = try confirmPublication(prepared, record: record)
+                let confirmed = try confirmPublication(prepared, allowPush: allowPush, recovered: recovered, record: record)
                 return (try OverleafSyncRecovery.incorporatingConfirmedRemote(prepared, head: confirmed), remoteChanged || confirmed != prepared.head)
             }
             catch let error where error is RemoteAdvanced || error is OverleafGit.SnapshotChanged {
@@ -36,20 +45,28 @@ enum OverleafGitSync {
                 guard try OverleafGit.head(root) == prepared.originalHead else {
                     throw ReviewRequired("Local Git history changed during sync. Your work and recovery copy are kept.")
                 }
+                if let advanced = error as? RemoteAdvanced {
+                    // Copy the commit already fetched during verification before discarding the private stage.
+                    _ = try OverleafGit.run(["-c", "protocol.file.allow=always", "fetch", "--no-tags", prepared.review.stage.path, advanced.head], at: root)
+                    fetchedRemote = advanced.head
+                }
                 // Retain the unconfirmed local snapshot before rebuilding from current files.
                 try OverleafSyncRecovery.finish(prepared)
             }
         }
-        throw RemoteAdvanced()
+        throw OverleafGit.SnapshotChanged()
     }
-    static func prepare(_ connection: OverleafConnection, root: URL, recovery: URL, transport: String? = nil, record: OverleafGit.RecordTransfer? = nil) throws -> Prepared {
+    static func prepare(_ connection: OverleafConnection, root: URL, recovery: URL, transport: String? = nil,
+                        fetchedRemote: String? = nil, mergeOverlappingText: Bool = false,
+                        recovered: ((OverleafDraft.Recovery) -> Void)? = nil, record: OverleafGit.RecordTransfer? = nil) throws -> Prepared {
         try Task.checkCancellation()
         if let pending = try OverleafSyncRecovery.resume(connection, root: root, recovery: recovery, transport: transport) { return pending }
         let stage = OverleafSyncRecovery.stage(connection, recovery: recovery)
         // No push can occur before the receipt exists. An interrupted preparation is reproducible from the root.
         if FileManager.default.fileExists(atPath: stage.path) { try FileManager.default.removeItem(at: stage) }
         let originalHead = try OverleafGit.head(root)
-        let review = try OverleafGit.prepare(connection, root: root, reviewRoot: recovery, transport: transport, includeContents: false, stageDirectory: stage, record: record)
+        let review = try OverleafGit.prepare(connection, root: root, reviewRoot: recovery, transport: transport,
+                                             includeContents: false, stageDirectory: stage, fetchedRemote: fetchedRemote, record: record)
         if review.changes.isEmpty {
             let prepared = Prepared(review: review, files: [:], head: review.remoteHead, originalHead: originalHead, localHead: originalHead, recovery: recovery)
             if FileManager.default.fileExists(atPath: review.stage.path) {
@@ -61,6 +78,14 @@ enum OverleafGitSync {
             }
             return prepared
         }
+        if review.remoteHead != originalHead {
+            let last = try OverleafGit.run(["show", "-s", "--format=%H %ct", recentPublication], at: root, allowFailure: true)
+            let fields = last.text.split(whereSeparator: \.isWhitespace)
+            if last.status == 0, fields.count == 2, let time = TimeInterval(fields[1]),
+               Date().timeIntervalSince1970 - time <= publicationRecoveryWindow {
+                try keepOverwrittenPublication(String(fields[0]), incoming: review.remoteHead, in: review, recovered: recovered)
+            }
+        }
         if review.localChanges, try OverleafGit.restoresOlderTree(OverleafGit.head(review.stage), than: review.remoteHead, at: review.stage) {
             try FileManager.default.removeItem(at: review.stage)
             throw OlderSnapshot()
@@ -70,9 +95,22 @@ enum OverleafGitSync {
             let base = try source(":1:" + change.path, at: review.stage)
             let local = try source(":2:" + change.path, at: review.stage)
             let remote = try source(":3:" + change.path, at: review.stage)
-            guard let base, let local, let remote,
-                  let merged = try? OverleafSourceText.merge(base: base, local: local, remote: remote) else {
+            guard let base, let local, let remote else {
                 throw ReviewRequired("Both sides changed “\(change.path)”. Review changes before syncing.", retryAfterEditing: true)
+            }
+            let merged: String
+            if mergeOverlappingText, OverleafSourceFiles.source(change.path) {
+                let result = try OverleafSourceText.mergePreferringRemote(base: base, local: local, remote: remote)
+                if result.recovered, !result.text.utf8.elementsEqual(local.utf8) {
+                    let draft = try OverleafDraft.keepRecoveryCopy(path: change.path, text: local, root: root)
+                    recovered?(draft)
+                }
+                merged = result.text
+            } else {
+                guard let combined = try? OverleafSourceText.merge(base: base, local: local, remote: remote) else {
+                    throw ReviewRequired("Both sides changed “\(change.path)”. Review changes before syncing.", retryAfterEditing: true)
+                }
+                merged = combined
             }
             try merged.write(to: TeXFileSystem.url(change.path, root: review.stage), atomically: true, encoding: .utf8)
             _ = try OverleafGit.run(["add", "--", change.path], at: review.stage)
@@ -122,40 +160,47 @@ enum OverleafGitSync {
         let history = try OverleafGit.run(["log", "--first-parent", "--ancestry-path", "--format=%P %T", range], at: review.stage).text
         return history.split(separator: "\n").last == publication[...]
     }
-    private static func confirmPublication(_ prepared: Prepared, record: OverleafGit.RecordTransfer?) throws -> String {
+    private static func confirmPublication(_ prepared: Prepared, allowPush: Bool = true,
+                                           recovered: ((OverleafDraft.Recovery) -> Void)? = nil,
+                                           record: OverleafGit.RecordTransfer?) throws -> String {
         try Task.checkCancellation()
         let review = prepared.review
         guard try OverleafGit.head(review.root) == prepared.originalHead else {
             throw OverleafGit.Failure("The local Git history changed. Check changes before syncing.")
         }
+        // A fresh download already verified this head and fetched it into the local repository.
+        if !prepared.resumed, prepared.head == review.remoteHead { return review.remoteHead }
         let local = review.transport.hasPrefix("/") ? ["-c", "protocol.file.allow=always"] : []
         func fetch(_ phase: OverleafGit.Transfer.Phase = .confirm) throws -> String {
             try OverleafGit.transfer(phase, local + ["fetch", "--no-tags", review.transport, "refs/heads/" + review.connection.branch], at: review.stage, credential: review.connection.profileID, record: record)
             return try OverleafGit.run(["rev-parse", "FETCH_HEAD"], at: review.stage).text.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         var observed: String?
+        var attemptedPush = false
         if prepared.resumed {
             let remote = try fetch()
             if try containsPublication(prepared, at: remote) { observed = remote }
             else if prepared.originalHead == prepared.head {
                 throw ReviewRequired("Overleaf history no longer contains the installed sync. Review changes. Your local work and recovery copy are kept.")
             } else if remote != review.remoteHead {
-                if try OverleafGit.run(["merge-base", "--is-ancestor", review.remoteHead, remote], at: review.stage, allowFailure: true).status == 0 { throw RemoteAdvanced() }
+                if try OverleafGit.run(["merge-base", "--is-ancestor", review.remoteHead, remote], at: review.stage, allowFailure: true).status == 0 { throw RemoteAdvanced(head: remote) }
                 throw ReviewRequired("Overleaf history changed while sync was interrupted. Review changes. Your local work and recovery copy are kept.")
             }
         }
         if observed == nil, prepared.head != review.remoteHead {
+            guard allowPush else { throw ReviewRequired("Review local changes from this cached copy before sending them to Overleaf.") }
             if prepared.resumed, try OverleafGit.restoresOlderTree(prepared.localHead, than: review.remoteHead, at: review.stage) {
                 throw OlderSnapshot()
             }
             if !prepared.resumed {
                 let remote = try fetch(.verify)
                 if remote != review.remoteHead {
-                    if try OverleafGit.run(["merge-base", "--is-ancestor", review.remoteHead, remote], at: review.stage, allowFailure: true).status == 0 { throw RemoteAdvanced() }
+                    if try OverleafGit.run(["merge-base", "--is-ancestor", review.remoteHead, remote], at: review.stage, allowFailure: true).status == 0 { throw RemoteAdvanced(head: remote) }
                     throw ReviewRequired("Overleaf history changed before publishing. Review changes. Your local work is kept.")
                 }
             }
             guard try OverleafGit.fingerprint(review.root) == review.fingerprint else { throw OverleafGit.SnapshotChanged() }
+            attemptedPush = true
             do {
                 try OverleafGit.transfer(.push, local + ["push", review.transport, prepared.head + ":refs/heads/" + review.connection.branch], at: review.stage, credential: review.connection.profileID, record: record)
             } catch {
@@ -165,7 +210,7 @@ enum OverleafGitSync {
                 let remote = try fetch()
                 if try containsPublication(prepared, at: remote) { observed = remote }
                 else if remote != review.remoteHead,
-                        try OverleafGit.run(["merge-base", "--is-ancestor", review.remoteHead, remote], at: review.stage, allowFailure: true).status == 0 { throw RemoteAdvanced() }
+                        try OverleafGit.run(["merge-base", "--is-ancestor", review.remoteHead, remote], at: review.stage, allowFailure: true).status == 0 { throw RemoteAdvanced(head: remote) }
                 else { throw error }
             }
         }
@@ -175,10 +220,41 @@ enum OverleafGitSync {
             throw OverleafGit.Failure("The upload could not be confirmed. Your local work is safe. Retry sync.")
         }
         _ = try OverleafGit.run(["-c", "protocol.file.allow=always", "fetch", review.stage.path, remote], at: review.root)
+        if attemptedPush {
+            try keepOverwrittenPublication(prepared.head, incoming: remote, in: review, recovered: recovered)
+            // The bridge may recreate the commit with a different object ID.
+            if try OverleafGit.run(["cat-file", "-e", prepared.head], at: review.root, allowFailure: true).status != 0 {
+                _ = try OverleafGit.run(["-c", "protocol.file.allow=always", "fetch", "--no-tags", review.stage.path, prepared.head], at: review.root)
+            }
+            _ = try OverleafGit.run(["update-ref", recentPublication, prepared.head], at: review.root)
+        }
         return remote
     }
+
+    /// A browser can finish an edit after Git accepted our push and replace part of the published text.
+    private static func keepOverwrittenPublication(_ published: String, incoming: String, in review: OverleafGit.Review,
+                                                   recovered: ((OverleafDraft.Recovery) -> Void)?) throws {
+        guard published != incoming else { return }
+        let parent = published + "^"
+        let changed = try OverleafGit.run(["diff", "--name-only", "-z", published, incoming, "--"], at: review.stage).text
+        let sent = try OverleafGit.run(["diff", "--name-only", "-z", parent, published, "--"], at: review.stage).text
+        let incomingPaths = Set(changed.split(separator: "\0"))
+        for candidate in sent.split(separator: "\0") where incomingPaths.contains(candidate) {
+            try Task.checkCancellation()
+            let path = String(candidate)
+            guard OverleafSourceFiles.validPath(path), OverleafSourceFiles.source(path),
+                  let previous = try source(published + ":" + path, at: review.stage) else { continue }
+            let before = try source(parent + ":" + path, at: review.stage) ?? ""
+            let after = try source(incoming + ":" + path, at: review.stage)
+            // Compare against the inverse, including when the browser restores exactly the old text.
+            if let after, try !OverleafSourceText.hasOverlappingEdits(base: previous, first: before, second: after) { continue }
+            let draft = try OverleafDraft.keepRecoveryCopy(path: path, text: previous, root: review.root)
+            recovered?(draft)
+        }
+    }
     /// Rebase typing that happened during transport onto the prepared result.
-    static func reconcile(base: [String: Data], current: [String: Data], result: [String: Data]) throws -> [String: Data] {
+    static func reconcile(base: [String: Data], current: [String: Data], result: [String: Data],
+                          recoverDraft: ((String, String) throws -> Void)? = nil) throws -> [String: Data] {
         var base = base, current = current, result = result
         let localRenames = exactSourceRenames(base: base, changed: current)
         let remoteRenames = exactSourceRenames(base: base, changed: result)
@@ -206,7 +282,13 @@ enum OverleafGitSync {
                   let r = result[path].flatMap({ String(data: $0, encoding: .utf8) }) else {
                 throw ReviewRequired("“\(path)” changed during sync. Your edits and the recovery copy are kept.", retryAfterEditing: true)
             }
-            merged[path] = Data(try OverleafSourceText.merge(base: b, local: l, remote: r).utf8)
+            if let recoverDraft, OverleafSourceFiles.source(path) {
+                let text = try OverleafSourceText.mergePreferringRemote(base: b, local: l, remote: r)
+                if text.recovered, !text.text.utf8.elementsEqual(l.utf8) { try recoverDraft(path, l) }
+                merged[path] = Data(text.text.utf8)
+            } else {
+                merged[path] = Data(try OverleafSourceText.merge(base: b, local: l, remote: r).utf8)
+            }
         }
         return merged
     }

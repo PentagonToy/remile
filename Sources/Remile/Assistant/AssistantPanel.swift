@@ -29,7 +29,6 @@ struct AssistantPanel: View {
             }.buttonStyle(.plain).padding(.horizontal, 14).padding(.vertical, 13)
             Text(assistant.availability.hasPrefix("On-device") ? "Apple Intelligence · " + assistant.availability : assistant.availability.isEmpty ? provider : assistant.availability)
                 .font(RemileType.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.bottom, 10)
-            Divider()
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 18) {

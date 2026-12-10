@@ -3,6 +3,98 @@ import XCTest
 @testable import Remile
 
 final class EditorSpellingSuggestionTests: XCTestCase {
+    func testPersonalDictionaryKeepsTerminologyAndChecksOtherGrammar() throws {
+        let stored = try XCTUnwrap(EditorDictionary("").adding("  flamelet "))
+        let dictionary = EditorDictionary(stored)
+        XCTAssertNil(dictionary.adding("Flamelet"))
+        XCTAssertNil(dictionary.adding("two words"))
+        XCTAssertNil(dictionary.adding(#"\cite"#))
+        XCTAssertNotNil(dictionary.adding("CO2"))
+        let source = "Flamelet and flamelet-based correlations has limits." as NSString
+        let term = source.range(of: "Flamelet")
+        let compoundPart = source.range(of: "flamelet", options: .backwards)
+        let verb = source.range(of: "has")
+        XCTAssertTrue(dictionary.protects(term, in: source))
+        XCTAssertTrue(dictionary.protects(compoundPart, in: source))
+        XCTAssertFalse(dictionary.protects(verb, in: source))
+        XCTAssertEqual(dictionary.terms(in: source as String), ["Flamelet", "flamelet-based"])
+        let grammar = NSTextCheckingResult.grammarCheckingResult(range: NSRange(location: 0, length: source.length), details: [
+            [NSGrammarRange: NSValue(range: term)],
+            [NSGrammarRange: NSValue(range: verb)]
+        ])
+        let results = dictionary.checkingResults([.spellCheckingResult(range: term), grammar], in: source)
+        XCTAssertEqual(results.count, 1)
+        XCTAssertEqual((results.first?.grammarDetails?.first?[NSGrammarRange] as? NSValue)?.rangeValue, verb)
+    }
+
+    func testPersonalDictionaryKeepsRegularPlurals() {
+        let dictionary = EditorDictionary("flamelet\nwall-flamelet\nreflex\nslurry")
+        let sentence = "Flamelets and wall-flamelets, flamelets-based models, reflexes and slurries. Flamelates, flameletes, reflexs and slurrys."
+        let source = sentence as NSString
+        let accepted = ["Flamelets", "wall-flamelets", "flamelets", "reflexes", "slurries"]
+        let misspelled = ["Flamelates", "flameletes", "reflexs", "slurrys"]
+        let results = (accepted + misspelled).map {
+            NSTextCheckingResult.spellCheckingResult(range: source.range(of: $0, options: .backwards))
+        }
+
+        XCTAssertEqual(dictionary.checkingResults(results, in: source).map { source.substring(with: $0.range) }, misspelled)
+        XCTAssertEqual(dictionary.terms(in: sentence), ["Flamelets", "wall-flamelets", "flamelets-based", "reflexes", "slurries"])
+        XCTAssertFalse(EditorDictionary("flamelets").protects(NSRange(location: 0, length: 8), in: "flamelet"))
+        XCTAssertFalse(EditorDictionary("").protects(source.range(of: "Flamelets"), in: source))
+    }
+
+    @MainActor func testMacsMergeExistingTermsAndSynchroniseRemoval() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let names = [UUID().uuidString, UUID().uuidString]
+        let defaults = try names.map { try XCTUnwrap(UserDefaults(suiteName: $0)) }
+        defer {
+            for (name, store) in zip(names, defaults) { store.removePersistentDomain(forName: name) }
+            try? FileManager.default.removeItem(at: root)
+        }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data(#"{"schema":1}"#.utf8).write(to: root.appendingPathComponent("remile-storage.json"))
+        for (index, store) in defaults.enumerated() {
+            store.set(root.path, forKey: StorageLocation.preference)
+            store.set(names[index], forKey: StorageLocation.machinePreference)
+            store.set(index == 0 ? "flamelet" : "subfilter", forKey: EditorDictionary.preference)
+        }
+        let stores = defaults.map { EditorDictionaryStore(defaults: $0) }
+        stores.forEach { $0.refresh() }
+
+        func expectWords(_ words: Set<String>) async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+            while ContinuousClock.now < deadline {
+                if defaults.allSatisfy({ Set(EditorDictionary($0.string(forKey: EditorDictionary.preference) ?? "").words) == words }) { return }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            for store in defaults {
+                XCTAssertEqual(Set(EditorDictionary(store.string(forKey: EditorDictionary.preference) ?? "").words), words)
+            }
+        }
+
+        try await expectWords(["flamelet", "subfilter"])
+        stores[0].change("Flamelet", remove: true)
+        stores[1].change("thermodiffusive")
+        try await expectWords(["subfilter", "thermodiffusive"])
+
+        let reopened = EditorDictionaryStore(defaults: defaults[0])
+        reopened.refresh()
+        try await expectWords(["subfilter", "thermodiffusive"])
+    }
+
+    @MainActor func testWriterUsesDictionaryForSpellingResults() {
+        let canvas = WriterCanvas(model: WriterModel())
+        let view = NSTextView(frame: .zero)
+        view.string = "flamelets flamelates"
+        let source = view.string as NSString
+        let results = ["flamelets", "flamelates"].map { NSTextCheckingResult.spellCheckingResult(range: source.range(of: $0)) }
+        XCTAssertEqual(canvas.spellingResults(results, in: view).count, 2)
+        canvas.updateSpelling("flamelet", enabled: true)
+        XCTAssertEqual(canvas.spellingResults(results, in: view).map(\.range), [source.range(of: "flamelates")])
+        canvas.updateSpelling("", enabled: true)
+        XCTAssertEqual(canvas.spellingResults(results, in: view).count, 2)
+    }
+
     @MainActor func testSourceMenuKeepsEditingAndSpellingActions() throws {
         _ = NSApplication.shared
         let view = MarkdownSourceTextView(frame: .zero)
@@ -35,6 +127,7 @@ final class EditorSpellingSuggestionTests: XCTestCase {
         isolated["editor.language"] = "en_US"
         isolated["markdown.spellcheck"] = true
         isolated["editor.spellcheck"] = true
+        isolated[EditorDictionary.preference] = ""
         defaults.setVolatileDomain(isolated, forName: UserDefaults.argumentDomain)
         defer { defaults.setVolatileDomain(original, forName: UserDefaults.argumentDomain) }
 
@@ -60,6 +153,13 @@ final class EditorSpellingSuggestionTests: XCTestCase {
         XCTAssertFalse(view.suggestSpelling(text.range(of: "Pizza")))
         XCTAssertFalse(view.suggestSpelling(text.range(of: "delicous", options: .backwards)))
         XCTAssertFalse(view.suggestSpelling(NSRange(location: text.range(of: "`delicous`").location + 1, length: misspelled.length)))
+        isolated[EditorDictionary.preference] = "delicous"
+        defaults.setVolatileDomain(isolated, forName: UserDefaults.argumentDomain)
+        XCTAssertFalse(view.suggestSpelling(misspelled))
+        isolated[EditorDictionary.preference] = ""
+        defaults.setVolatileDomain(isolated, forName: UserDefaults.argumentDomain)
+        XCTAssertTrue(view.suggestSpelling(misspelled))
+        review.dismissSuggestion()
         view.isEditable = false
         XCTAssertFalse(view.suggestSpelling(misspelled))
         view.isEditable = true

@@ -55,24 +55,41 @@ Task { @MainActor in
         for _ in 0..<12 { _ = await session.completion(source: view.string, selection: view.selectedRange(), buffers: project.buffers) }
         precondition(session.libraryLoads == 1 && session.bibliographyPreparations == 1, "Typing reuses prepared catalogue and bibliography")
         let panel = EditorCompletionPanel()
+        let undo = view.undoManager!
+        undo.groupsByEvent = false
         panel.show(in: view, tex: true, custom: completion, prepare: { try session.prepare($0, project: project) }, failure: { fatalError($0) })
         precondition(panel.visible, "Native completion panel appears")
         let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!
         let down = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 125)!
         for _ in 0..<libraryIndex { precondition(panel.key(down)) }
+        undo.beginUndoGrouping()
         precondition(panel.key(event), "Return accepts completion")
+        undo.endUndoGrouping()
         precondition(view.string.contains("\\cite{" + record.citationKey + "}"), "Accepted key is inserted with one closing brace")
         precondition(project.buffers["existing.bib"]!.hasPrefix(existing), "Existing bibliography remains byte-for-byte intact")
         let entries = try ReferenceBibTeX.parse(project.buffers["existing.bib"]!)
         precondition(entries.contains { $0.citationKey == record.citationKey }, "Library reference reaches existing bibliography")
         precondition(!FileManager.default.fileExists(atPath: root.appendingPathComponent("remile-references.bib").path), "No second bibliography")
-        view.undoManager?.undo()
+        let closedCitation = view.string
+        let nextSlot = view.selectedRange()
+        precondition((closedCitation as NSString).character(at: nextSlot.location) == 125, "Selecting a key keeps the caret inside the citation")
+        let next = await session.completion(source: closedCitation, selection: nextSlot, buffers: project.buffers, appending: true)
+        precondition(next?.items.map(\.label) == [", known"], "Continuation offers the comma and only uncited keys")
+        panel.show(in: view, tex: true, custom: next, prepare: { try session.prepare($0, project: project) })
+        undo.beginUndoGrouping()
+        precondition(panel.key(event), "Return appends the next citation")
+        undo.endUndoGrouping()
+        precondition(view.string.contains("\\cite{" + record.citationKey + ", known}"), "A second key adds a single comma and preserves the closing brace")
+        undo.undo()
+        precondition(view.string == closedCitation, "Undo removes only the second citation and its separator")
+        undo.undo()
+        undo.groupsByEvent = true
         precondition(view.string.contains("\\cite{k\n"), "Undo restores typed prefix")
         precondition(project.buffers["existing.bib"]!.contains(record.citationKey), "Undo never deletes bibliography entries")
         precondition(!panel.visible, "Completion panel dismisses")
         let beforeRefresh = session.bibliographyPreparations
         _ = await session.completion(source: "\\cite{k", selection: NSRange(location: 7, length: 0), buffers: project.buffers)
-        precondition(session.bibliographyPreparations == beforeRefresh + 1 && session.libraryLoads == 1, "Only changed bibliography buffers are prepared again")
+        precondition(session.bibliographyPreparations == beforeRefresh && session.libraryLoads == 1, "Continuation already refreshed the changed bibliography and reuses its index")
         session.release()
         weak var releasedSession: ReferenceCitationSession?
         var temporary: ReferenceCitationSession? = ReferenceCitationSession(context: context, repository: repository)

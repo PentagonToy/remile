@@ -14,18 +14,15 @@ struct WriterPageControls: View {
             Picker("Orientation", selection: Binding(get: { model.landscape }, set: { model.resizePaper(model.paper, landscape: $0) })) {
                 Text("Portrait").tag(false); Text("Landscape").tag(true)
             }.pickerStyle(.segmented).labelsHidden()
-            Divider()
-            Text("Columns").font(RemileType.caption.weight(.semibold))
+            Text("Columns").font(RemileType.caption.weight(.semibold)).padding(.top, 8)
             WriterColumns(model: model)
-            Divider()
-            Text("Header & footer").font(RemileType.caption.weight(.semibold))
+            Text("Header & footer").font(RemileType.caption.weight(.semibold)).padding(.top, 8)
             TextField("Header", text: value(\.header)).textFieldStyle(.roundedBorder)
             TextField("Footer", text: value(\.footer)).textFieldStyle(.roundedBorder)
             Toggle("Top line", isOn: value(\.topLine))
             Toggle("Bottom line", isOn: value(\.bottomLine))
             Toggle("Page numbers", isOn: value(\.pageNumbers))
-            Divider()
-            Toggle("Rulers", isOn: $model.showRulers)
+            Toggle("Rulers", isOn: $model.showRulers).padding(.top, 8)
         }.font(RemileType.caption).tint(RemileStyle.accent)
     }
 }

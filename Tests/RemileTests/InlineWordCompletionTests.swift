@@ -55,10 +55,35 @@ final class InlineWordCompletionTests: XCTestCase {
         XCTAssertTrue(view.subviews.compactMap { $0 as? NSTextField }.isEmpty)
     }
 
+    func testCopilotCanStartWithTwoLetters() {
+        XCTAssertNil(InlineWordCompletion(before: "The fl"))
+        XCTAssertEqual(InlineWordCompletion(before: "The fl", minimumLetters: 2)?.insertion(for: "flamelet"), "amelet")
+        XCTAssertNil(InlineWordCompletion(before: "The f", minimumLetters: 2))
+        XCTAssertNil(InlineWordCompletion(before: "The f-", minimumLetters: 2))
+        XCTAssertNil(InlineWordCompletion(before: #"\fl"#, minimumLetters: 2))
+    }
+
     func testNeverPredictsTheNextWord() {
         XCTAssertNil(InlineWordCompletion(before: "Fuel-bound nitrogen."))
         XCTAssertNil(InlineWordCompletion(before: "Fuel-bound nitrogen. "))
         XCTAssertNil(InlineWordCompletion(before: "The flame "))
+    }
+
+    @MainActor func testAppleIntelligenceCompletesSyntheticEnglishWhenOptedIn() async throws {
+        guard ProcessInfo.processInfo.environment["REMILE_APPLE_WORD_LIVE"] == "1" else {
+            throw XCTSkip("Opt in to the on-device Apple Intelligence smoke check")
+        }
+        let status = AppleIntelligence.status()
+        guard status.ready else { throw XCTSkip(status.message) }
+        let before = "The experiment measures the dynamic viscos"
+        let completion = try XCTUnwrap(InlineWordCompletion(before: before))
+        let suffix = await EditorAssistance.appleSuffix(completion, before: before, after: " of water.")
+        XCTAssertEqual(suffix, "ity")
+
+        let first = "Results "
+        let boundary = try XCTUnwrap(InlineWordCompletion(before: first, allowNextWord: true))
+        let next = await EditorAssistance.appleSuffix(boundary, before: first, after: " that temperature rose.")
+        XCTAssertNotNil(next)
     }
 
     func testPartiallyTypedWordInsertsOnlyMatchingSuffix() {

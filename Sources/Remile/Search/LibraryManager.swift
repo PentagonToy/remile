@@ -30,7 +30,7 @@ struct LibraryManager: View {
                 Text("\(model.summary.documents) documents").font(RemileType.caption).foregroundStyle(.secondary)
             }
             if model.summary.folders.isEmpty {
-                ContentUnavailableView("Choose folders to index", systemImage: "folder.badge.plus")
+                RemileEmptyState("Choose folders to index", systemImage: "folder.badge.plus")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List {
@@ -83,7 +83,7 @@ struct LibraryManager: View {
                 Text("Pages without text need Scan & OCR before they can be searched.").font(RemileType.small).foregroundStyle(.secondary)
                 let documents = state.documents.filter { $0.path.hasPrefix(folder.path.hasSuffix("/") ? folder.path : folder.path + "/") }
                 if documents.isEmpty && state.loadError == nil {
-                    ContentUnavailableView("No coverage issues", systemImage: "checkmark.circle")
+                    RemileEmptyState("No coverage issues", systemImage: "checkmark.circle")
                 } else {
                     List(documents) { document in
                         HStack {

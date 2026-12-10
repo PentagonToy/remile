@@ -10,6 +10,9 @@ struct StorageSettings: View {
 
     @AppStorage(StoragePaths.pendingFolder) private var pendingFolder = Data()
     @State private var checking = false
+    @State private var showsCloudSetup = false
+
+    private var hasPendingChange: Bool { !pendingFolder.isEmpty || !pendingPath.isEmpty || !pendingReference.isEmpty }
 
     var body: some View {
         let reference = StoragePaths.reference()
@@ -22,7 +25,7 @@ struct StorageSettings: View {
                         NotificationCenter.default.post(name: StoragePaths.changed, object: nil)
                     })).remileHelp("Enable editing on one Mac at a time after folder sync finishes")
                 }
-                if !checking && (!pendingFolder.isEmpty || !pendingPath.isEmpty || !pendingReference.isEmpty) {
+                if !checking && hasPendingChange {
                     HStack {
                         Text("Restart remile to apply folder changes.").font(RemileType.caption)
                         Spacer()
@@ -37,6 +40,7 @@ struct StorageSettings: View {
             }
             Section("Presets") { SettingsTransferView() }
         }.formStyle(.grouped).scrollContentBackground(.hidden).font(RemileType.control).toggleStyle(.switch)
+            .sheet(isPresented: $showsCloudSetup) { StorageSetup() }
     }
 
     private func location(storage: URL, reference: URL) -> some View {
@@ -49,7 +53,7 @@ struct StorageSettings: View {
                     Text((folder.path as NSString).abbreviatingWithTildeInPath)
                         .lineLimit(1).truncationMode(.middle).remileHelp(folder.path)
                 } else {
-                    Text("Choose a folder to bring your storage together.")
+                    Text(reference == StoragePaths.defaultReference && storage == StorageLocation.support ? "On this Mac" : "Separate folders")
                 }
             }.font(RemileType.caption).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -59,6 +63,7 @@ struct StorageSettings: View {
             Menu("Change…") {
                 Button("Move Storage…") { choose(opening: false) }
                 Button("Open Existing Folder…") { choose(opening: true) }
+                Button("Set Up iCloud Drive…") { showsCloudSetup = true }.disabled(hasPendingChange)
             }.fixedSize().accessibilityLabel("Change remile storage location").disabled(checking)
             Button {
                 NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: (folder ?? reference).path)

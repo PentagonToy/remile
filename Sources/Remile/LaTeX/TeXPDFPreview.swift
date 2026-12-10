@@ -157,6 +157,7 @@ import PDFKit
 }
 
 struct TeXPDFPreview: NSViewRepresentable {
+    static let canvas = Color(nsColor: .windowBackgroundColor)
     let document: PDFDocument
     let zoom: ReaderZoom
     let controller: TeXPDFController
@@ -166,6 +167,7 @@ struct TeXPDFPreview: NSViewRepresentable {
     func makeNSView(context: Context) -> PDFView {
         let view = controller.canvas.take { TeXPreviewPDFView() }
         view.navigation = controller; view.autoScales = true; view.displayMode = .singlePageContinuous; view.document = document
+        view.backgroundColor = .windowBackgroundColor
         ReaderScrolling.configure(view)
         zoom.attach(view); controller.zoom = zoom; controller.attach(view)
         controller.elasticScrolling = elasticScrolling

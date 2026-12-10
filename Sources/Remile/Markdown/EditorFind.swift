@@ -162,7 +162,6 @@ struct EditorFindBar: View {
     @FocusState private var queryFocused: Bool
     var body: some View {
         VStack(spacing: 0) {
-            Divider()
             GeometryReader { geometry in
                 searchRow(compact: geometry.size.width < 560)
             }.frame(height: 40)
@@ -199,8 +198,7 @@ struct EditorFindBar: View {
                 } else {
                 Button { state.toggleReplace() } label: { SymbolIcon(systemName: "arrow.left.arrow.right") }.accessibilityLabel("Show or hide replace").remileHelp("Show or hide replace")
                 }
-                Divider().frame(height: RemileControl.separatorHeight)
-                Button { state.move(-1) } label: { SymbolIcon(systemName: "chevron.up") }.accessibilityLabel("Previous match").disabled(state.count == 0)
+                Button { state.move(-1) } label: { SymbolIcon(systemName: "chevron.up") }.accessibilityLabel("Previous match").disabled(state.count == 0).padding(.leading, 6)
                 Button { state.move(1) } label: { SymbolIcon(systemName: "chevron.down") }.accessibilityLabel("Next match").disabled(state.count == 0)
                 Text(state.countLabel).font(RemileType.small).monospacedDigit().foregroundStyle(RemileStyle.secondaryInk).frame(minWidth: 64)
                 Button { state.close() } label: { SymbolIcon(systemName: "xmark") }.accessibilityLabel("Close find").remileHelp("Close find · Escape")

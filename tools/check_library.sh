@@ -13,6 +13,8 @@ cat "$project_directory/Sources/Remile/App/StorageLocation.swift" \
     "$project_directory/Sources/Remile/Search/SearchExpansion.swift" \
     "$project_directory/Sources/Remile/Search/SearchLexicon.swift" \
     "$project_directory/Sources/Remile/Search/SparseSearchRanker.swift" \
+    "$project_directory/Sources/Remile/Reference/ReferencePDFMetadata.swift" \
     "$project_directory/Sources/Remile/Search/LibraryIndex.swift" \
+    "$project_directory/Tests/LibraryChecks/StorageFixture.swift" \
     "$project_directory/Tests/LibraryChecks/main.swift" > "$check_directory/library-checks.swift"
 swift -module-cache-path "$check_directory/module-cache" "$check_directory/library-checks.swift" "$check_directory/fixtures"

@@ -137,7 +137,7 @@ enum StoragePaths {
                 try scheduleStorage(storage, defaults: working)
                 try applyPendingStorage(defaults: working)
             }
-            readOnly = true
+            readOnly = isReadOnly(library, defaults: defaults)
         } else {
             guard !manager.fileExists(atPath: destination.path) else { throw Failure("A remile folder already exists at the destination.") }
             try manager.createDirectory(at: stage, withIntermediateDirectories: false)
@@ -267,7 +267,6 @@ enum StoragePaths {
         let folder = folder.resolvingSymlinksInPath().standardizedFileURL
         try validateReference(folder)
         try commit {
-            defaults.set(folder.path, forKey: readOnlyPreference)
             defaults.set(folder.path, forKey: referencePreference)
         }
     }

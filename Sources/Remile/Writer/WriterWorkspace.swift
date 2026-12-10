@@ -5,6 +5,7 @@ struct WriterWorkspace: View {
     @ObservedObject var model: WriterModel
     let goHome: () -> Void
     @StateObject private var state = Presentation()
+    @AppStorage("editor.spellcheck") private var spelling = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private final class Presentation: ObservableObject {
         @Published var formula = false
@@ -14,12 +15,14 @@ struct WriterWorkspace: View {
         @Published var settings = false
         @Published var shapes = false
     }
+    private let documentToolbarHeight: CGFloat = 34
+
     var body: some View {
         VStack(spacing: 0) {
             toolbar
-            Divider()
             GeometryReader { geometry in
-                ReaderSplit(isPresented: state.tools, animatesResizing: false, initial: min(320, max(250, geometry.size.width * 0.22)), minimum: 250, maximum: 340, minimumContent: 380, label: "writer tools", pane: {
+                ReaderSplit(isPresented: state.tools, animatesResizing: false, initial: min(320, max(250, geometry.size.width * 0.22)), minimum: 250, maximum: 340, minimumContent: 380, label: "writer tools", paneSurface: RemileStyle.sidebar, contentSurface: RemileStyle.background,
+                            dividerToolbars: (0, documentToolbarHeight), pane: {
                     tools.opacity(state.tools ? 1 : 0)
                         .animation(reduceMotion ? nil : RemileMotion.panel, value: state.tools)
                 }, content: { document })
@@ -38,7 +41,6 @@ struct WriterWorkspace: View {
             HStack(spacing: RemileControl.spacing) {
                 WorkspaceBackButton(title: "Back to Home", action: goHome)
                 Text("Writer").font(RemileType.heading)
-                Divider().frame(height: 18)
                 Button { state.tools.toggle() } label: { SymbolIcon(systemName: "sidebar.left") }.buttonStyle(RemileToolStyle()).foregroundStyle(RemileStyle.ink).remileHelp("Show or hide writing tools").accessibilityLabel("Writing tools")
                 HStack(spacing: RemileControl.spacing) {
                     Button { model.undo.undo(); model.revisionChanged() } label: { SymbolIcon(systemName: "arrow.uturn.backward") }
@@ -69,17 +71,17 @@ struct WriterWorkspace: View {
                             Text("Page").font(RemileType.caption.weight(.semibold))
                             Spacer()
                         }
-                        Divider()
                         WriterPageControls(model: model)
+                        section("Editor")
+                        Toggle("Check spelling", isOn: $spelling)
+                        EditorDictionaryRow()
                     } else {
                         formatTools
-                        Divider()
-                        insertTools
+                        insertTools.padding(.top, 8)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.leading, 14).padding(.trailing, 28).padding(.vertical, 14)
             }.scrollBounceBehavior(.basedOnSize)
-            Divider()
             EditorSidebarFooter(title: "Settings") { state.settings.toggle() }
 
         }.font(RemileType.control).controlSize(.regular).foregroundStyle(RemileStyle.ink).background(RemileStyle.sidebar)
@@ -102,7 +104,6 @@ struct WriterWorkspace: View {
                     .buttonStyle(.plain).accessibilityLabel("Delete object").remileHelp("Delete object")
             }
         }
-        Divider()
         if let object = model.selectedObject {
             if object.kind == .image {
                 SymbolLabel("Move freely on the page.", systemImage: "move.3d")
@@ -115,7 +116,13 @@ struct WriterWorkspace: View {
                         Stepper("Columns: \(object.columns)", value: Binding(get: { object.columns }, set: { model.resizeTable(rows: object.rows, columns: $0) }), in: 1...12)
                     }
                 }
-                if object.kind != .line { section("Text"); typography; colourTools; section("Paragraph"); paragraphTools; Divider() }
+                if object.kind != .line {
+                    section("Text")
+                    typography
+                    colourTools
+                    section("Paragraph")
+                    paragraphTools
+                }
                 VStack(alignment: .leading, spacing: 12) {
                     HStack { Text(object.kind == .table ? "Border" : "Stroke"); Spacer(); Stepper(value: formatting(\.lineWidth), in: 0.5...6, step: 0.5) { Text(String(format: "%g pt", model.lineWidth)).monospacedDigit() } }
                     if object.kind == .line {
@@ -125,7 +132,7 @@ struct WriterWorkspace: View {
                         if model.fill {
                             ColorPicker("Fill colour", selection: Binding(get: { Color(nsColor: WriterPalette.colour(model.fillColour).withAlphaComponent(model.fillOpacity)) }, set: { let colour = NSColor($0); model.fillColour = WriterPalette.hex(colour); model.fillOpacity = colour.alphaComponent; model.format() }), supportsOpacity: true)
                         } }
-                }
+                }.padding(.top, object.kind == .line ? 0 : 8)
                 if object.kind == .line { colourTools }
                 if object.kind != .line {
                     Text(object.kind == .table ? "Double-click a cell to write." : "Double-click to write inside.")
@@ -137,14 +144,13 @@ struct WriterWorkspace: View {
     }
     private var objectLayout: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Divider()
             Toggle("Text wrap", isOn: Binding(get: { model.selectedObject?.wrapsText == true }, set: { value in
                 if var item = model.selectedObject { item.wrapsText = value; model.update(item) }
             }))
             Toggle("Lock position", isOn: Binding(get: { model.selectedObject?.locked == true }, set: { value in
                 if var item = model.selectedObject { item.locked = value; model.update(item) }
             }))
-        }
+        }.padding(.top, 8)
     }
     private var typography: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -227,7 +233,7 @@ struct WriterWorkspace: View {
         }
     }
     private func section(_ title: String) -> some View {
-        VStack(alignment: .leading, spacing: 12) { Divider(); Text(title).font(RemileType.caption.weight(.semibold)) }
+        Text(title).font(RemileType.caption.weight(.semibold)).padding(.top, 8)
     }
     private var insertTools: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -264,8 +270,7 @@ struct WriterWorkspace: View {
                 } label: { Text("\(Int((model.zoom * 100).rounded()))%").monospacedDigit() }.fixedSize().remileHelp("Zoom")
                 Button { model.setZoom(model.zoom + 0.1) } label: { SymbolIcon(systemName: "plus") }.disabled(model.zoom >= 2).accessibilityLabel("Zoom in")
                 Button("Fit") { model.fitPage() }.remileHelp("Fit page to available space")
-            }.buttonStyle(RemileCompactToolStyle()).font(RemileType.small).padding(.horizontal, 10).frame(height: 34).background(RemileStyle.editorBar)
-            Divider()
+            }.buttonStyle(RemileCompactToolStyle()).font(RemileType.small).padding(.horizontal, 10).frame(height: documentToolbarHeight).background(RemileStyle.editorBar)
             WriterSurface(model: model).allowsHitTesting(!model.loading)
         }
     }

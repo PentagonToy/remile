@@ -7,7 +7,6 @@ enum RemileControl {
     static let rowSpacing: CGFloat = 12
     static let toolHit: CGFloat = 32
     static let iconSlot: CGFloat = 20
-    static let separatorHeight: CGFloat = 18
 }
 
 enum DocumentTabMetrics {
@@ -25,6 +24,7 @@ enum DocumentTabMetrics {
 struct RemileActionStyle: ButtonStyle {
     enum Emphasis: Equatable { case standard, primary, quiet }
     var emphasis: Emphasis = .standard
+    var disabledOpacity = 0.4
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(RemileType.control)
@@ -34,7 +34,7 @@ struct RemileActionStyle: ButtonStyle {
             .background(emphasis == .primary ? RemileStyle.accent : emphasis == .quiet ? .clear : RemileStyle.surface, in: RoundedRectangle(cornerRadius: RemileRadius.control))
             .contentShape(RoundedRectangle(cornerRadius: RemileRadius.control))
             .modifier(RemilePointerFeedback())
-            .opacity(enabled ? (configuration.isPressed ? 0.72 : 1) : 0.4)
+            .opacity(enabled ? (configuration.isPressed ? 0.72 : 1) : disabledOpacity)
     }
 }
 
@@ -165,6 +165,29 @@ enum RemileSymbol {
     static let statusDotSize: CGFloat = 5
     static let statusDotInset: CGFloat = 1
     static let statusDotBorder: CGFloat = 1
+}
+
+struct RemileEmptyState: View {
+    let title: String
+    let systemImage: String
+    var detail: String?
+
+    init(_ title: String, systemImage: String, detail: String? = nil) {
+        self.title = title
+        self.systemImage = systemImage
+        self.detail = detail
+    }
+
+    var body: some View {
+        VStack(spacing: RemileControl.spacing) {
+            SymbolIcon(systemName: systemImage, slot: RemileSymbol.emptySlot, pointSize: RemileSymbol.emptySize)
+                .foregroundStyle(RemileStyle.secondaryInk).accessibilityHidden(true)
+            Text(title).font(RemileType.heading).accessibilityAddTraits(.isHeader)
+            if let detail { Text(detail).font(RemileType.callout).foregroundStyle(RemileStyle.secondaryInk) }
+        }
+        .multilineTextAlignment(.center)
+        .padding(16)
+    }
 }
 
 /// All app-owned SF Symbols share a centred slot and rendering configuration.

@@ -184,8 +184,8 @@
         "Sources/Remile/Home/CombineWorkspace.swift",
         "Sources/Remile/LaTeX/TeXWorkspace.swift",
         "Sources/Remile/Markdown/EditorFind.swift",
+        "Sources/Remile/Overleaf/OverleafViews.swift",
         "Sources/Remile/PDF/PDFWorkspace.swift",
-        "Sources/Remile/Reference/ReferenceWorkspace.swift",
         "Sources/Remile/Search/LibrarySearchView.swift"
       ]
     },
@@ -218,7 +218,6 @@
         "Sources/Remile/Home/CombineWorkspace.swift",
         "Sources/Remile/Markdown/EditorFind.swift",
         "Sources/Remile/PDF/PDFWorkspace.swift",
-        "Sources/Remile/Reference/ReferenceWorkspace.swift",
         "Sources/Remile/Search/LibrarySearchView.swift"
       ]
     },
@@ -436,7 +435,6 @@
     {
       "name": "icloud",
       "sources": [
-        "Sources/Remile/App/StorageSetup.swift",
         "Sources/Remile/Overleaf/OverleafViews.swift"
       ]
     },
@@ -475,12 +473,6 @@
       "name": "key.fill",
       "sources": [
         "Sources/Remile/Overleaf/OverleafSignIn.swift"
-      ]
-    },
-    {
-      "name": "laptopcomputer",
-      "sources": [
-        "Sources/Remile/App/StorageSetup.swift"
       ]
     },
     {
@@ -561,6 +553,7 @@
     {
       "name": "minus.circle",
       "sources": [
+        "Sources/Remile/Markdown/EditorDictionary.swift",
         "Sources/Remile/Markdown/MarkdownTableEditor.swift",
         "Sources/Remile/Search/LibraryManager.swift"
       ]
@@ -588,6 +581,12 @@
       "sources": [
         "Sources/Remile/Reference/ReferencePaperSearch.swift",
         "Sources/Remile/Reference/ReferencePreview.swift"
+      ]
+    },
+    {
+      "name": "paperplane",
+      "sources": [
+        "Sources/Remile/Extensions/CopilotControls.swift"
       ]
     },
     {
@@ -778,6 +777,7 @@
     {
       "name": "text.book.closed",
       "sources": [
+        "Sources/Remile/Markdown/EditorWritingReview.swift",
         "Sources/Remile/Reference/ReferenceSaveButton.swift",
         "Sources/Remile/Reference/ReferenceSavePanel.swift"
       ]

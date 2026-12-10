@@ -119,7 +119,7 @@ struct PDFWorkspace: View {
 
     // Keep the PDFReader at a stable structural position when either pane opens.
     private var readingColumns: some View {
-        ReaderSplit(sizing: .sidebar, isPresented: sidebarPresentation.mounted, animatesResizing: false, minimum: ReaderSidebar.minimum, maximum: ReaderSidebar.maximum, minimumContent: presentation.ask ? 720 : 380, label: "document sidebar", pane: {
+        ReaderSplit(sizing: .sidebar, isPresented: sidebarPresentation.mounted, animatesResizing: false, minimum: ReaderSidebar.minimum, maximum: ReaderSidebar.maximum, minimumContent: presentation.ask ? 720 : 380, label: "document sidebar", paneSurface: sidebarPresentation.visible ? RemileStyle.sidebar : nil, pane: {
             if sidebarPresentation.mounted {
                 sidebar.opacity(sidebarPresentation.visible ? 1 : 0)
                     .offset(x: sidebarPresentation.visible ? 0 : -PDFSidebarPresentation.offset)
@@ -129,7 +129,7 @@ struct PDFWorkspace: View {
         }, content: { readingAndAsk })
     }
     private var readingAndAsk: some View {
-        ReaderSplit(side: .trailing, isPresented: presentation.ask, animatesResizing: false, initial: 360, minimum: 320, maximum: 440, minimumContent: 380, preferPaneWhenNarrow: true, label: "Ask panel", pane: {
+        ReaderSplit(side: .trailing, isPresented: presentation.ask, animatesResizing: false, initial: 360, minimum: 320, maximum: 440, minimumContent: 380, preferPaneWhenNarrow: true, label: "Ask panel", paneSurface: RemileStyle.surface, pane: {
             ZStack {
                 if presentation.ask { assistantPanel.modifier(RemileNavigationContent()).transition(RemileMotion.arrival) }
             }.animation(reduceMotion ? nil : RemileMotion.panel, value: presentation.ask)
@@ -156,7 +156,7 @@ struct PDFWorkspace: View {
                     Button("Unlock") { session.unlock() }.buttonStyle(.borderedProminent).disabled(session.password.isEmpty)
                 }
             } else {
-                ContentUnavailableView("Unable to open PDF", systemImage: "exclamationmark.triangle", description: Text("The document may be damaged or unsupported."))
+                RemileEmptyState("Unable to open PDF", systemImage: "exclamationmark.triangle", detail: "The document may be damaged or unsupported.")
             }
         }.frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -178,7 +178,6 @@ struct PDFWorkspace: View {
     private var readingHeader: some View {
         VStack(spacing: 0) {
             readingControls
-            Divider()
             if session.isEditing || session.showsOverview || session.editingError != nil {
                 VStack(alignment: .leading, spacing: 0) {
                     if session.isEditing || session.showsOverview { editingStrip.transition(.opacity) }
@@ -190,8 +189,7 @@ struct PDFWorkspace: View {
                             Button { session.dismissEditingError() } label: { SymbolIcon(systemName: "xmark") }.buttonStyle(.plain).remileHelp("Dismiss message")
                         }.padding(.horizontal, 16).padding(.vertical, 6)
                     }
-                    Divider()
-                }.background(RemileStyle.editorBar)
+                }.background(RemileStyle.surface)
             }
         }.background(RemileStyle.editorBar)
     }
@@ -308,7 +306,7 @@ struct PDFWorkspace: View {
                 .accessibilityLabel("Draw or add shapes").accessibilityValue(session.drawingTool?.rawValue ?? "Select Text")
                 .remileHelp("Draw or add shapes. Escape returns to text selection.")
             }
-            Divider().frame(height: 20)
+            Spacer().frame(width: 8)
             Button { session.rotateVisiblePages(clockwise: false) } label: { SymbolIcon(systemName: "rotate.left").frame(width: RemileControl.toolHit, height: RemileControl.toolHit).contentShape(Rectangle()) }
                 .buttonStyle(RemileCompactToolStyle())
                 .disabled(!session.canArrangePages).remileHelp(session.showsOverview ? "Rotate selected pages left" : "Rotate current page left")
@@ -352,7 +350,6 @@ struct PDFWorkspace: View {
                 Spacer(minLength: 0)
                 if session.sidebar == .comments { PDFCommentExportMenu(session: session, name: fileURL?.lastPathComponent ?? "Untitled.pdf") }
             }.frame(height: 32).padding(.horizontal, 16).padding(.bottom, 8)
-            Divider()
             switch session.sidebar {
             case .pages: if let document = session.document { PDFPagesPanel(document: document, currentPage: session.currentPage, select: session.goToPage, revision: "\(session.pageRevision):\(session.pendingAnnotationRevision)", rendersThumbnails: session.showsSidebar, keepsThumbnails: pdfTabVisible) }
             case .outline: if let document = session.document { PDFOutlinePanel(document: document, select: session.goToOutline) }
@@ -402,7 +399,7 @@ struct PDFWorkspace: View {
         Group {
             if session.loadingComments && session.highlights.isEmpty {
                 ProgressView("Loading highlights…").frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if session.highlights.isEmpty { ContentUnavailableView("No highlights", systemImage: "highlighter").frame(maxWidth: .infinity, maxHeight: .infinity) }
+            } else if session.highlights.isEmpty { RemileEmptyState("No highlights", systemImage: "highlighter").frame(maxWidth: .infinity, maxHeight: .infinity) }
             else {
                 List(session.highlights) { mark in
                     Button { session.reveal(mark) } label: {
@@ -432,11 +429,9 @@ struct PDFWorkspace: View {
                             .buttonStyle(.plain).accessibilityLabel("Clear note search")
                     }
                 }.padding(12)
-                Divider()
             }
             commentList
             if let context = session.draftContext {
-                Divider()
                 VStack(alignment: .leading, spacing: 10) {
                     Text(session.isEditingNote ? "Edit note" : session.isReplyDraft ? "Reply" : "New note").font(RemileType.heading)
                     Text(context).font(RemileType.caption).foregroundStyle(.secondary).lineLimit(3)
@@ -449,7 +444,7 @@ struct PDFWorkspace: View {
                         Button(session.isEditingNote ? "Save note" : session.isReplyDraft ? "Add reply" : "Add note") { session.saveComment() }.buttonStyle(.borderedProminent)
                             .disabled(session.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
-                }.padding(12)
+                }.padding(12).background(RemileStyle.editorBar)
             }
         }
     }
@@ -459,7 +454,7 @@ struct PDFWorkspace: View {
             if session.loadingComments && session.comments.isEmpty {
                 ProgressView("Loading notes…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if session.comments.isEmpty {
-                ContentUnavailableView("No notes", systemImage: "text.bubble").frame(maxWidth: .infinity, maxHeight: .infinity)
+                RemileEmptyState("No notes", systemImage: "text.bubble").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if session.visibleThreads.isEmpty {
                 Text("No matching notes").foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
