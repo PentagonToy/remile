@@ -143,9 +143,8 @@ final class CopilotCompletionTests: XCTestCase {
         defer { pending?.resume(returning: nil); pendingApple?.resume(returning: nil) }
         let assistance = EditorAssistance(copilot: { context, _, _ in
             copilotRequests += 1
-            guard copilotHasSuggestion else { return nil }
             if copilotRequests == 1 {
-                if context.prefix.prefix.isEmpty && copilotHasSuggestion {
+                if context.prefix.prefix.isEmpty {
                     return .init(text: "indicate", accepted: {})
                 }
                 return await withCheckedContinuation { pending = $0 }
@@ -183,20 +182,22 @@ final class CopilotCompletionTests: XCTestCase {
             view.string = source
             view.setSelectedRange(NSRange(location: source.utf16.count, length: 0))
             assistance.schedule(view, file: nil, latex: false)
-            try await Task.sleep(for: .milliseconds(90))
-            XCTAssertTrue(view.subviews.compactMap { $0 as? NSTextField }.isEmpty, "Do not preview a different suggestion while waiting")
 
             let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-            if copilotHasSuggestion {
+            if scenario.copilot > 0 {
                 while pending == nil, ContinuousClock.now < deadline {
                     try await Task.sleep(for: .milliseconds(5))
                 }
                 let reply = try XCTUnwrap(pending)
                 pending = nil
-                view.insertText(scenario.typed, replacementRange: view.selectedRange())
-                assistance.selectionChanged(view)
-                assistance.schedule(view, file: nil, latex: false)
-                reply.resume(returning: .init(text: "bulence increases", accepted: {}))
+                XCTAssertTrue(view.subviews.compactMap { $0 as? NSTextField }.isEmpty, "Do not preview a different suggestion while waiting")
+                XCTAssertEqual(appleRequests, 0)
+                if copilotHasSuggestion {
+                    view.insertText(scenario.typed, replacementRange: view.selectedRange())
+                    assistance.selectionChanged(view)
+                    assistance.schedule(view, file: nil, latex: false)
+                }
+                reply.resume(returning: copilotHasSuggestion ? .init(text: "bulence increases", accepted: {}) : nil)
             }
             while !view.subviews.contains(where: { $0 is NSTextField }), ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(10))
