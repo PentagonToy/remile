@@ -16,7 +16,7 @@ A source ZIP opens into a new project folder. The ZIP stays unchanged. Source re
 
 Drop files or folders into **Files** or onto a project folder. Folder imports keep their nested structure. Compiling refreshes the list after changes made outside the app. To list or move files from a terminal, use the [CLI](../cli.md#open-editor).
 
-Use **Files** to browse the on-disk project, **Groups** to organise files without moving them, and **Outline** to jump to headings. Click a file to select it. Double-click or press Return to open it. Use **Filter files** to find a name or relative path.
+Use **Files** to browse the on-disk project, **Groups** to organise files without moving them, and **Outline** to jump to headings. Click a file to open it, or press Return on a selected file. Use **Filter files** to find a name or relative path.
 
 Right-click a file, folder or collection and choose **Rename** to edit its row. For a file such as `figure.svg`, typing replaces the selected name `figure` and keeps `.svg`. Return or a click elsewhere saves a valid name. Escape cancels. EPS, SVG and raster graphics use the image icon. PDFs use the document icon.
 
@@ -56,13 +56,13 @@ Open the speech bubble for source-linked questions using your selected assistant
 
 ## When a build needs attention
 
-Open **Errors** beside **Compile**. Use the **Go to source** button on a diagnostic to open its file or line. **Errors**, **Warnings** and **Info** show separate counts. **Terminal** holds the full build output.
+Open the build log beside **Compile**. Start with **Check first** when a build fails. Use **Go to source** to open the file or line, and **Terminal** for the full compiler output. If the source has changed since the build, select **Recompile** for current diagnostics.
 
 The preview shows any PDF the compiler produces. If a build produces no PDF, the previous preview stays visible when available. A green check means the PDF matches the current source.
 
 If a build reports a missing package, open **TeX setup** for installation guidance. If another TeX installation already has the package, select its binaries folder in **Settings → Advanced → LaTeX → TeX binaries**.
 
-With ChatGPT connected, use **Go to source** on the diagnostic, then choose **Suggest fix**. Review the proposed edit and choose **Apply and compile** to check the result.
+Common warnings explain when to act directly in the log. For a build error, click its ChatGPT control to send the relevant source and a compiler excerpt. Review the edit and choose **Apply and compile**, or follow the next step shown when a source edit is unavailable.
 
 <details>
 <summary>Watch ChatGPT correct a misspelled command</summary>
@@ -80,6 +80,8 @@ Click the source background control beside the text size to switch between **Def
 The terminal and PDF share one button. Open logs, then click the PDF icon to return to the previous preview position.
 
 ## Writing tools
+
+Double-click a flagged term in the source to add it to the shared personal dictionary. Manage terms under **Editor → Personal Dictionary…** in LaTeX settings or in General settings.
 
 In **Writing tools**, choose **Embed references**, then **Review changes**. Check the bibliography block before choosing **Apply to editor**. **Restore references** reconnects the original `.bib` files if they are still present and the embedded block is intact. Edits elsewhere in the source stay in place.
 

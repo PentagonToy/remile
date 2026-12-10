@@ -12,7 +12,7 @@ Accounts, credentials, document paths and the library location stay local. A pre
 
 ## Set up the first Mac
 
-After the first-run tour, choose **On This Mac** or **iCloud Drive**. The iCloud choice opens your existing `remile` folder or creates it if needed. Use **Settings → Storage → Change…** for Dropbox, another folder or a later move. remile keeps your previous files when you move storage through Settings and applies the change on restart.
+remile keeps storage on this Mac by default. Choose **Settings → Storage → Change… → Set Up iCloud Drive…** to open or create your iCloud `remile` folder. Choose **Move Storage…** for Dropbox or another folder. A move keeps your previous files and takes effect on restart.
 
 | Data | Where it goes |
 | --- | --- |
@@ -23,9 +23,9 @@ After the first-run tour, choose **On This Mac** or **iCloud Drive**. The iCloud
 
 ## Connect another Mac
 
-On a new Mac, choose **iCloud Drive** after the tour to reconnect your existing iCloud storage. For Dropbox or another synced folder, use **Open Existing Folder…** in Storage, select the same remile folder and reopen the app. Reference metadata and the Overleaf list become available as the provider delivers the files. Reference PDF attachments download when you open them. For slower updates, remile briefly shows what it is waiting for while you can continue using other workspaces.
+On a new Mac, use **Set Up iCloud Drive…** to reconnect iCloud storage. For Dropbox or another synced folder, choose **Open Existing Folder…** in Storage, select the same remile folder and reopen the app. Reference metadata and the Overleaf list appear as the provider delivers them. Reference PDFs download when you open them.
 
-Reference opens read only on the newly connected Mac. When folder sync is current, use **Edit on This Mac…** in Reference to enable editing. Edit from one Mac at a time. In Overleaf, reconnect the account on the new Mac and open the project to download its local copy.
+Reference is ready to edit when the catalogue has been downloaded and checked. In **Settings → Storage**, turn off **Allow Reference edits** on Macs you use for reading. Wait for sync to finish before editing on another Mac. In Overleaf, reconnect the account on the new Mac and open the project to download its local copy.
 
 If the folder is unavailable, remile asks you to reconnect it. Keep the files you need downloaded before going offline.
 

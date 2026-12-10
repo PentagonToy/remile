@@ -1,6 +1,6 @@
-# Online Overleaf synchronisation
+# Overleaf Git synchronisation
 
-remile checks Overleaf before opening an editor. Git fetches missing data and remile reuses the cache when it already matches. If it differs, the Overleaf version replaces it.
+remile opens a cached copy, restores any locally saved edits, then checks Overleaf when online. Git fetches remote changes and reconciles them with the local files.
 
 | If you see | What to do |
 | --- | --- |
@@ -8,10 +8,13 @@ remile checks Overleaf before opening an editor. Git fetches missing data and re
 | **Offline** | Wait for the connection to return. |
 | Warning icon | Hover to see why sync paused or why a local save failed. |
 | **Review changes** | Compare versions. remile keeps recovery copies when it cannot merge safely. |
+| Draft marker in the source margin | Click to read your saved text near the current edit. Scroll for more or select text to copy it. |
 
 ## When changes sync
 
-remile queues edits after five seconds of quiet or twenty seconds of continuous typing. Automatic requests stay at least fifteen seconds apart. Open, idle projects check for changes every thirty to sixty seconds. Recent remote edits keep that interval at fifteen seconds for two minutes. Projects in another window pause automatic checks. An editor that stays open while you browse in the same window keeps syncing. For an immediate check, choose **Sync now** from the sync control beside **Compile**.
+remile queues edits after one second of quiet, or after eight seconds of continuous typing. During active collaboration, automatic checks start at least eight seconds apart. A local or remote edit keeps the faster schedule active for 45 seconds. Idle editors check every 30 to 60 seconds.
+
+**Compile** builds the current editor contents on your Mac and brings the next sync check forward. **Sync now** requests an immediate check. Both respect a server cooldown. Leaving the editor pauses automatic checks after one final attempt to send outstanding edits. Checks resume when you return.
 
 Connection failures trigger retries. Rate limits pause automatic attempts for at least five minutes. Reconnecting brings network retries forward while respecting the server cooldown.
 
@@ -19,10 +22,10 @@ If the connection drops, the project stays open while remile retries. You can co
 
 ## If work is interrupted
 
-remile merges independent edits and clear file moves. Overlapping edits, an edit to a deleted file or a competing move can require review. If a file move leaves an empty folder in Overleaf, remove it there after sync. [Overleaf Git limitations](https://docs.overleaf.com/integrations-and-add-ons/git-integration-and-github-synchronization/git-integration/advanced-git-operations#known-limitations)
+remile merges independent edits and clear file moves. When text overlaps, remile keeps Overleaf’s text where the edits overlap and saves the full local draft. If a browser edit overlaps a recent upload, remile also saves the version it sent. An edit to a deleted file, a competing move or rewritten Git history can require review. If a file move leaves an empty folder in Overleaf, remove it there after sync. [Overleaf Git limitations](https://docs.overleaf.com/integrations-and-add-ons/git-integration-and-github-synchronization/git-integration/advanced-git-operations#known-limitations)
 
-Check the last remote confirmation before closing. Reopening starts from Overleaf and discards changes left only in the local cache. [Recovery copies and storage limits](workspace/overleaf.md#recovery-copies)
+remile saves a local recovery copy as you type. Quitting normally allows up to five seconds for a final sync. After an interrupted quit or an offline session, reopening recovers the local edits and checks Overleaf when available. [Recovery copies and storage limits](workspace/overleaf.md#recovery-copies)
 
-If you have an older web-only copy, add a Git connection and compare any unpublished work before removing the old copy.
+If a draft overlaps changes in the cached source or its file has disappeared, remile keeps the draft on this Mac and opens the project for editing. Use **Open recovered drafts…** to review and copy the saved text. Move the recovered copies to another folder before freeing up the project’s local storage.
 
-[Overleaf guide](workspace/overleaf.md) · [CLI workflows](cli.md#common-workflows)
+[Overleaf workspace](workspace/overleaf.md#sync-changes) · [CLI workflows](cli.md#common-workflows)

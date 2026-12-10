@@ -53,3 +53,5 @@ Use Outline to move between headings. Opening or closing it keeps the editor and
 [Images, maths and completion details](../details/features.md#markdown)
 
 Spelling and grammar shows the affected text and available corrections. Choose Writing language in that panel to use British English, American English or another installed language. Select a word to reveal it in the source.
+
+Double-click a flagged term and choose **Add to Dictionary** below the spelling suggestions. Markdown, LaTeX and Writer share the same personal dictionary. Open **Personal Dictionary…** under **Editor** or in General settings. Macs using the same remile storage folder share added and removed terms.

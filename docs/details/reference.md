@@ -16,14 +16,14 @@ For an existing entry with one author, **Update metadata…** can recover the re
 
 | Action | Source | How changes are applied |
 | --- | --- | --- |
-| **Automatic PDF import lookup** | A detected DOI or arXiv ID for an attached PDF that needs metadata. | Fill missing fields and replace recognised placeholder titles after an identifier match. Keep the PDF and citation key. |
+| **Automatic PDF import lookup** | A detected DOI or arXiv ID in an imported PDF that needs metadata. | Check the identifier and apply the citation-key rule to a new reference after filling its fields. Keep an existing reference's key. |
 | **Update metadata…** | Attached PDFs, then online lookup by DOI, arXiv ID or one exact title match. | Review the changes for one or more selected references, then apply the checked rows together. |
 
 **Update metadata…** reads attached PDFs when offline. Online, remile sends the identifier or title to the lookup service to fill missing fields and abstracts. PDF files stay on this Mac.
 
 When the DOI matches, **Update metadata…** also shows proposed corrections to existing titles, contributors and publication details. These proposals open unchecked. Select the rows you want to apply.
 
-When a PDF has a recognisable repository cover, remile checks the following pages for the article title and journal DOI. It uses those details when the article agrees with the cover.
+When a PDF has a recognisable repository cover, remile checks the following pages for the article title and journal DOI. It also checks the article’s first-page footer when the cover and article titles agree. Search indexes the article under its title and keeps the original PDF page numbers.
 
 arXiv uses the original submission date for the preprint year and retains the requested version ID. Published journal or conference details are not replaced with a preprint's publication fields.
 
@@ -69,7 +69,7 @@ Settings below the sidebar artwork controls columns, citation keys and abstract 
 
 Edited volumes may have editors rather than a single author. Author / Editor shows the editor with `(ed.)` or `(eds.)` when no author is recorded. The metadata inspector and BibTeX export keep the two roles separate. An edited book's empty author field is not necessarily missing information.
 
-Existing keys remain unchanged when metadata is enriched. Use Regenerate citation key explicitly if you want an editor-based key, then update any manuscript citations that use the old key.
+Existing keys remain unchanged when metadata is enriched. Use **Regenerate key** in the inspector when it suggests a replacement for an older placeholder, or **Regenerate citation key** from the context menu. Update manuscript citations that use the old key.
 
 Double-click a metadata value or citation key to edit it. Click Type to choose a reference type. Return saves and Escape cancels. Stored abstracts appear last, below the dates, in an Abstract section that starts collapsed. Expand it to read or copy the text. Use Edit reference to change the abstract. BibTeX exports omit abstracts unless enabled in Reference settings. Uncommon imported types and fields remain stored.
 
@@ -93,7 +93,7 @@ Reference keeps attachment paths relative to the library. Search indexes stay on
 
 If copying fails, the active location is unchanged. If the selected drive is missing, reconnect it. Keep cloud files downloaded before opening storage. This uses a local folder or mounted drive, rather than a remote database service.
 
-An opened library starts read only. Catalogue changes, passage saves and saving over managed PDFs are blocked. Copies can be saved outside the library. To edit, turn off **Reference read only** on one Mac after folder sync finishes. Wait for changes to finish syncing before editing on another Mac. The local file lock does not coordinate writers on different computers, and remile does not merge cloud conflicts automatically. Keep unresolved conflict files until they have been reviewed.
+Turn off **Allow Reference edits** in **Settings → Storage** to keep a Mac read only. You can still save PDF copies outside the library. Edit on one Mac at a time and wait for changes to finish syncing before switching Macs. Cloud conflicts need manual review. Keep unresolved conflict files until they have been reviewed.
 
 Keep the library downloaded on every Mac that needs offline access. Apple documents [Keep Downloaded](https://support.apple.com/en-gb/guide/mac-help/mchl1a02d711/mac). Dropbox describes [conflicted copies](https://help.dropbox.com/organize/conflicted-copy) caused by concurrent or offline edits. Shared-folder behaviour is tested with local copies at different paths. Two physical Macs and provider conflict recovery require separate validation.
 

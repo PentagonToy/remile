@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+## 0.3.1 — 10 December 2026
+
+### Overleaf
+
+- Sync through Overleaf’s Git integration. Active projects check more often, and **Compile** can bring the next check forward. The editor stays open during reconnection.
+- Merge independent edits automatically. Where edits overlap, remile takes Overleaf’s text for the overlap and keeps a copy of your draft. If work is interrupted, reopen the project to recover edits or use **Open recovered drafts…**. Click the source margin marker to read and copy saved text.
+- Compare changes from the first difference, with matching lines aligned as you scroll. See sync progress beside **Compile** and local disk usage in **Free Up Space**, which preserves unsynced work and recovered drafts.
+- Open source files with one click. Return from Reference to the same Overleaf project and source tab. Browse tag folders and cards across the full library width.
+
+### Writing and LaTeX
+
+- Complete words in Markdown and LaTeX with GitHub Copilot or on-device Apple Intelligence. Pause after a word and a space for a next-word suggestion. Copilot can finish the current word and suggest one more. Suggestions appear sooner and follow matching text as you type.
+- Use the Personal Dictionary across Markdown, LaTeX and Writer. Macs using the same remile storage folder share terms.
+- See build errors and stale previews in LaTeX. Open ChatGPT on a diagnostic for a proposed edit or a short next step. Routine EPS shell-escape notices stay in Terminal, and conversion failures appear in diagnostics. **Compile** keeps its place and shows **Stop** while building.
+
+### Workspace and library
+
+- Set up iCloud Drive from Storage. Start with local storage and open a newly connected Reference library when its catalogue is ready. Set read-only access by Mac.
+- Use **Add to Library…** to start Search. Reference and Search previews appear when content is available. Search skips recognised repository cover pages and preserves original PDF page numbers.
+- Generate PDF citation keys from recognised metadata and regenerate older placeholder keys in Reference. DOI recognition checks the article against its repository cover. Reference shows cleaner abstracts and a centred **Type** column.
+- See clearer workspace boundaries, Settings groups and empty states. Extensions reflow in narrow windows. Background editors pause previews and spelling checks, and decorative Search covers avoid downloads.
+
 ## 0.3.0 — 7 December 2026
 
 - Filter recent documents and create drafts from Home. Use the same navigation in every workspace and return to the open editor after reading a Search or Reference result.
