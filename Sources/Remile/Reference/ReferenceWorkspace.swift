@@ -436,7 +436,8 @@ struct ReferenceWorkspace: View {
                         .focusEffectDisabled()
                         .accessibilityLabel("Reference list")
                         .onKeyPress(keys: [.upArrow, .downArrow], phases: [.down, .repeat]) { press in
-                            guard press.modifiers.isEmpty, let id = model.moveSelection(down: press.key == .downArrow) else { return .ignored }
+                            let modified = press.modifiers.intersection([.command, .control, .option, .shift])
+                            guard modified.isEmpty, let id = model.moveSelection(down: press.key == .downArrow) else { return .ignored }
                             scroll.scrollTo(id)
                             return .handled
                         }
