@@ -64,7 +64,12 @@ struct LibrarySearchView: View {
                             }
                         }.animation(reduceMotion ? nil : RemileMotion.navigation, value: citationState.compactPreview)
                     }
-                } else { ReaderSplit(sizing: .results, minimum: 260, maximum: 520, minimumContent: model.askPresented ? 600 : 420, label: "search results", revealToken: citationState.paneReset.uuidString, paneSurface: RemileStyle.sidebar, pane: { sidebar }, content: { previewAndAsk }) }
+                } else {
+                    ReaderSplit(sizing: .results, minimum: 260, maximum: 520, minimumContent: model.askPresented ? 600 : 420,
+                                label: "search results", revealToken: citationState.paneReset.uuidString,
+                                paneSurface: RemileStyle.sidebar, overlaysBoundary: true,
+                                pane: { sidebar }, content: { previewAndAsk })
+                }
             }
         }
     }

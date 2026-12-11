@@ -5,6 +5,7 @@
 - Press ↑ or ↓ in the Reference list to move through the visible references. The detail pane follows the selection.
 - Recognise book PDFs by ISBN or by matching the title, contributors and edition. Look up editions in Open Library and check Crossref as an ISBN fallback.
 - Use ⌘+ and ⌘− to zoom in Search PDF previews. The zoom percentage stays centred between the buttons.
+- Find centred metadata headers and years in Reference. Search results meet the PDF preview at a quieter, still resizable boundary.
 
 ## 0.3.1 — 10 December 2026
 

@@ -605,7 +605,7 @@ struct ReferenceWorkspace: View {
         let detailInk = selected ? RemileStyle.ink : RemileStyle.secondaryInk
         ForEach(columns) { column in
             let fitted = widths[column.rawValue] ?? column.width
-            let centered = column == .type
+            let centered = record == nil ? column != .title : column == .year || column == .type
             Group {
                 if let record {
                     VStack(alignment: .leading, spacing: 3) {
@@ -620,12 +620,17 @@ struct ReferenceWorkspace: View {
                     Button { model.sort(by: column) } label: {
                         let sorted = model.sorting.column == column
                         let chevron = model.sorting.ascending ? "chevron.up" : "chevron.down"
+                        let label = column == .author && fitted < 110 ? "Author"
+                            : column == .publication && fitted < 145 ? "Publication" : column.label
                         if centered {
-                            Text(column.label)
-                                .foregroundStyle(sorted && fitted < 64 ? RemileStyle.accent : RemileStyle.secondaryInk)
+                            let chevronThreshold: Double = column == .author ? 136 : column == .publication ? 170 : 76
+                            let showsChevron = sorted && fitted >= chevronThreshold
+                            Text(label).lineLimit(1)
+                                .foregroundStyle(sorted ? RemileStyle.accent : RemileStyle.secondaryInk)
+                                .padding(.horizontal, showsChevron ? RemileSymbol.detailSize + 4 : 0)
                                 .frame(maxWidth: .infinity)
                                 .overlay(alignment: .trailing) {
-                                    if sorted && fitted >= 64 {
+                                    if showsChevron {
                                         SymbolIcon(systemName: chevron, pointSize: RemileSymbol.detailSize)
                                             .foregroundStyle(RemileStyle.accent)
                                             .accessibilityHidden(true)
@@ -633,7 +638,7 @@ struct ReferenceWorkspace: View {
                                 }.contentShape(Rectangle())
                         } else {
                             HStack(alignment: .firstTextBaseline, spacing: 4) {
-                                Text(column == .author && fitted < 110 ? "Author" : column == .publication && fitted < 145 ? "Publication" : column.label)
+                                Text(label)
                                 if sorted { SymbolIcon(systemName: chevron, pointSize: RemileSymbol.detailSize).foregroundStyle(RemileStyle.accent) }
                             }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                         }
