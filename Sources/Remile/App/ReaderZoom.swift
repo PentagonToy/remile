@@ -162,14 +162,11 @@ struct ReaderZoomControls: View {
             Menu {
                 ReaderZoomMenuItems(zoom: zoom, text: text)
             } label: {
-                Text(zoom.label).monospacedDigit().frame(width: 70, height: RemileControl.toolHit)
-                    .overlay(alignment: .trailing) {
-                        SymbolIcon(systemName: "chevron.down", slot: 12, pointSize: 8)
-                            .padding(.trailing, 4).accessibilityHidden(true)
-                    }
+                Text(zoom.label).monospacedDigit()
             }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).tint(RemileStyle.ink)
-                .fixedSize().remileHelp("Zoom percentage and fit options")
+                .frame(width: 70, height: RemileControl.toolHit)
+                .remileHelp("Zoom percentage and fit options")
             Button { zoom.step(1) } label: { SymbolIcon(systemName: "plus").frame(width: RemileControl.toolHit, height: RemileControl.toolHit).contentShape(Rectangle()) }
                 .remileHelp("Zoom in 10 percentage points (⌘+: fine)").accessibilityLabel("Zoom in")
             Button {
