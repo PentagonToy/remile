@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Use GitHub Copilot inline completion in Writer text, text boxes and table cells. Press Tab to accept one word at a time in Writer, Markdown and LaTeX. Copilot can show up to three words when the suggestion includes an article.
+- Spot misspellings with round gold dots spaced below the text in Writer, Markdown and LaTeX.
+- Complete more mathematical symbols, operators and commands in Markdown and LaTeX, including `\widetilde{}` and `\xhookrightarrow{}`.
+- See citation commands first in LaTeX prose and mathematical commands first inside equations.
 - Press ↑ or ↓ in the Reference list to move through the visible references. The detail pane follows the selection.
 - Recognise book PDFs by ISBN or by matching the title, contributors and edition. Look up editions in Open Library and check Crossref as an ISBN fallback.
 - Use ⌘+ and ⌘− to zoom in Search PDF previews. The zoom percentage stays centred between the buttons.

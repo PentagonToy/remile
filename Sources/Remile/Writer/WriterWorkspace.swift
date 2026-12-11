@@ -32,10 +32,17 @@ struct WriterWorkspace: View {
                 if model.loading { ProgressView().controlSize(.mini); Text("Opening…") }
                 if model.rendering { ProgressView().controlSize(.mini); Text("Setting the equation…") }
                 if let error = model.error { Text(error).foregroundStyle(RemileStyle.warning).fixedSize(horizontal: false, vertical: true); Button { model.error = nil } label: { SymbolIcon(systemName: "xmark") }.buttonStyle(.plain).accessibilityLabel("Dismiss message") }
+                CopilotCompletionButton()
                 ReaderThemeButton()
             }.font(RemileType.caption).padding(.horizontal, 12).frame(minHeight: 32).background(RemileStyle.editorBar)
         }.font(RemileType.control).background(RemileStyle.background).tint(RemileStyle.accent)
             .sheet(isPresented: $state.formula) { formula }
+            .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
+                Task { @MainActor in model.canvas?.refreshCompletion() }
+            }
+            .onReceive(AIUsage.shared.$online.combineLatest(NetworkAccessState.shared.$offline)) { _ in
+                Task { @MainActor in model.canvas?.refreshCompletion() }
+            }
     }
     private var toolbar: some View {
             HStack(spacing: RemileControl.spacing) {

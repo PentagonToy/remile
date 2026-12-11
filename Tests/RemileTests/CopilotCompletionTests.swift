@@ -4,6 +4,70 @@ import XCTest
 @testable import Remile
 
 final class CopilotCompletionTests: XCTestCase {
+    @MainActor func testWriterTabAcceptsCopilotInBodyAndTextObjects() async {
+        _ = NSApplication.shared
+        let defaults = UserDefaults.standard
+        let original = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        var fixture = original
+        fixture[CopilotExtension.activationPreference] = true
+        fixture[CopilotExtension.preference] = true
+        fixture[EditorAssistance.inlinePreference] = true
+        fixture[NetworkAccessGate.preference] = false
+        defaults.setVolatileDomain(fixture, forName: UserDefaults.argumentDomain)
+        let usage = AIUsage.shared
+        let wasOnline = usage.online
+        usage.online = true
+        defer { defaults.setVolatileDomain(original, forName: UserDefaults.argumentDomain); usage.online = wasOnline }
+
+        var requests = 0, accepted = 0, cellMoves = 0
+        let assistance = EditorAssistance(copilot: { context, file, latex in
+            XCTAssertEqual(context.prefix.prefix, "tur")
+            XCTAssertTrue(file?.lastPathComponent.hasPrefix("Writer-") == true)
+            XCTAssertFalse(latex)
+            requests += 1
+            return .init(text: "bulence", accepted: { _ in accepted += 1 })
+        })
+        let frame = NSRect(x: 0, y: 0, width: 720, height: 800)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let model = WriterModel()
+        let canvas = WriterCanvas(model: model, assistance: assistance)
+        window.contentView = canvas
+        canvas.paginate()
+        defer { canvas.suspend(); window.close() }
+        guard let body = canvas.sheets.first?.text else { return XCTFail("Writer did not create its first page") }
+        let cell = WriterBoxText(frame: NSRect(x: 20, y: 100, width: 200, height: 40))
+        cell.font = NSFont.systemFont(ofSize: 14)
+        cell.isRichText = false
+        cell.allowsUndo = false
+        canvas.configureCompletion(cell)
+        cell.tab = { _ in cellMoves += 1 }
+        canvas.addSubview(cell)
+        for view in [body, cell] as [WriterCompletionText] {
+            XCTAssertTrue(window.makeFirstResponder(view))
+            view.setSelectedRange(NSRange(location: 0, length: 0))
+            view.insertText("tur", replacementRange: view.selectedRange())
+            XCTAssertEqual(view.selectedRange(), NSRange(location: 3, length: 0))
+            let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+            while !view.subviews.contains(where: { ($0 as? NSTextField)?.stringValue == "bulence" }),
+                  ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertTrue(view.subviews.contains { ($0 as? NSTextField)?.stringValue == "bulence" })
+            view.insertTab(nil)
+            XCTAssertEqual(view.string, "turbulence")
+        }
+        XCTAssertEqual(model.storage.string, "turbulence")
+        XCTAssertEqual(model.undo.undoActionName, "Accept Suggestion")
+        model.undo.undo()
+        XCTAssertEqual(model.storage.string, "tur")
+        XCTAssertEqual(requests, 2)
+        XCTAssertEqual(accepted, 2)
+        XCTAssertEqual(cellMoves, 0)
+        cell.insertTab(nil)
+        XCTAssertEqual(cellMoves, 1)
+    }
+
     func testCompletionUsesUTF16PositionsAndStopsAfterTheNextWord() throws {
         let before = "Heading\nThe 🌊 tur"
         let prefix = try XCTUnwrap(InlineWordCompletion(before: before))
@@ -30,7 +94,10 @@ final class CopilotCompletionTests: XCTestCase {
         let initialWord = "Results "
         let boundary = try XCTUnwrap(InlineWordCompletion(before: initialWord, allowNextWord: true))
         let next = CopilotWordContext(before: "Heading\n" + initialWord, after: "", prefix: boundary)
-        XCTAssertEqual(next.suffix(from: item("Results indicate that", start: 0, end: 8))?.text, "indicate")
+        XCTAssertEqual(next.suffix(from: item("Results indicate that", start: 0, end: 8))?.text, "indicate that")
+        XCTAssertEqual(next.suffix(from: item("Results indicate a trend beyond", start: 0, end: 8))?.text, "indicate a trend")
+        XCTAssertEqual(next.suffix(from: item("Results the main trend continues", start: 0, end: 8))?.text, "the main trend")
+        XCTAssertEqual(context.suffix(from: item("turbulence increases the mixing", start: 7, end: 10))?.text, "bulence increases")
         XCTAssertNil(next.suffix(from: item("Results \\cite{example}", start: 0, end: 8)))
         XCTAssertNil(InlineWordCompletion(before: #"\cite "#, allowNextWord: true))
         XCTAssertNil(InlineWordCompletion(before: "Results\n", allowNextWord: true))
@@ -140,16 +207,17 @@ final class CopilotCompletionTests: XCTestCase {
         var pending: CheckedContinuation<CopilotExtension.Proposal?, Never>?
         var pendingApple: CheckedContinuation<String?, Never>?
         var waitForApple = false
+        var acceptedLengths: [Int] = []
         defer { pending?.resume(returning: nil); pendingApple?.resume(returning: nil) }
         let assistance = EditorAssistance(copilot: { context, _, _ in
             copilotRequests += 1
             if copilotRequests == 1 {
                 if context.prefix.prefix.isEmpty {
-                    return .init(text: "indicate", accepted: {})
+                    return .init(text: "indicate", accepted: { _ in })
                 }
                 return await withCheckedContinuation { pending = $0 }
             }
-            return context.prefix.prefix == "turx" ? .init(text: "ample", accepted: {}) : nil
+            return context.prefix.prefix == "turx" ? .init(text: "ample", accepted: { _ in }) : nil
         }, appleCompletion: { completion, _, _ in
             appleRequests += 1
             if waitForApple { return await withCheckedContinuation { pendingApple = $0 } }
@@ -179,6 +247,7 @@ final class CopilotCompletionTests: XCTestCase {
             copilotHasSuggestion = !scenario.typed.isEmpty
             copilotRequests = 0
             appleRequests = 0
+            acceptedLengths = []
             view.string = source
             view.setSelectedRange(NSRange(location: source.utf16.count, length: 0))
             assistance.schedule(view, file: nil, latex: false)
@@ -197,7 +266,9 @@ final class CopilotCompletionTests: XCTestCase {
                     assistance.selectionChanged(view)
                     assistance.schedule(view, file: nil, latex: false)
                 }
-                reply.resume(returning: copilotHasSuggestion ? .init(text: "bulence increases", accepted: {}) : nil)
+                reply.resume(returning: copilotHasSuggestion ? .init(text: "bulence increases", accepted: {
+                    acceptedLengths.append($0)
+                }) : nil)
             }
             while !view.subviews.contains(where: { $0 is NSTextField }), ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(10))
@@ -218,6 +289,14 @@ final class CopilotCompletionTests: XCTestCase {
                 XCTAssertEqual(copilotRequests, 1)
             }
             XCTAssertTrue(assistance.accept(view))
+            if scenario.typed == "b" {
+                XCTAssertEqual(view.string, source + "bulence")
+                XCTAssertEqual(acceptedLengths, [7])
+                XCTAssertEqual(view.subviews.compactMap { ($0 as? NSTextField)?.stringValue }, [" increases"])
+                XCTAssertTrue(assistance.accept(view))
+                XCTAssertEqual(acceptedLengths, [7, 17])
+                XCTAssertEqual(copilotRequests, 1)
+            }
             XCTAssertEqual(view.string, source + scenario.expected)
         }
 

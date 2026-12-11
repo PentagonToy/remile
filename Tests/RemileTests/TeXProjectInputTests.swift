@@ -3,6 +3,36 @@ import XCTest
 @testable import Remile
 
 final class TeXProjectInputTests: XCTestCase {
+    func testCompletionRanksCommandsByLaTeXContext() async throws {
+        let index = TeXLocalCompletion()
+        let file = "main.tex"
+        let definitions = #"\newcommand{\civic}{}"#
+        let cases: [(String, String)] = [
+            (#"Following these studies~\ci"#, #"\cite{}"#),
+            (#"\begin{align*}"# + "\n" + #"x \ci"#, #"\circ"#),
+            (#"\begin{equation}"# + "\n" + #"x \ci"#, #"\circ"#),
+            (#"\begin{multline*}"# + "\n" + #"x \ci"#, #"\circ"#),
+            (#"$2 \ci"#, #"\circ"#),
+            (#"\(x \ci"#, #"\circ"#),
+            (#"\begin{align} x \end{align}"# + "\n" + #"Previous work~\ci"#, #"\cite{}"#),
+            (#"% \begin{align}"# + "\n" + #"Previous work~\ci"#, #"\cite{}"#),
+            (#"\begin{align} \text{Previous work~\ci"#, #"\cite{}"#),
+            (#"\begin{verbatim} \begin{align} \end{verbatim}"# + "\n" + #"Previous work~\ci"#, #"\cite{}"#),
+        ]
+        for (source, expected) in cases {
+            let caret = NSRange(location: source.utf16.count, length: 0)
+            let generic = EditorCompletion.context(source, selection: caret, tex: true)
+            let genericItems = try XCTUnwrap(generic?.items.map(\.label), source)
+            XCTAssertEqual(genericItems.first, expected, source)
+            XCTAssertTrue(genericItems.contains(#"\cite{}"#) && genericItems.contains(#"\circ"#), source)
+            let project = await index.context(source, selection: caret, file: file, paths: [file],
+                                              buffers: [file: definitions])
+            let projectItems = try XCTUnwrap(project?.items.map(\.label), source)
+            XCTAssertEqual(projectItems.first, expected, source)
+            XCTAssertTrue(projectItems.contains(#"\civic"#), source)
+        }
+    }
+
     @MainActor func testAcronymCommandCompletionInsertsItsArgument() async throws {
         _ = NSApplication.shared
         let editor = MarkdownEditorController()

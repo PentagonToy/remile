@@ -7,7 +7,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
     private(set) var scroll: NSScrollView?
     private(set) var textView: NSTextView?
     weak var writingReview: EditorWritingReview?
-    var writingRanges: [NSRange] = [] { didSet { scheduleStyle() } }
+    var writingIssues: [EditorWritingReview.Issue] = [] { didSet { scheduleStyle() } }
     var texTheme: TeXEditorTheme?
     var completionFile: URL?
     var externalRanges: [NSRange] = [] { didSet { if oldValue != externalRanges { scheduleStyle() } } }
@@ -62,6 +62,8 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         let scroll = NSScrollView(); scroll.borderType = .noBorder; scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true; scroll.findBarPosition = .belowContent
         scroll.clipsToBounds = true
         let view = MarkdownSourceTextView(frame: .zero)
+        view.textContainer?.replaceLayoutManager(EditorSpellingLayout())
+        view.layoutManager?.delegate = EditorSpellingMarks.source
         view.isRichText = false; view.allowsUndo = true; view.usesFindBar = true; view.isIncrementalSearchingEnabled = true
         view.isAutomaticQuoteSubstitutionEnabled = false; view.isAutomaticDashSubstitutionEnabled = false
         view.isAutomaticTextReplacementEnabled = false; view.isAutomaticSpellingCorrectionEnabled = false
@@ -371,6 +373,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         layout.removeTemporaryAttribute(.foregroundColor, forCharacterRange: old)
         layout.removeTemporaryAttribute(.underlineStyle, forCharacterRange: old)
         layout.removeTemporaryAttribute(.underlineColor, forCharacterRange: old)
+        layout.removeTemporaryAttribute(EditorSpellingMarks.reviewSpelling, forCharacterRange: old)
         styledRange = range
         if let palette = texTheme?.palette {
             for token in TeXSyntax.tokens(view.string, range: range) {
@@ -389,9 +392,12 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
             if range.location < paragraph.location { layout.addTemporaryAttribute(.foregroundColor, value: dim, forCharacterRange: NSRange(location: range.location, length: min(NSMaxRange(range), paragraph.location) - range.location)) }
             if NSMaxRange(paragraph) < NSMaxRange(range) { let start = max(range.location, NSMaxRange(paragraph)); layout.addTemporaryAttribute(.foregroundColor, value: dim, forCharacterRange: NSRange(location: start, length: NSMaxRange(range) - start)) }
         }
-        for issue in writingRanges {
-            let marked = NSIntersectionRange(issue, range)
-            if marked.length > 0 {
+        for issue in writingIssues {
+            let marked = NSIntersectionRange(issue.range, range)
+            guard marked.length > 0 else { continue }
+            if issue.isSpelling {
+                layout.addTemporaryAttribute(EditorSpellingMarks.reviewSpelling, value: true, forCharacterRange: marked)
+            } else {
                 layout.addTemporaryAttribute(.underlineStyle, value: NSUnderlineStyle.patternDot.rawValue | NSUnderlineStyle.single.rawValue, forCharacterRange: marked)
                 layout.addTemporaryAttribute(.underlineColor, value: NSColor.systemOrange, forCharacterRange: marked)
             }
@@ -536,7 +542,11 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
             if texTheme != nil, let change = EditorSourceEditing.indent(textView.string, selection: textView.selectedRange(), reverse: false) { apply(change, name: "Indent"); return true }
         }
         if commandSelector == #selector(NSResponder.insertBacktab(_:)), texTheme != nil, let change = EditorSourceEditing.indent(textView.string, selection: textView.selectedRange(), reverse: true) { apply(change, name: "Outdent"); return true }
-        if commandSelector == #selector(NSResponder.cancelOperation(_:)) { assistance.cancel(); if findState.visible { findState.close(); return true } }
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            let dismissed = assistance.cancel()
+            if findState.visible { findState.close(); return true }
+            if dismissed { return true }
+        }
         guard !textView.hasMarkedText(), commandSelector == #selector(NSResponder.insertNewline(_:)), NSEvent.modifierFlags.intersection([.shift, .command, .option, .control]).isEmpty,
               let change = MarkdownEditing.newline(textView.string, selection: textView.selectedRange()) else { return false }
         apply(change, name: "Continue List"); return true

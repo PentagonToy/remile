@@ -95,6 +95,57 @@ final class EditorSpellingSuggestionTests: XCTestCase {
         XCTAssertEqual(canvas.spellingResults(results, in: view).count, 2)
     }
 
+    @MainActor func testLaTeXWritingReviewUsesThemedSpellingDots() async throws {
+        _ = NSApplication.shared
+        let frame = NSRect(x: 0, y: 0, width: 650, height: 190)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let editor = MarkdownEditorController(), review = EditorWritingReview()
+        editor.texTheme = .remile
+        window.contentView = editor.makeView()
+        let source = #"\section{Methods}"# + "\n\nThe model has imporved the estimate."
+        editor.update(source, size: 17, serif: false)
+        let view = try XCTUnwrap(editor.textView)
+        let layout = try XCTUnwrap(view.layoutManager as? EditorSpellingLayout)
+        let marks = try XCTUnwrap(layout.delegate as? EditorSpellingMarks)
+        let offset = (source as NSString).range(of: "imporved").location
+        await review.check(source, enabled: true, language: "en", editor: editor)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while layout.temporaryAttribute(EditorSpellingMarks.reviewSpelling, atCharacterIndex: offset, effectiveRange: nil) == nil,
+              ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let attrs = layout.temporaryAttributes(atCharacterIndex: offset, effectiveRange: nil)
+        XCTAssertEqual(attrs[EditorSpellingMarks.reviewSpelling] as? Bool, true)
+        XCTAssertNil(attrs[.underlineColor])
+        let drawing = marks.layoutManager(layout, shouldUseTemporaryAttributes: attrs,
+            forDrawingToScreen: true, atCharacterIndex: offset, effectiveRange: nil)
+        XCTAssertEqual(drawing?[.underlineColor] as? NSColor, marks.ink)
+        XCTAssertEqual(drawing?[.underlineStyle] as? Int, EditorSpellingMarks.style.rawValue)
+    }
+
+    @MainActor func testSpellingInkOnlyChangesScreenDrawing() throws {
+        _ = NSApplication.shared
+        let view = NSTextView(frame: .zero)
+        view.string = "flamelates"
+        let range = NSRange(location: 0, length: view.string.utf16.count)
+        let spelling = EditorSpellingMarks.spellingFlag
+        let layout = try XCTUnwrap(view.layoutManager)
+        layout.addTemporaryAttribute(.spellingState, value: spelling, forCharacterRange: range)
+        let native = layout.temporaryAttributes(atCharacterIndex: 0, effectiveRange: nil)
+        let marks = EditorSpellingMarks.paper
+        let drawing = try XCTUnwrap(marks.layoutManager(layout, shouldUseTemporaryAttributes: native,
+            forDrawingToScreen: true, atCharacterIndex: 0, effectiveRange: nil))
+        XCTAssertEqual(drawing[.spellingState] as? Int, 0)
+        XCTAssertEqual(drawing[.underlineStyle] as? Int, NSUnderlineStyle.single.union(.patternDot).rawValue)
+        XCTAssertEqual(drawing[.underlineColor] as? NSColor, RemileStyle.gold)
+        XCTAssertEqual(layout.temporaryAttribute(.spellingState, atCharacterIndex: 0, effectiveRange: nil) as? Int, spelling)
+        XCTAssertNil(view.textStorage?.attribute(.underlineStyle, at: 0, effectiveRange: nil))
+        XCTAssertNil(marks.layoutManager(layout, shouldUseTemporaryAttributes: native,
+            forDrawingToScreen: false, atCharacterIndex: 0, effectiveRange: nil))
+    }
+
     @MainActor func testSourceMenuKeepsEditingAndSpellingActions() throws {
         _ = NSApplication.shared
         let view = MarkdownSourceTextView(frame: .zero)

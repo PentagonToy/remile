@@ -12,9 +12,11 @@ enum EditorCompletion {
         var annotation: String? = nil
         var continuesCitation = false
     }
-    struct Context { let range: NSRange; let items: [Item] }
+    struct Context { let range: NSRange; let items: [Item]; var inMath: Bool? = nil }
     static let environments = ["align", "align*", "aligned", "equation", "equation*", "gather", "gather*", "itemize", "enumerate", "description", "figure", "table", "tabular", "cases", "matrix", "pmatrix", "bmatrix", "split", "document", "abstract"]
-    private static let texCommands = MathCompletion.commands + ["item ", "includegraphics{}", "includesvg{}", "section{}", "subsection{}", "subsubsection{}", "chapter{}", "part{}", "paragraph{}", "caption{}", "label{}", "ref{}", "eqref{}", "autoref{}", "cref{}", "pageref{}", "cite{}", "citep{}", "citet{}", "parencite{}", "textcite{}", "texttt{}", "emph{}", "input{}", "include{}", "subfile{}", "usepackage{}", "documentclass{}", "bibliography{}", "bibliographystyle{}", "addbibresource{}", "printbibliography", "newcommand{}{}", "renewcommand{}{}", "newenvironment{}{}{}", "DeclareMathOperator{}{}", "title{}", "author{}", "date{}", "maketitle", "tableofcontents", "footnote{}", "url{}", "href{}{}", "centering", "hline", "toprule", "midrule", "bottomrule", "textwidth", "linewidth", "newpage", "clearpage", "vspace{}", "hspace{}"].map { "\\" + $0 }
+    private static let documentCommands = ["item ", "includegraphics{}", "includesvg{}", "section{}", "subsection{}", "subsubsection{}", "chapter{}", "part{}", "paragraph{}", "caption{}", "label{}", "ref{}", "eqref{}", "autoref{}", "cref{}", "pageref{}", "cite{}", "citep{}", "citet{}", "parencite{}", "textcite{}", "texttt{}", "emph{}", "input{}", "include{}", "subfile{}", "usepackage{}", "documentclass{}", "bibliography{}", "bibliographystyle{}", "addbibresource{}", "printbibliography", "newcommand{}{}", "renewcommand{}{}", "newenvironment{}{}{}", "DeclareMathOperator{}{}", "title{}", "author{}", "date{}", "maketitle", "tableofcontents", "footnote{}", "url{}", "href{}{}", "centering", "hline", "toprule", "midrule", "bottomrule", "textwidth", "linewidth", "newpage", "clearpage", "vspace{}", "hspace{}"].map { "\\" + $0 }
+    private static let texCommands = MathCompletion.commands + documentCommands
+    private static let mathCommands = Set(MathCompletion.commands).subtracting(documentCommands)
     private static let commandPrefix = try! NSRegularExpression(pattern: #"(?<!\\)(?:\\\\)*(\\[A-Za-z@]*)$"#)
     private static let environmentPrefix = try! NSRegularExpression(pattern: #"(?<!\\)\\(begin|end)\{([A-Za-z*]*)$"#)
 
@@ -34,11 +36,28 @@ enum EditorCompletion {
         template.prefix { $0 != "{" && !$0.isWhitespace }
     }
 
-    static func orderedCommands(_ items: [Item], matching typed: String) -> [Item] {
-        items.sorted { left, right in
+    static func mathPreference(for items: [Item], in text: NSString, caret: Int) -> Bool? {
+        guard items.contains(where: { mathCommands.contains($0.label) }),
+              items.contains(where: { !mathCommands.contains($0.label) }) else { return nil }
+        return TeXMathEditing.isInMath(text, caret: caret)
+    }
+
+    static func orderedCommands(_ items: [Item], matching typed: String, inMath: Bool?) -> [Item] {
+        let broadPrefix = typed.utf16.count <= 2
+        return items.sorted { left, right in
             let a = commandName(left.label), b = commandName(right.label)
             if (a == typed) != (b == typed) { return a == typed }
             if a.hasPrefix("\\") != b.hasPrefix("\\") { return a.hasPrefix("\\") }
+            if let inMath {
+                let leftMath = mathCommands.contains(left.label)
+                let rightMath = mathCommands.contains(right.label)
+                if leftMath != rightMath { return leftMath == inMath }
+            }
+            if broadPrefix {
+                let leftAdditional = MathCompletion.additionalCommands.contains(left.label)
+                let rightAdditional = MathCompletion.additionalCommands.contains(right.label)
+                if leftAdditional != rightAdditional { return !leftAdditional }
+            }
             return a == b ? left.label < right.label : a < b
         }
     }
@@ -122,7 +141,9 @@ enum EditorCompletion {
             items.append(commandItem(template, text: value, cursor: selection.location))
         }
         guard !items.isEmpty else { return nil }
-        return Context(range: command, items: Array(orderedCommands(items, matching: typed).prefix(8)))
+        let inMath = tex ? mathPreference(for: items, in: value, caret: command.location) : nil
+        let ranked = orderedCommands(items, matching: typed, inMath: inMath)
+        return Context(range: command, items: Array(ranked.prefix(8)), inMath: inMath)
     }
 }
 

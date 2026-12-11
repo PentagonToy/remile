@@ -7,7 +7,7 @@ import CryptoKit
 @MainActor final class WriterModel: NSObject, ObservableObject {
     let identity = UUID()
     let storage = NSTextStorage()
-    let layout = NSLayoutManager()
+    let layout = EditorSpellingLayout()
     let undo = UndoManager()
     @Published private(set) var revision = UUID()
     @Published private(set) var dirty = false

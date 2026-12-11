@@ -18,7 +18,7 @@ struct CopilotWordContext {
         self.prefix = prefix
     }
 
-    /// Keep the current word and at most one following word from the same response.
+    /// Show two words, with room for one more when the suggestion includes an article.
     func suffix(from item: [String: Any]) -> (text: String, acceptedLength: Int, partial: Bool)? {
         guard let insertion = item["insertText"] as? String,
               let range = item["range"] as? [String: [String: Int]],
@@ -31,12 +31,17 @@ struct CopilotWordContext {
         let addition = insertion.dropFirst(matched.count)
         let tail = addition.prefix(while: InlineWordCompletion.isWordCharacter)
         guard var text = prefix.insertion(for: prefix.prefix + tail) else { return nil }
-        let remainder = addition.dropFirst(tail.count)
-        if !prefix.prefix.isEmpty, remainder.first == " " {
+        var remainder = addition.dropFirst(tail.count)
+        var wordCount = 1
+        let articles: Set<String> = ["a", "an", "the"]
+        var wordLimit = articles.contains((prefix.prefix + tail).lowercased()) ? 3 : 2
+        while wordCount < wordLimit, remainder.first == " " {
             let next = remainder.dropFirst().prefix(while: InlineWordCompletion.isWordCharacter)
-            if next.count <= 48, next.first?.isLetter == true, next.last?.isLetter == true {
-                text += " " + next
-            }
+            guard next.count <= 48, next.first?.isLetter == true, next.last?.isLetter == true else { break }
+            text += " " + next
+            remainder = remainder.dropFirst(1 + next.count)
+            wordCount += 1
+            if articles.contains(next.lowercased()) { wordLimit = 3 }
         }
         return (text, matched.utf16.count + text.utf16.count, addition != text)
     }
@@ -50,7 +55,7 @@ struct CopilotWordContext {
     enum Status: Equatable { case idle, signedOut, ready }
     struct Proposal {
         let text: String
-        let accepted: @MainActor () -> Void
+        let accepted: @MainActor (Int) -> Void
     }
 
     @Published private(set) var status = Status.idle
@@ -324,10 +329,12 @@ struct CopilotWordContext {
             for item in items {
                 guard let result = context.suffix(from: item) else { continue }
                 client.notify("textDocument/didShowCompletion", ["item": item])
-                return Proposal(text: result.text) { [weak self, weak client] in
+                let length = result.text.utf16.count
+                return Proposal(text: result.text) { [weak self, weak client] accepted in
                     guard let self, let client, self.rpc === client, Self.isEnabled(in: self.defaults), Self.networkAvailable else { return }
-                    if result.partial {
-                        client.notify("textDocument/didPartiallyAcceptCompletion", ["item": item, "acceptedLength": result.acceptedLength])
+                    if result.partial || accepted < length {
+                        client.notify("textDocument/didPartiallyAcceptCompletion",
+                                      ["item": item, "acceptedLength": result.acceptedLength - length + accepted])
                     } else if let command = item["command"] as? [String: Any],
                               command["command"] as? String == "github.copilot.didAcceptCompletionItem" {
                         Task { _ = try? await client.request("workspace/executeCommand", command) }

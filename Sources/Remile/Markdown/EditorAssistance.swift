@@ -83,7 +83,8 @@ struct InlineWordCompletion {
     private var request: Request?
     private var usesCopilot = CopilotExtension.canComplete
     private var ghost: NSTextField?
-    private var proposal: (source: String, selection: NSRange, text: String, accepted: (@MainActor () -> Void)?)?
+    private typealias Acceptance = @MainActor (Int) -> Void
+    private var proposal: (source: String, selection: NSRange, text: String, consumed: Int, accepted: Acceptance?)?
     typealias CopilotCompletion = @MainActor (CopilotWordContext, URL?, Bool) async -> CopilotExtension.Proposal?
     private let copilot: CopilotCompletion
     typealias AppleCompletion = @MainActor (InlineWordCompletion, String, String) async -> String?
@@ -94,11 +95,13 @@ struct InlineWordCompletion {
         self.appleCompletion = appleCompletion
     }
 
-    func cancel() {
+    @discardableResult func cancel() -> Bool {
+        let hadProposal = proposal != nil
         task?.cancel()
         task = nil
         request = nil
         clearProposal()
+        return hadProposal
     }
 
     private func clearProposal() {
@@ -109,7 +112,7 @@ struct InlineWordCompletion {
 
     func selectionChanged(_ view: NSTextView) {
         // Text changes are handled by schedule, which can retain a matching proposal.
-        if let proposal, view.hasMarkedText() || view.string == proposal.source,
+        if let proposal, ghost?.superview === view, view.hasMarkedText() || view.string == proposal.source,
            !Self.matches(view, source: proposal.source, selection: proposal.selection) { cancel() }
     }
 
@@ -200,19 +203,19 @@ struct InlineWordCompletion {
     private static func appendedText(_ source: NSString, at cursor: NSRange, since request: Request) -> String? {
         let offset = request.selection.location
         let count = cursor.location - offset
-        let limit = request.allowsNextWord ? 97 : 48
+        let limit = request.allowsNextWord ? 146 : 48
         guard cursor.length == 0, (1...limit).contains(count), cursor.location <= source.length,
               source.length == request.length + count else { return nil }
         // Check surrounding text only when applying a result, not for each keystroke.
         let added = source.substring(with: NSRange(location: offset, length: count))
         let words = added.split(separator: " ", omittingEmptySubsequences: false)
-        guard words.count <= (request.allowsNextWord ? 2 : 1),
+        guard words.count <= (request.allowsNextWord ? 3 : 1),
               words.allSatisfy({ $0.allSatisfy(InlineWordCompletion.isWordCharacter) }) else { return nil }
         return added
     }
 
     private func present(_ text: String?, from request: Request, in view: NSTextView,
-                         accepted: (@MainActor () -> Void)? = nil) -> Bool {
+                         accepted: Acceptance? = nil) -> Bool {
         if Self.matches(view, source: request.source, selection: request.selection) {
             guard let text else { return false }
             show(text, in: view, source: request.source, selection: request.selection, accepted: accepted)
@@ -225,7 +228,9 @@ struct InlineWordCompletion {
         let range = NSRange(location: request.selection.location, length: added.utf16.count)
         if let text, text.hasPrefix(added), source.replacingCharacters(in: range, with: "") == request.source {
             let remaining = String(text.dropFirst(added.count))
-            if !remaining.isEmpty { show(remaining, in: view, source: current, selection: cursor, accepted: accepted) }
+            if !remaining.isEmpty {
+                show(remaining, in: view, source: current, selection: cursor, consumed: added.utf16.count, accepted: accepted)
+            }
         } else {
             schedule(view, file: request.file, latex: request.latex)
         }
@@ -233,7 +238,7 @@ struct InlineWordCompletion {
     }
 
     private func continueProposal(in view: NSTextView, source: String, selection: NSRange) -> Bool {
-        guard let proposal else { return false }
+        guard let proposal, ghost?.superview === view else { return false }
         let length = selection.location - proposal.selection.location
         guard length > 0, length <= proposal.text.utf16.count else { return false }
         let text = source as NSString
@@ -243,7 +248,10 @@ struct InlineWordCompletion {
               text.replacingCharacters(in: range, with: "") == proposal.source else { return false }
         let remaining = String(proposal.text.dropFirst(typed.count))
         if remaining.isEmpty { clearProposal() }
-        else { show(remaining, in: view, source: source, selection: selection, accepted: proposal.accepted) }
+        else {
+            show(remaining, in: view, source: source, selection: selection,
+                 consumed: proposal.consumed + length, accepted: proposal.accepted)
+        }
         return true
     }
 
@@ -282,7 +290,7 @@ struct InlineWordCompletion {
     }
 
     private func show(_ text: String, in view: NSTextView, source: String, selection: NSRange,
-                      accepted: (@MainActor () -> Void)? = nil) {
+                      consumed: Int = 0, accepted: Acceptance? = nil) {
         clearProposal()
         guard let window = view.window, let layout = view.layoutManager, let container = view.textContainer else { return }
         layout.ensureLayout(for: container)
@@ -290,17 +298,41 @@ struct InlineWordCompletion {
         guard caret.height > 0 else { return }
         let rect = view.convert(window.convertFromScreen(caret), from: nil)
         let field = NSTextField(labelWithString: text)
-        field.font = view.font; field.textColor = .secondaryLabelColor; field.alphaValue = 0.65; field.isSelectable = false
+        field.font = view.typingAttributes[.font] as? NSFont ?? view.font
+        field.appearance = view.effectiveAppearance
+        field.textColor = .secondaryLabelColor; field.alphaValue = 0.65; field.isSelectable = false
         field.sizeToFit(); field.frame.origin = NSPoint(x: rect.minX, y: rect.minY)
-        view.addSubview(field); ghost = field; proposal = (source, selection, text, accepted)
+        view.addSubview(field); ghost = field; proposal = (source, selection, text, consumed, accepted)
     }
 
     func accept(_ view: NSTextView) -> Bool {
-        guard Self.isEnabled, let proposal,
+        guard Self.isEnabled, let proposal, ghost?.superview === view,
               Self.matches(view, source: proposal.source, selection: proposal.selection) else { cancel(); return false }
         if usesCopilot != CopilotExtension.canComplete { cancel(); return false }
-        cancel(); view.breakUndoCoalescing(); view.insertText(proposal.text, replacementRange: proposal.selection); view.undoManager?.setActionName("Accept Suggestion"); view.breakUndoCoalescing()
-        proposal.accepted?()
+        let nextWord = proposal.text.drop(while: { $0 == " " }).prefix(while: { $0 != " " })
+        let end = nextWord.endIndex
+        let insertion = String(proposal.text[..<end])
+        let remaining = String(proposal.text[end...])
+        let length = insertion.utf16.count
+        let selection = NSRange(location: proposal.selection.location + length, length: 0)
+        let expected = (proposal.source as NSString).replacingCharacters(in: proposal.selection, with: insertion)
+        cancel()
+        let undo = view.allowsUndo ? view.undoManager : nil
+        let opensGroup = undo.map { !$0.groupsByEvent && $0.groupingLevel == 0 } ?? false
+        view.breakUndoCoalescing()
+        if opensGroup { undo?.beginUndoGrouping() }
+        view.insertText(insertion, replacementRange: proposal.selection)
+        let inserted = view.string == expected
+        if inserted { undo?.setActionName("Accept Suggestion") }
+        view.breakUndoCoalescing()
+        if opensGroup { undo?.endUndoGrouping() }
+        guard inserted else { return true }
+        cancel()
+        let consumed = proposal.consumed + length
+        proposal.accepted?(consumed)
+        if !remaining.isEmpty, Self.matches(view, source: expected, selection: selection) {
+            show(remaining, in: view, source: expected, selection: selection, consumed: consumed, accepted: proposal.accepted)
+        }
         return true
     }
 }

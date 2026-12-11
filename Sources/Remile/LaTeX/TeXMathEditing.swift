@@ -94,6 +94,10 @@ enum TeXMathEditing {
         return scan(source as NSString, caret: selection.location, preview: true)
     }
 
+    static func isInMath(_ text: NSString, caret: Int) -> Bool {
+        scan(text, caret: caret, preview: false) != nil
+    }
+
     private static func scan(_ text: NSString, caret: Int, preview: Bool) -> Formula? {
         guard caret >= 0, caret <= text.length, caret <= maximumPrefix else { return nil }
         var delimiter: Delimiter?
@@ -174,7 +178,8 @@ enum TeXMathEditing {
                 case #"\["#:
                     delimiter = Delimiter(end: #"\]"#, start: start, display: true, environment: nil)
                 default:
-                    if let environment, beginsEnvironment, displayEnvironments.contains(environment) {
+                    if let environment, beginsEnvironment,
+                       displayEnvironments.contains(environment) || (!preview && MathMarkup.mathEnvironments.contains(environment)) {
                         delimiter = Delimiter(end: "", start: start, display: true, environment: environment)
                     }
                 }
