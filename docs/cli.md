@@ -153,7 +153,7 @@ Reference writes use the same transaction service as the native workspace:
 | --- | --- |
 | `reference collect --library UUID --source-file /path/document.pdf` | Save a PDF through the same deduplicating operation as Search |
 | `reference import --library UUID --source-file /path/records.bib` | Import BibTeX or a PDF into an explicit library or collection |
-| `reference recognise --id UUID --expected-revision UUID` | Fill missing metadata by DOI, arXiv ID or exact title through the running app. Preserves existing fields |
+| `reference recognise --id UUID --expected-revision UUID` | Fill missing metadata by DOI, arXiv ID, ISBN or title through the running app. Preserves existing fields |
 | `reference update --id UUID --expected-revision UUID --source-file /path/record.bib` | Replace metadata from one BibTeX entry, preserving the citation key and an omitted abstract |
 | `reference attach --id UUID --expected-revision UUID --source-file /path/paper.pdf` | Attach a managed PDF |
 | `reference detach --id UUID --expected-revision UUID --attachment UUID` | Remove an attachment link. Shared bytes remain until unused-file cleanup |

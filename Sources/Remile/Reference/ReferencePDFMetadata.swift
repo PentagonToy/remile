@@ -13,6 +13,7 @@ enum ReferencePDFMetadata {
     struct Extraction {
         let fields: [String: String]
         let truncatedDOI: String?
+        let book: ReferenceBookLookup.Evidence?
     }
 
     struct PublishedArticle {
@@ -65,13 +66,19 @@ enum ReferencePDFMetadata {
                 fields["title"] = embedded ?? prominentTitle(page, journal: journal)
             }
         }
-        var cover = ""
+        var front: [String] = []
         for index in 0..<min(3, pdf.pageCount) {
-            if let text = pdf.page(at: index)?.string { cover += String(text.prefix(6000)) + "\n" }
+            if let text = pdf.page(at: index)?.string { front.append(String(text.prefix(6000))) }
         }
-        if let kind = degree(in: cover) { fields["type"] = kind == .mastersThesis ? "Master's thesis" : "PhD dissertation" }
+        if let kind = degree(in: front.joined(separator: "\n")) { fields["type"] = kind == .mastersThesis ? "Master's thesis" : "PhD dissertation" }
         if fields["title"] == nil { fields["title"] = fallback.lowercased().hasSuffix(".pdf") ? String(fallback.dropLast(4)) : fallback }
-        return Extraction(fields: fields, truncatedDOI: truncatedDOI)
+        var book: ReferenceBookLookup.Evidence?
+        if fields["doi"] == nil, fields["eprint"] == nil, fields["journal"] == nil, fields["type"] == nil {
+            fields["isbn"] = ReferenceBookLookup.isbn(in: front)
+            book = ReferenceBookLookup.evidence(in: front, title: fields["title"] ?? "")
+            fields["edition"] = book?.edition
+        }
+        return Extraction(fields: fields, truncatedDOI: truncatedDOI, book: book)
     }
 
     private static func joiningDOILines(in source: String) -> String {

@@ -154,14 +154,22 @@ final class ReaderZoom: ObservableObject {
 struct ReaderZoomControls: View {
     @ObservedObject var zoom: ReaderZoom
     var text = false
+    var zoomCommandsInMenu = false
     var body: some View {
         HStack(spacing: 0) {
             Button { zoom.step(-1) } label: { SymbolIcon(systemName: "minus").frame(width: RemileControl.toolHit, height: RemileControl.toolHit).contentShape(Rectangle()) }
                 .remileHelp("Zoom out 10 percentage points (⌘−: fine)").accessibilityLabel("Zoom out")
             Menu {
                 ReaderZoomMenuItems(zoom: zoom, text: text)
-            } label: { Text(zoom.label).monospacedDigit().frame(width: 70, height: 32) }
-                .menuStyle(.borderlessButton).tint(RemileStyle.ink).fixedSize().remileHelp("Zoom percentage and fit options")
+            } label: {
+                Text(zoom.label).monospacedDigit().frame(width: 70, height: RemileControl.toolHit)
+                    .overlay(alignment: .trailing) {
+                        SymbolIcon(systemName: "chevron.down", slot: 12, pointSize: 8)
+                            .padding(.trailing, 4).accessibilityHidden(true)
+                    }
+            }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).tint(RemileStyle.ink)
+                .fixedSize().remileHelp("Zoom percentage and fit options")
             Button { zoom.step(1) } label: { SymbolIcon(systemName: "plus").frame(width: RemileControl.toolHit, height: RemileControl.toolHit).contentShape(Rectangle()) }
                 .remileHelp("Zoom in 10 percentage points (⌘+: fine)").accessibilityLabel("Zoom in")
             Button {
@@ -172,11 +180,13 @@ struct ReaderZoomControls: View {
         }.buttonStyle(RemileToolStyle()).font(RemileType.control).tint(.primary).fixedSize()
             .accessibilityElement(children: .contain)
             .background {
-                Group {
-                    Button("") { zoom.step(-1, fine: true) }.keyboardShortcut("-")
-                    Button("") { zoom.step(1, fine: true) }.keyboardShortcut("+")
-                    Button("") { zoom.step(1, fine: true) }.keyboardShortcut("=")
-                }.hidden().allowsHitTesting(false).accessibilityHidden(true)
+                if !zoomCommandsInMenu {
+                    Group {
+                        Button("") { zoom.step(-1, fine: true) }.keyboardShortcut("-")
+                        Button("") { zoom.step(1, fine: true) }.keyboardShortcut("+")
+                        Button("") { zoom.step(1, fine: true) }.keyboardShortcut("=")
+                    }.hidden().allowsHitTesting(false).accessibilityHidden(true)
+                }
             }
             .padding(.horizontal, 2)
             .foregroundStyle(.primary)

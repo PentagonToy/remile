@@ -46,6 +46,7 @@ struct ReferenceWorkspace: View {
         @Published var connectingLibrary: ReferenceLibrary?
     }
     @FocusState private var namingLibrary: Bool
+    @FocusState private var referenceListFocused: Bool
     @AppStorage(ReferenceColumnWidths.preference) private var savedWidths = "{}"
     @AppStorage(ReferenceColumn.preference) private var columnSource = ReferenceColumn.defaults
     @AppStorage("reference.libraryExpanded") private var libraryExpanded = true
@@ -430,6 +431,15 @@ struct ReferenceWorkspace: View {
                 ScrollViewReader { scroll in
                     ScrollView { LazyVStack(alignment: .leading, spacing: 2) { ForEach(model.items) { record in row(record, widths: fitted).id(record.id) } }.padding(10).scrollContentGutter() }
                         .onAppear { if let id = model.selected { scroll.scrollTo(id) } }
+                        .focusable()
+                        .focused($referenceListFocused)
+                        .focusEffectDisabled()
+                        .accessibilityLabel("Reference list")
+                        .onKeyPress(keys: [.upArrow, .downArrow], phases: [.down, .repeat]) { press in
+                            guard press.modifiers.isEmpty, let id = model.moveSelection(down: press.key == .downArrow) else { return .ignored }
+                            scroll.scrollTo(id)
+                            return .handled
+                        }
                 }
             }
             }.frame(width: max(geometry.size.width, titleWidth + others + overhead), height: geometry.size.height)
@@ -442,7 +452,11 @@ struct ReferenceWorkspace: View {
             }
     }
     private func row(_ record: ReferenceRecord, widths: [String: Double]) -> some View {
-        Button { let flags = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags; model.select(record.id, extending: flags.contains(.command), range: flags.contains(.shift)) } label: {
+        Button {
+            let flags = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
+            model.select(record.id, extending: flags.contains(.command), range: flags.contains(.shift))
+            referenceListFocused = true
+        } label: {
             HStack(spacing: Self.columnSpacing) {
                 ReferenceKindIcon(kind: .classify(record), hasAttachment: !record.attachments.isEmpty).frame(width: 22)
                 columnCells(record, widths: widths)

@@ -25,16 +25,27 @@ enum ReferencePaperLookup {
         }
         return result
     }
-    static func metadata(for record: ReferenceRecord) async throws -> ReferenceRecord {
-        try await pdfMetadata(record, deadline: Date().addingTimeInterval(50))
+    static func metadata(for record: ReferenceRecord, repository: ReferenceRepository? = nil) async throws -> ReferenceRecord {
+        let local = try repository.flatMap { try ReferenceBookLookup.localEvidence(record, repository: $0) }
+        var candidate = record
+        candidate.fields["isbn"] = record.fields["isbn"] ?? local?.fields["isbn"]
+        candidate.fields["edition"] = record.fields["edition"] ?? local?.fields["edition"]
+        return try await pdfMetadata(candidate, book: local?.book, deadline: Date().addingTimeInterval(50))
     }
     static func pdfMetadata(_ record: ReferenceRecord, deadline: Date) async throws -> ReferenceRecord {
+        try await pdfMetadata(record, book: nil, deadline: deadline)
+    }
+    static func pdfMetadata(_ record: ReferenceRecord, book: ReferenceBookLookup.Evidence?, deadline: Date) async throws -> ReferenceRecord {
         if let id = ReferenceRecognition.archiveID(record) {
             try await ReferenceArchivePacing.shared.wait()
             var url = URLComponents(string: "https://export.arxiv.org/api/query")!
             url.queryItems = [URLQueryItem(name: "id_list", value: id)]
             let data = try await request(url.url!, limit: 200_000, accept: "application/atom+xml", deadline: deadline)
             return try ReferenceArxiv.parse(data, expectedID: id)
+        }
+        if let result = try await ReferenceBookLookup.metadata(record, evidence: book, deadline: deadline) { return result }
+        if ReferenceBookLookup.canLookUp(record), book != nil || ReferenceBookLookup.isbn(record.fields["isbn"] ?? "") != nil {
+            throw ReferenceFailure("No unique book edition matched the PDF.")
         }
         let doi = ReferenceDuplicates.normaliseDOI(record.fields["doi"] ?? "")
         let papers = try await search(doi.hasPrefix("10.") ? doi : record.title, deadline: deadline)
@@ -44,6 +55,10 @@ enum ReferencePaperLookup {
             return try await fillingAbstract(paper.record, deadline: deadline)
         }
         return paper.record
+    }
+    static func bookData(_ url: URL, deadline: Date) async throws -> Data {
+        try await ReferencePDFPacing.shared.wait(url.host ?? "")
+        return try await request(url, limit: 500_000, accept: "application/json", deadline: min(deadline, Date().addingTimeInterval(4)))
     }
     static func fillingAbstract(_ record: ReferenceRecord, deadline: Date, load: @escaping @Sendable (String, Date) async throws -> Data = { doi, deadline in try await openAccessData(doi: doi, deadline: deadline, abstractOnly: true) }) async throws -> ReferenceRecord {
         guard (record.fields["abstract"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return record }

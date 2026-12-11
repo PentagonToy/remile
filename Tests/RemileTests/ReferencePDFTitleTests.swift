@@ -9,6 +9,81 @@ final class ReferencePDFTitleTests: XCTestCase {
     private let productionTitle = "ef0c03685 1..66"
     private let articleTitle = "A synthetic study of reacting flows"
 
+    func testBookEvidenceReadsFrontMatterAndDoesNotGuessDamagedISBN() throws {
+        let title = "Theoretical and Numerical Combustion"
+        let pdf = try makePDF(infoTitle: title, body: ["Theoretical and", "Numerical Combustion",
+            "Second Edition", "Thierry Poinsot", "Denis Veynante", "[SBN: 1-9302 [7- [0-2"])
+        let extraction = ReferencePDFMetadata.extract(pdf, fallback: "scan")
+        XCTAssertNil(extraction.fields["isbn"])
+        XCTAssertEqual(extraction.fields["edition"], "2")
+        XCTAssertTrue(try XCTUnwrap(extraction.book).matches(["Thierry Poinsot", "Denis Veynante"]))
+        XCTAssertFalse(try XCTUnwrap(extraction.book).matches(["Another Author"]))
+        XCTAssertEqual(ReferenceBookLookup.isbn(in: ["ISBN-10: 1-930217-10-2\nISBN-13: 978-1-930217-10-2"]), "9781930217102")
+        XCTAssertNil(ReferenceBookLookup.isbn(in: ["ISBN: 9781930217103"]))
+        XCTAssertNil(ReferenceBookLookup.isbn(in: ["ISBN: 9781930217102\nISBN: 9782746639904"]))
+        XCTAssertNil(ReferenceBookLookup.isbn(in: ["Abstract\nThis is an article.", "ISBN: 9781930217102"]))
+    }
+
+    func testBookLookupConfirmsEditionAcrossWorkAndISBNRecords() async throws {
+        let title = "Theoretical and Numerical Combustion"
+        let evidence = try XCTUnwrap(ReferenceBookLookup.evidence(in: [title + "\nSecond Edition\nThierry Poinsot\nDenis Veynante"], title: title))
+        let draft = ReferenceRecord(fields: ["title": title, "edition": "2"])
+        let deadline = Date().addingTimeInterval(6)
+        let result = try await ReferenceBookLookup.metadata(draft, evidence: evidence, deadline: deadline) { url, _ in
+            let json: String
+            switch url.path {
+            case "/search.json":
+                json = #"""
+                {"docs":[
+                {"title":"Theoretical and numerical combustion","key":"/works/OL1W","author_name":["Thierry Poinsot","Denis Veynante"],"author_key":["OL1A","OL2A"]},
+                {"title":"Theoretical and numerical combustion","key":"/works/OL2W","author_name":["Thierry Poinsot"],"author_key":["OL1A"]}
+                ]}
+                """#
+            case "/works/OL1W/editions.json":
+                json = #"""
+                {"entries":[
+                {"title":"Theoretical and Numerical Combustion","edition_name":"3rd ed.","isbn_13":["9782746639904"],"authors":[{"key":"/authors/OL1A"},{"key":"/authors/OL2A"}]},
+                {"title":"Theoretical and Numerical Combustion, Second Edition","edition_name":"2 edition","isbn_13":["9781930217102"],"authors":[{"key":"/authors/OL1A"},{"key":"/authors/OL2A"}]},
+                {"title":"Theoretical and Numerical Combustion","edition_name":"2nd ed.","isbn_10":["1930217102"],"authors":[{"key":"/authors/OL1A"},{"key":"/authors/OL2A"}]}
+                ]}
+                """#
+            case "/api/books":
+                XCTAssertTrue(url.absoluteString.contains("9781930217102"))
+                json = #"""
+                {"ISBN:9781930217102":{"title":"Theoretical and numerical combustion","identifiers":{"isbn_10":["1930217102"]},
+                "authors":[{"name":"Thierry Poinsot"},{"name":"Denis Veynante"}],"publishers":[{"name":"Edwards"}],"publish_date":"2005"}}
+                """#
+            default:
+                XCTFail("Unexpected bibliographic request: \(url)")
+                json = "{}"
+            }
+            return Data(json.utf8)
+        }
+        let book = try ReferenceRecognition.merged(draft, with: XCTUnwrap(result))
+        XCTAssertEqual(book.type, "book")
+        XCTAssertEqual(book.fields["year"], "2005")
+        XCTAssertEqual(book.fields["edition"], "2")
+        XCTAssertEqual(book.fields["isbn"], "9781930217102")
+        XCTAssertThrowsError(try ReferenceRecognition.merged(ReferenceRecord(fields: ["title": title, "edition": "3"]), with: book))
+    }
+
+    func testBookISBNLookupFallsBackToCrossrefAndRejectsChapters() async throws {
+        let draft = ReferenceRecord(fields: ["title": "Theoretical and Numerical Combustion", "isbn": "1930217102"])
+        let result = try await ReferenceBookLookup.metadata(draft, evidence: nil, deadline: Date().addingTimeInterval(6)) { url, _ in
+            if url.host == "openlibrary.org" { return Data("{}".utf8) }
+            XCTAssertEqual(url.host, "api.crossref.org")
+            return Data(#"""
+            {"message":{"items":[
+                {"title":["A chapter"],"type":"book-chapter","ISBN":["9781930217102"]},
+                {"title":["Another book"],"type":"book","ISBN":["9782746639904"]},
+                {"title":["Theoretical and Numerical Combustion"],"type":"monograph","ISBN":["9781930217102"]}
+            ]}}
+            """#.utf8)
+        }
+        XCTAssertEqual(result?.type, "book")
+        XCTAssertEqual(result?.title, draft.title)
+    }
+
     @MainActor func testImportAssignsKeyAfterRecognitionAndKeepsExistingKeys() async throws {
         let defaults = UserDefaults.standard
         let domain = defaults.volatileDomain(forName: UserDefaults.argumentDomain)

@@ -7,6 +7,13 @@ enum ReferenceRecognition {
     struct PreparedPDF: Sendable {
         let digest: String
         let draft: ReferenceRecord
+        let book: ReferenceBookLookup.Evidence?
+
+        init(digest: String, draft: ReferenceRecord, book: ReferenceBookLookup.Evidence? = nil) {
+            self.digest = digest
+            self.draft = draft
+            self.book = book
+        }
     }
 
     actor Receipt {
@@ -18,7 +25,8 @@ enum ReferenceRecognition {
         func read() -> [ReferenceRecord] { saved }
     }
     static func eligible(_ record: ReferenceRecord) -> Bool {
-        record.trashed == nil && (identifier(record) || (!ReferencePDFMetadata.placeholderTitle(record.title) && record.title != "Untitled reference" && record.title.count >= 20 && record.title.count <= 500))
+        let minimum = ReferenceBookLookup.canLookUp(record) && record.fields["edition"] != nil ? 8 : 20
+        return record.trashed == nil && (identifier(record) || (!ReferencePDFMetadata.placeholderTitle(record.title) && record.title != "Untitled reference" && record.title.count >= minimum && record.title.count <= 500))
     }
     static func automaticEligible(_ record: ReferenceRecord) -> Bool {
         !record.attachments.isEmpty && needsAutomaticMetadata(record)
@@ -29,10 +37,12 @@ enum ReferenceRecognition {
         let needsMetadata = record.contributors.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || record.year.isEmpty || pendingPaper || invalidTitle
             || ReferencePDFMetadata.unreliableAuthor(record.authors, title: record.title)
         let exactTitleCandidate = pendingPaper && record.title.split(whereSeparator: \.isWhitespace).count >= 3
-        return eligible(record) && needsMetadata && (identifier(record) || exactTitleCandidate)
+        return eligible(record) && needsMetadata && (identifier(record) || exactTitleCandidate
+            || (ReferenceBookLookup.canLookUp(record) && record.fields["edition"] != nil))
     }
     private static func identifier(_ record: ReferenceRecord) -> Bool {
         archiveID(record) != nil || ReferenceDuplicates.normaliseDOI(record.fields["doi"] ?? "").hasPrefix("10.")
+            || (ReferenceBookLookup.canLookUp(record) && ReferenceBookLookup.isbn(record.fields["isbn"] ?? "") != nil)
     }
     static func archiveID(_ record: ReferenceRecord) -> String? {
         ReferencePDFMetadata.arxivID(in: "arXiv:" + (record.fields["eprint"] ?? "") + " " + record.title + " " + (record.fields["url"] ?? ""))
@@ -45,6 +55,8 @@ enum ReferenceRecognition {
             let doi = ReferenceDuplicates.normaliseDOI(local.fields["doi"] ?? "")
             if !doi.isEmpty {
                 guard doi == ReferenceDuplicates.normaliseDOI(fetched.fields["doi"] ?? "") else { throw ReferenceFailure("The DOI record did not match this paper.") }
+            } else if fetched.type == "book" || (ReferenceBookLookup.canLookUp(local) && ReferenceBookLookup.isbn(local.fields["isbn"] ?? "") != nil) {
+                guard ReferenceBookLookup.canLookUp(local), ReferenceBookLookup.sameEdition(local, fetched) else { throw ReferenceFailure("The book edition did not match this reference.") }
             } else {
                 guard ReferencePaperLookup.matches(local, fields: fetched.fields) else { throw ReferenceFailure("The title did not match this paper.") }
             }
@@ -74,9 +86,10 @@ enum ReferenceRecognition {
         }
         return next
     }
-    static func enrich(_ records: [ReferenceRecord], repository: ReferenceRepository, lookup: @escaping @Sendable (ReferenceRecord) async throws -> ReferenceRecord = ReferencePaperLookup.metadata, onFailure: @escaping @Sendable (String) async -> Void = { _ in }) async -> [ReferenceRecord] {
+    static func enrich(_ records: [ReferenceRecord], repository: ReferenceRepository, lookup: (@Sendable (ReferenceRecord) async throws -> ReferenceRecord)? = nil, onFailure: @escaping @Sendable (String) async -> Void = { _ in }) async -> [ReferenceRecord] {
         guard !NetworkAccess.offline else { return records }
-        let work = Task { await process(records, repository: repository, lookup: lookup, onFailure: onFailure) }
+        let load = lookup ?? { try await ReferencePaperLookup.metadata(for: $0, repository: repository) }
+        let work = Task { await process(records, repository: repository, lookup: load, onFailure: onFailure) }
         guard let lease = try? NetworkAccess.gate.watch({ work.cancel() }) else { work.cancel(); return records }
         defer { NetworkAccess.gate.release(lease) }
         return await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
@@ -88,7 +101,7 @@ enum ReferenceRecognition {
             guard !NetworkAccess.offline, !Task.isCancelled else { break }
             do {
                 let doi = ReferenceDuplicates.normaliseDOI(record.fields["doi"] ?? "")
-                let key = archiveID(record).map { "arxiv:" + $0 } ?? (doi.hasPrefix("10.") ? "doi:" + doi : "title:" + record.title.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX")))
+                let key = archiveID(record).map { "arxiv:" + $0 } ?? (doi.hasPrefix("10.") ? "doi:" + doi : record.id.uuidString)
                 if attempted.contains(key), cache[key] == nil { continue }
                 attempted.insert(key)
                 let fetched: ReferenceRecord
@@ -121,14 +134,15 @@ enum ReferenceRecognition {
             let draft = prepared.draft
             metadata[url] = prepared
             guard needsAutomaticMetadata(draft) else { continue }
-            let identifier = archiveID(draft).map { "arxiv:" + $0 } ?? ReferenceDuplicates.normaliseDOI(draft.fields["doi"] ?? "")
+            let doi = ReferenceDuplicates.normaliseDOI(draft.fields["doi"] ?? "")
+            let identifier = archiveID(draft).map { "arxiv:" + $0 } ?? (doi.hasPrefix("10.") ? doi : url.absoluteString)
             do {
                 let result: ReferenceRecord
                 if let cached = fetched[identifier] { result = cached }
                 else {
                     guard attempted.insert(identifier).inserted else { continue }
                     if let lookup { result = try await lookup(draft) }
-                    else { result = try await ReferencePaperLookup.pdfMetadata(draft, deadline: deadline) }
+                    else { result = try await ReferencePaperLookup.pdfMetadata(draft, book: prepared.book, deadline: deadline) }
                     fetched[identifier] = result
                 }
                 try Task.checkCancellation()
@@ -155,10 +169,11 @@ enum ReferenceRecognition {
                   let bytes = try? Data(contentsOf: url, options: .mappedIfSafe), bytes.count <= 200_000_000,
                   let pdf = PDFDocument(data: bytes), !pdf.isLocked, pdf.pageCount > 0 else { return nil }
             var draft = ReferenceRecord()
-            draft.fields = ReferencePDFMetadata.fields(pdf, fallback: url.deletingPathExtension().lastPathComponent)
+            let extraction = ReferencePDFMetadata.extract(pdf, fallback: url.deletingPathExtension().lastPathComponent)
+            draft.fields = extraction.fields
             if draft.fields["entrysubtype"] == "preprint" { draft.type = "misc" }
             let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
-            return PreparedPDF(digest: digest, draft: draft)
+            return PreparedPDF(digest: digest, draft: draft, book: extraction.book)
         }
     }
 }

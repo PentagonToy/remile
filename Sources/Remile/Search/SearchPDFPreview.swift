@@ -225,7 +225,7 @@ struct SearchPDFPreview: View {
                         }.fixedSize()
                     }
                     HStack(spacing: 12) {
-                        ReaderZoomControls(zoom: zoom)
+                        ReaderZoomControls(zoom: zoom, zoomCommandsInMenu: true)
                         Spacer(minLength: 0)
                         if model.protection.requiresConsent { PDFProtectionButton(protection: model.protection, unlock: model.requestEditingUnlock) }
                         if model.hasPendingEdits {
@@ -253,6 +253,8 @@ struct SearchPDFPreview: View {
                 }
             } else { RemileEmptyState(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Search your library" : "Select a result", systemImage: "doc.text.magnifyingglass").frame(maxWidth: .infinity, maxHeight: .infinity) }
         }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .focusedSceneValue(\.searchPDFZoom, hit != nil && model.document != nil && !model.loading
+                ? { zoom.step($0, fine: true) } : nil)
             .task(id: DocumentRequest(hitID: hit?.id, revision: revision)) { model.show(hit, revision: revision) }
             .onDisappear { model.close() }
             .modifier(SelectionTranslationModifier(request: $presentation.translation))

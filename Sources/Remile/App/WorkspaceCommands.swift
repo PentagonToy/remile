@@ -14,7 +14,12 @@ struct WorkspaceActions {
 }
 private struct WorkspaceActionsKey: FocusedValueKey { typealias Value = WorkspaceActions }
 private struct PDFSlideActionKey: FocusedValueKey { typealias Value = () -> Void }
+private struct SearchPDFZoomKey: FocusedValueKey { typealias Value = (CGFloat) -> Void }
 extension FocusedValues {
+    var searchPDFZoom: ((CGFloat) -> Void)? {
+        get { self[SearchPDFZoomKey.self] }
+        set { self[SearchPDFZoomKey.self] = newValue }
+    }
     var pdfSlideAction: (() -> Void)? {
         get { self[PDFSlideActionKey.self] }
         set { self[PDFSlideActionKey.self] = newValue }
@@ -27,9 +32,14 @@ extension FocusedValues {
 struct WorkspaceCommands: Commands {
     @FocusedValue(\.workspaceActions) private var actions
     @FocusedValue(\.pdfSlideAction) private var slideAction
+    @FocusedValue(\.searchPDFZoom) private var searchPDFZoom
     var body: some Commands {
         CommandGroup(after: .toolbar) {
             Button("Slide View") { slideAction?() }.disabled(slideAction == nil)
+            if let searchPDFZoom {
+                Button("Zoom In") { searchPDFZoom(1) }.keyboardShortcut("+")
+                Button("Zoom Out") { searchPDFZoom(-1) }.keyboardShortcut("-")
+            }
         }
         CommandGroup(after: .textEditing) {
             Menu("Find") {

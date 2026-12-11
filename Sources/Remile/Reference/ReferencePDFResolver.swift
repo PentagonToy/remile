@@ -267,7 +267,7 @@ enum ReferencePDFTransfer {
     }
 }
 
-private actor ReferencePDFPacing {
+actor ReferencePDFPacing {
     static let shared = ReferencePDFPacing()
     private var next: [String: Date] = [:]
     func wait(_ host: String) async throws {

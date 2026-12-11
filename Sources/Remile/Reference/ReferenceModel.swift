@@ -26,7 +26,8 @@ import UniformTypeIdentifiers
     private var networkObserver: NSObjectProtocol?
     private let customRecognitionLookup: (@Sendable (ReferenceRecord) async throws -> ReferenceRecord)?
     var recognitionLookup: @Sendable (ReferenceRecord) async throws -> ReferenceRecord {
-        customRecognitionLookup ?? { try await ReferencePaperLookup.metadata(for: $0) }
+        let repository = repository
+        return customRecognitionLookup ?? { try await ReferencePaperLookup.metadata(for: $0, repository: repository) }
     }
     private var reloadRequested = false
     private var pendingEdits: [() -> Void] = []
@@ -104,6 +105,16 @@ import UniformTypeIdentifiers
         return result
     }
     var selection: ReferenceRecord? { items.first { $0.id == selected } }
+    func moveSelection(down: Bool) -> UUID? {
+        guard !busy else { return nil }
+        let visible = items
+        guard !visible.isEmpty else { return nil }
+        let current = visible.firstIndex { $0.id == selected }
+        let next = current.map { $0 + (down ? 1 : -1) } ?? (down ? 0 : visible.count - 1)
+        let id = visible[min(max(next, 0), visible.count - 1)].id
+        if selected != id { select(id, extending: false, range: false) }
+        return id
+    }
     func selectLibrary(_ id: UUID, trash: Bool = false) { selectedLibrary = id; showingTrash = trash; selected = items.first?.id; selectedIDs = Set([selected].compactMap { $0 }) }
     func select(_ id: UUID, extending: Bool, range: Bool) {
         if range, let anchor = selected, let start = items.firstIndex(where: { $0.id == anchor }), let end = items.firstIndex(where: { $0.id == id }) {

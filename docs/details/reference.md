@@ -17,9 +17,11 @@ For an existing entry with one author, **Update metadata…** can recover the re
 | Action | Source | How changes are applied |
 | --- | --- | --- |
 | **Automatic PDF import lookup** | A detected DOI or arXiv ID in an imported PDF that needs metadata. | Check the identifier and apply the citation-key rule to a new reference after filling its fields. Keep an existing reference's key. |
-| **Update metadata…** | Attached PDFs, then online lookup by DOI, arXiv ID or one exact title match. | Review the changes for one or more selected references, then apply the checked rows together. |
+| **Update metadata…** | Attached PDFs, then online lookup by DOI, arXiv ID, ISBN or title. | Review the changes for one or more selected references, then apply the checked rows together. |
 
 **Update metadata…** reads attached PDFs when offline. Online, remile sends the identifier or title to the lookup service to fill missing fields and abstracts. PDF files stay on this Mac.
+
+For books, remile checks the first three PDF pages for an ISBN. It checks valid ISBNs against Open Library and can also look them up in Crossref. If the ISBN is missing or unreadable, a matching printed title, contributors and edition can identify a book in Open Library. Ambiguous editions are left for review.
 
 When the DOI matches, **Update metadata…** also shows proposed corrections to existing titles, contributors and publication details. These proposals open unchecked. Select the rows you want to apply.
 
