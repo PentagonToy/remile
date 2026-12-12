@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- See day and night lighthouse artwork on Home and workspace sidebars, with a matching Harbour illustration in Reference.
+- See textured day and night lighthouse banners on Home and in workspace sidebars. The longer lighthouse beam moves on Home in dark appearance. Reference uses matching Harbour artwork.
 - Reach recent documents sooner in narrow Home windows, choose Overleaf tags from the top of the library and import files from an empty Reference library.
 - Take a four-step Home tour with fixed controls. Change workspace shortcuts under **Settings → Advanced → Shortcuts**.
 - Use GitHub Copilot inline completion in Writer text, text boxes and table cells. Press Tab to accept one word at a time in Writer, Markdown and LaTeX. Copilot can show up to three words when the suggestion includes an article.
