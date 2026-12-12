@@ -69,7 +69,7 @@ struct HomeWorkspace: View {
                 ExtensionsWorkspace(references: model.references, showReference: { model.showWorkspace(.reference) })
                     .modifier(RemileNavigationContent()).transition(RemileMotion.arrival)
             } else {
-                HomeDashboard(model: model, tour: tour, open: open, copyLocalID: copyLocalID,
+                HomeDashboard(model: model, open: open, copyLocalID: copyLocalID,
                               clearHistory: { clearHistory = true })
                     .modifier(RemileNavigationContent()).transition(RemileMotion.arrival)
             }

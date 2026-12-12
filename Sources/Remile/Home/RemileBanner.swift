@@ -16,9 +16,11 @@ struct RemileWordmark: View {
 }
 
 struct RemileBanner: View {
+    var wordmarkWidth: CGFloat = 112
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            RemileWordmark().accessibilityHidden(true)
+            RemileWordmark(width: wordmarkWidth).accessibilityHidden(true)
             Text(RemileBrand.tagline)
                 .font(.system(size: 16, design: .serif))
                 .foregroundStyle(RemileStyle.ink)
@@ -28,16 +30,25 @@ struct RemileBanner: View {
 }
 
 struct HomeLighthouseBanner: View {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+
     var body: some View {
-        GeometryReader { geometry in
-            let wordmarkWidth = min(244, geometry.size.width * 0.4)
-            ZStack {
-                RoundedRectangle(cornerRadius: 3).strokeBorder(.primary.opacity(0.13))
-                RoundedRectangle(cornerRadius: 1).inset(by: 4).strokeBorder(.primary.opacity(0.06))
-                RemileWordmark(width: wordmarkWidth).accessibilityAddTraits(.isHeader)
-                BannerBeacon()
-            }
+        let dark = scheme == .dark
+        let frame = RoundedRectangle(cornerRadius: RemileRadius.card)
+        ZStack(alignment: .leading) {
+            LinearGradient(stops: [
+                .init(color: .clear, location: 0.38),
+                .init(color: dark ? RemileStyle.editorBar : Color(nsColor: RemileStyle.navy).opacity(0.13), location: 1)
+            ], startPoint: .leading, endPoint: .trailing)
+            BannerBeacon()
+            RemileBanner(wordmarkWidth: 128)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.leading, 26)
         }
+        .background(dark ? RemileStyle.background : RemileStyle.surface)
+        .clipShape(frame)
+        .overlay { frame.strokeBorder(RemileStyle.divider(contrast)) }
         .allowsHitTesting(false)
     }
 }

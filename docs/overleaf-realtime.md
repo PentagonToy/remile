@@ -24,7 +24,7 @@ If the connection drops, the project stays open while remile retries. You can co
 
 remile merges independent edits and clear file moves. When text overlaps, remile keeps Overleaf’s text where the edits overlap and saves the full local draft. If a browser edit overlaps a recent upload, remile also saves the version it sent. An edit to a deleted file, a competing move or rewritten Git history can require review. If a file move leaves an empty folder in Overleaf, remove it there after sync. [Overleaf Git limitations](https://docs.overleaf.com/integrations-and-add-ons/git-integration-and-github-synchronization/git-integration/advanced-git-operations#known-limitations)
 
-remile saves a local recovery copy as you type. Quitting normally allows up to five seconds for a final sync. After an interrupted quit or an offline session, reopening recovers the local edits and checks Overleaf when available. [Recovery copies and storage limits](workspace/overleaf.md#recovery-copies)
+remile saves a local recovery copy as you type. Quitting normally allows up to five seconds for a final sync. After an interrupted quit or a dropped connection, reconnect and reopen the project to recover local edits and check for changes on Overleaf. [Recovery copies and storage limits](workspace/overleaf.md#recovery-copies)
 
 If a draft overlaps changes in the cached source or its file has disappeared, remile keeps the draft on this Mac and opens the project for editing. Use **Open recovered drafts…** to review and copy the saved text. Move the recovered copies to another folder before freeing up the project’s local storage.
 

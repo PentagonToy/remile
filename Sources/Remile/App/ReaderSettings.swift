@@ -15,7 +15,7 @@ struct ReaderSettings: View {
     }
 
     private enum AdvancedSection: String, CaseIterable {
-        case interface = "Interface", search = "Search", pdf = "PDF", markdown = "Markdown", latex = "LaTeX"
+        case interface = "Interface", shortcuts = "Shortcuts", search = "Search", pdf = "PDF", markdown = "Markdown", latex = "LaTeX"
     }
 
     @AppStorage("editor.sidebarArtwork") private var sidebarArtwork = true
@@ -114,6 +114,7 @@ struct ReaderSettings: View {
                         Button("Restore Default Preferences…") { confirmsDefaultPreferences = true }
                     }
                 }.formStyle(.grouped).scrollContentBackground(.hidden)
+            case .shortcuts: WorkspaceShortcutSettings()
             case .search: LibrarySearchSettings()
             case .pdf: PDFSettingsForm()
             case .markdown: MarkdownSettingsForm()

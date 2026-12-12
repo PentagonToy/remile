@@ -16,6 +16,7 @@ enum PortableSettings {
     struct Snapshot: Codable { var format = 1; var application = "remile"; var preferences: [String: Value] }
     static let defaults: [String: Value] = [
         "reader.appearance": .string("System"), "appearance.animations": .bool(true), "editor.sidebarArtwork": .bool(true),
+        WorkspaceShortcuts.preference: .string("{}"),
         "reader.markdownZoom": .number(100), "pdf.defaultPaperSize": .string("A4"), "pdf.defaultLandscape": .bool(false),
         HighlightColor.preference: .string(HighlightColor.yellow.rawValue),
         "markdown.fontSize": .number(18), "markdown.spellcheck": .bool(true), "markdown.lineNumbers": .bool(true), "latex.lineNumbers": .bool(true),
@@ -50,6 +51,9 @@ enum PortableSettings {
         }
         if case .string(let rule) = snapshot.preferences[ReferenceKeyRule.preference], !ReferenceKeyRule.allCases.contains(where: { $0.rawValue == rule }) { throw Failure("Choose a supported citation key format.") }
         if case .string(let appearance) = snapshot.preferences["reader.appearance"], !["System", "Light", "Dark"].contains(appearance) { throw Failure("Choose a supported theme.") }
+        if case .string(let shortcuts) = snapshot.preferences[WorkspaceShortcuts.preference], WorkspaceShortcuts(encoded: shortcuts) == nil {
+            throw Failure("Choose supported workspace shortcuts without conflicts.")
+        }
         if case .string(let colour) = snapshot.preferences[HighlightColor.preference], !HighlightColor.markupColors.contains(where: { $0.rawValue == colour }) { throw Failure("Choose a supported highlight colour.") }
         if case .number(let size) = snapshot.preferences["markdown.fontSize"], !(11...40).contains(size) { throw Failure("Choose a readable Markdown font size.") }
         if case .number(let size) = snapshot.preferences["latex.fontSize"], !(11...40).contains(size) { throw Failure("Choose a readable LaTeX font size.") }

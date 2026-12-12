@@ -35,6 +35,19 @@ struct TourFixture: View {
             .padding(24).frame(width: 800, height: 700).modifier(WelcomeTour(enabled: true, openGuide: {}, progress: progress))
     }
 }
+@MainActor private func pressTourButton(in host: NSView, window: NSWindow, next: Bool) async throws {
+    let point = NSPoint(x: host.bounds.midX + (next ? 144 : -144),
+                        y: host.isFlipped ? host.bounds.height - 54 : 54)
+    let location = host.convert(point, to: nil)
+    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+        let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
+                                       timestamp: ProcessInfo.processInfo.systemUptime,
+                                       windowNumber: window.windowNumber, context: nil,
+                                       eventNumber: 0, clickCount: 1, pressure: 1)!
+        window.sendEvent(event)
+    }
+    try await Task.sleep(for: .milliseconds(45))
+}
 @MainActor final class NavigationProbe: ObservableObject {
     @Published var page = false
     @Published var disclosure = false
@@ -117,26 +130,28 @@ Task { @MainActor in
         check(presentation.mounted && presentation.visible, "Reopening cancels stale hide completion during rapid toggles")
         presentation.setShown(false, animated: false)
         check(!presentation.mounted, "Disabled motion closes without a delayed document resize")
-        let tour = WelcomeTourProgress(); tour.replay = true
-        let tourHost = NSHostingView(rootView: TourFixture(progress: tour))
-        window.setContentSize(.init(width: 800, height: 700)); window.contentView = tourHost; tourHost.frame = .init(x: 0, y: 0, width: 800, height: 700)
-        tourHost.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(40))
-        let start = ContinuousClock.now
-        tour.step = 1
-        tourHost.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(50))
-        check(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || tour.transitioning, "Tour ignores repeated Next presses while animation is enabled")
-        while tour.transitioning { try await Task.sleep(for: .milliseconds(20)) }
-        let elapsed = start.duration(to: .now).components
-        let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
-        check(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || seconds >= 0.55, "Tour gives each animated transition at least 600 ms of room")
-        preferences[AnimationPolicy.preference] = false
-        defaults.setVolatileDomain(preferences, forName: UserDefaults.argumentDomain)
-        let quiet = WelcomeTourProgress(); quiet.replay = true
-        let quietHost = NSHostingView(rootView: TourFixture(progress: quiet))
-        window.contentView = quietHost; quietHost.frame = tourHost.frame; quietHost.layoutSubtreeIfNeeded()
-        quiet.step = 1; try await Task.sleep(for: .milliseconds(50))
-        check(!quiet.transitioning, "Disabled animations do not impose an artificial navigation delay")
-        let report: [String: Any] = ["checks": checks, "canvasInstances": probe.makes, "distinctWidths": Array(Set(probe.widths)).sorted(), "cacheBytes": cache.bytes, "cacheItems": cache.count, "tourTransitionSeconds": seconds]
+        let suiteName = "remile.reader-performance.tour." + UUID().uuidString
+        let tourDefaults = UserDefaults(suiteName: suiteName)!
+        defer { tourDefaults.removePersistentDomain(forName: suiteName) }
+        for animated in [true, false] {
+            tourDefaults.set(animated, forKey: AnimationPolicy.preference)
+            let tour = WelcomeTourProgress()
+            tour.replay = true
+            let tourHost = NSHostingView(rootView: TourFixture(progress: tour).defaultAppStorage(tourDefaults))
+            window.setContentSize(.init(width: 800, height: 700))
+            window.contentView = tourHost
+            tourHost.frame = .init(x: 0, y: 0, width: 800, height: 700)
+            window.makeKeyAndOrderFront(nil)
+            tourHost.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(120))
+            for expected in [1, 2] {
+                try await pressTourButton(in: tourHost, window: window, next: true)
+                check(tour.step == expected, "Tour accepts consecutive Next presses with animations \(animated ? "on" : "off")")
+            }
+            try await pressTourButton(in: tourHost, window: window, next: false)
+            check(tour.step == 1, "Tour accepts Back immediately after Next with animations \(animated ? "on" : "off")")
+        }
+        let report: [String: Any] = ["checks": checks, "canvasInstances": probe.makes, "distinctWidths": Array(Set(probe.widths)).sorted(), "cacheBytes": cache.bytes, "cacheItems": cache.count]
         try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: output.appendingPathComponent("results.json"))
         window.orderOut(nil)
         print("Passed \(checks) reader performance checks"); exit(0)

@@ -13,9 +13,15 @@ struct WorkspaceActions {
     var previousTab: (() -> Void)? = nil
 }
 private struct WorkspaceActionsKey: FocusedValueKey { typealias Value = WorkspaceActions }
+private struct WorkspaceHomeKey: FocusedValueKey { typealias Value = HomeModel }
 private struct PDFSlideActionKey: FocusedValueKey { typealias Value = () -> Void }
 private struct SearchPDFZoomKey: FocusedValueKey { typealias Value = (CGFloat) -> Void }
 extension FocusedValues {
+    var workspaceHome: HomeModel? {
+        get { self[WorkspaceHomeKey.self] }
+        set { self[WorkspaceHomeKey.self] = newValue }
+    }
+
     var searchPDFZoom: ((CGFloat) -> Void)? {
         get { self[SearchPDFZoomKey.self] }
         set { self[SearchPDFZoomKey.self] = newValue }
@@ -31,6 +37,7 @@ extension FocusedValues {
 }
 struct WorkspaceCommands: Commands {
     @FocusedValue(\.workspaceActions) private var actions
+    @FocusedValue(\.workspaceHome) private var home
     @FocusedValue(\.pdfSlideAction) private var slideAction
     @FocusedValue(\.searchPDFZoom) private var searchPDFZoom
     var body: some Commands {
@@ -52,6 +59,8 @@ struct WorkspaceCommands: Commands {
             Button("Complete Command") { actions?.complete?() }.keyboardShortcut(.escape, modifiers: .option).disabled(actions?.complete == nil)
         }
         CommandMenu("Workspace") {
+            if let home { WorkspaceDestinationCommands(home: home) }
+            Divider()
             Button("Next Source Tab") { actions?.nextTab?() }.keyboardShortcut(.tab, modifiers: .control).disabled(actions?.nextTab == nil)
             Button("Previous Source Tab") { actions?.previousTab?() }.keyboardShortcut(.tab, modifiers: [.control, .shift]).disabled(actions?.previousTab == nil)
             Divider()
@@ -60,6 +69,43 @@ struct WorkspaceCommands: Commands {
             Divider()
             Button("Restore Panes") { actions?.restorePanes?() }.disabled(actions?.restorePanes == nil)
             Button("Show Logs or PDF") { actions?.logs?() }.disabled(actions?.logs == nil)
+        }
+    }
+}
+
+/// Keep menu availability in sync with open documents in the focused window.
+private struct WorkspaceDestinationCommands: View {
+    @ObservedObject var home: HomeModel
+    @ObservedObject private var reader: ReadingSession
+    @ObservedObject private var libraryReader: ReadingSession
+    @AppStorage(WorkspaceShortcuts.preference) private var savedShortcuts = "{}"
+
+    init(home: HomeModel) {
+        self.home = home
+        reader = home.reader
+        libraryReader = home.libraryReader
+    }
+
+    var body: some View {
+        let shortcuts = WorkspaceShortcuts(encoded: savedShortcuts) ?? WorkspaceShortcuts()
+        ForEach(WorkspaceDestination.allCases) { destination in
+            if destination == .editor { Divider() }
+            Button(destination.title) { activate(destination) }
+                .keyboardShortcut(shortcuts[destination].shortcut)
+                .disabled((destination == .editor && !home.hasEditor)
+                          || (destination == .libraryDocument && libraryReader.url == nil))
+        }
+    }
+
+    private func activate(_ destination: WorkspaceDestination) {
+        switch destination {
+        case .home: home.showWorkspace(.home)
+        case .search: home.showWorkspace(.search)
+        case .reference: home.showWorkspace(.reference)
+        case .overleaf: home.showOverleaf()
+        case .extensions: home.showWorkspace(.extensions)
+        case .editor: home.resumeEditor()
+        case .libraryDocument: home.resumeLibraryDocument()
         }
     }
 }

@@ -402,50 +402,65 @@ struct ReferenceWorkspace: View {
         return model.hasPendingTrashCleanup ? "PDFs awaiting cleanup" : "Trash is empty"
     }
 
+    private var emptyReferenceList: some View {
+        let searching = !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return VStack(spacing: 12) {
+            SymbolIcon(systemName: searching ? "magnifyingglass" : model.showingTrash ? "trash" : "books.vertical",
+                       slot: RemileSymbol.emptySlot, pointSize: RemileSymbol.emptySize)
+                .foregroundStyle(RemileStyle.accent).accessibilityHidden(true)
+            Text(searching ? "No matching references" : emptyReferenceTitle).font(RemileType.heading)
+            if !model.showingTrash && !searching {
+                if model.repository.isReadOnly {
+                    Text("Enable editing to add references.").font(RemileType.callout).foregroundStyle(.secondary)
+                } else {
+                    Button { model.chooseFiles() } label: { SymbolLabel("Import files…", systemImage: "folder") }
+                        .buttonStyle(RemileActionStyle(emphasis: .primary)).disabled(model.busy)
+                }
+            }
+        }
+        .multilineTextAlignment(.center).padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
     private var list: some View {
         VStack(spacing: 0) {
             TextField("Find a reference", text: $model.query).textFieldStyle(.roundedBorder).padding(14)
-            GeometryReader { geometry in
-            let visible = ReferenceColumn.visible(columnSource)
-            let fitted = ReferenceColumnWidths.fitted(available: geometry.size.width, columns: visible, saved: state.widths)
-            let others = visible.filter { $0 != .title }.reduce(0.0) { $0 + (fitted[$1.rawValue] ?? $1.width) }
-            let overhead = Double(80 + visible.count * 10)
-            let titleWidth = fitted["title"] ?? 180
-            ScrollView(.horizontal) {
-            VStack(alignment: .leading, spacing: 0) {
-            columns(widths: fitted).font(RemileType.caption).foregroundStyle(RemileStyle.secondaryInk).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.trailing, ScrollContentSpacing.gutter).padding(.bottom, 8)
-            Rectangle().fill(RemileStyle.divider(contrast)).frame(height: 1)
             if model.items.isEmpty {
-                let searching = !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                VStack(spacing: 12) {
-                    SymbolIcon(systemName: searching ? "magnifyingglass" : model.showingTrash ? "trash" : "books.vertical",
-                               slot: RemileSymbol.emptySlot, pointSize: RemileSymbol.emptySize)
-                        .foregroundStyle(RemileStyle.accent).accessibilityHidden(true)
-                    Text(searching ? "No matching references" : emptyReferenceTitle).font(RemileType.heading)
-                    if !model.showingTrash && !searching {
-                        Text(model.repository.isReadOnly ? "Enable editing to add references." : "Drop a PDF or BibTeX file here.")
-                            .font(RemileType.callout).foregroundStyle(.secondary)
-                    }
-                }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
+                emptyReferenceList
             } else {
-                ScrollViewReader { scroll in
-                    ScrollView { LazyVStack(alignment: .leading, spacing: 2) { ForEach(model.items) { record in row(record, widths: fitted).id(record.id) } }.padding(10).scrollContentGutter() }
-                        .onAppear { if let id = model.selected { scroll.scrollTo(id) } }
-                        .focusable()
-                        .focused($referenceListFocused)
-                        .focusEffectDisabled()
-                        .accessibilityLabel("Reference list")
-                        .onKeyPress(keys: [.upArrow, .downArrow], phases: [.down, .repeat]) { press in
-                            let modified = press.modifiers.intersection([.command, .control, .option, .shift])
-                            guard modified.isEmpty, let id = model.moveSelection(down: press.key == .downArrow) else { return .ignored }
-                            scroll.scrollTo(id)
-                            return .handled
-                        }
-                }
+                GeometryReader { geometry in
+                    let visible = ReferenceColumn.visible(columnSource)
+                    let fitted = ReferenceColumnWidths.fitted(available: geometry.size.width, columns: visible, saved: state.widths)
+                    let others = visible.filter { $0 != .title }.reduce(0.0) { $0 + (fitted[$1.rawValue] ?? $1.width) }
+                    let overhead = Double(80 + visible.count * 10)
+                    let titleWidth = fitted["title"] ?? 180
+                    ScrollView(.horizontal) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            columns(widths: fitted).font(RemileType.caption).foregroundStyle(RemileStyle.secondaryInk)
+                                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20)
+                                .padding(.trailing, ScrollContentSpacing.gutter).padding(.bottom, 8)
+                            Rectangle().fill(RemileStyle.divider(contrast)).frame(height: 1)
+                            ScrollViewReader { scroll in
+                                ScrollView {
+                                    LazyVStack(alignment: .leading, spacing: 2) {
+                                        ForEach(model.items) { record in row(record, widths: fitted).id(record.id) }
+                                    }.padding(10).scrollContentGutter()
+                                }
+                                .onAppear { if let id = model.selected { scroll.scrollTo(id) } }
+                                .focusable()
+                                .focused($referenceListFocused)
+                                .focusEffectDisabled()
+                                .accessibilityLabel("Reference list")
+                                .onKeyPress(keys: [.upArrow, .downArrow], phases: [.down, .repeat]) { press in
+                                    let modified = press.modifiers.intersection([.command, .control, .option, .shift])
+                                    guard modified.isEmpty, let id = model.moveSelection(down: press.key == .downArrow) else { return .ignored }
+                                    scroll.scrollTo(id)
+                                    return .handled
+                                }
+                            }
+                        }.frame(width: max(geometry.size.width, titleWidth + others + overhead), height: geometry.size.height)
+                    }
+                }.coordinateSpace(name: "reference.columns")
             }
-            }.frame(width: max(geometry.size.width, titleWidth + others + overhead), height: geometry.size.height)
-            }
-            }.coordinateSpace(name: "reference.columns")
         }.frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
             .overlay(Rectangle().strokeBorder(RemileStyle.accent.opacity(state.dropTarget ? 0.6 : 0), lineWidth: 2).allowsHitTesting(false))
             .onDrop(of: [UTType.fileURL.identifier], isTargeted: $state.dropTarget) { providers in

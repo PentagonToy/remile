@@ -10,6 +10,7 @@ struct OverleafLibraryWorkspace: View {
     let didRemove: (URL) -> Void
     var showsWorkspaceBack = true
     @StateObject private var state = Presentation()
+    @State private var compactTagsPresented = false
     @State private var tagDropTarget: String?
     @State private var draggedProject: ProjectDrag?
     @FocusState private var projectFocus: String?
@@ -219,10 +220,25 @@ struct OverleafLibraryWorkspace: View {
         let request = catalogueRequest
         let folder = tags.first { $0.id == state.selectedTag }
         let title = folder?.tag.name ?? (state.selectedTag == "untagged" ? "Untagged" : nil)
-        return VStack(spacing: 0) {
-            header(folderTitle: title, showingTags: browsingTags).padding(.horizontal, 16).padding(.vertical, 6)
-                .background(RemileStyle.editorBar)
-            ReaderSplit(sizing: .sidebar, minimum: ReaderSidebar.minimum, maximum: ReaderSidebar.maximum, minimumContent: 320, label: "Overleaf tags", paneSurface: RemileStyle.sidebar, pane: { tagList(tags, projects: projects, untaggedCount: untaggedCount, account: account) }, content: { projectList(visible, folders: tags, destination: folder, untaggedCount: untaggedCount, hasProjects: !projects.isEmpty, showFolders: showFolders, account: account) })
+        let filterTitle = title ?? tagOverviewTitle(showingTags: browsingTags)
+        let projectBrowser = projectList(visible, folders: tags, destination: folder, untaggedCount: untaggedCount,
+                                         hasProjects: !projects.isEmpty, showFolders: showFolders, account: account)
+        let navigation = tagList(tags, projects: projects, untaggedCount: untaggedCount, account: account)
+        return GeometryReader { geometry in
+            let compact = geometry.size.width < 680
+            VStack(spacing: 0) {
+                header(folderTitle: title, showingTags: browsingTags, compact: compact)
+                    .padding(.horizontal, 16).padding(.vertical, 6).background(RemileStyle.editorBar)
+                if compact {
+                    compactTagSelector(filterTitle, account: account, navigation: navigation)
+                    projectBrowser
+                } else {
+                    ReaderSplit(sizing: .sidebar, minimum: ReaderSidebar.minimum, maximum: ReaderSidebar.maximum,
+                                minimumContent: 320, label: "Overleaf tags", paneSurface: RemileStyle.sidebar,
+                                pane: { navigation }, content: { projectBrowser })
+                }
+            }
+            .onChange(of: compact) { _, _ in compactTagsPresented = false }
         }.frame(maxWidth: .infinity, maxHeight: .infinity).font(RemileType.control).background(RemileStyle.background)
             .sheet(isPresented: $state.managingAccounts, onDismiss: { state.tokenAccount = nil }) {
                 OverleafAccountManager(library: library, selected: state.tokenAccount ?? account?.id,
@@ -316,8 +332,8 @@ struct OverleafLibraryWorkspace: View {
         state.managingSpace = true
     }
 
-    private func header(folderTitle: String?, showingTags: Bool) -> some View {
-        let heading = folderTitle ?? (showingTags ? "Tags" : "Overleaf library")
+    private func header(folderTitle: String?, showingTags: Bool, compact: Bool) -> some View {
+        let heading = compact ? "Overleaf library" : folderTitle ?? (showingTags ? "Tags" : "Overleaf library")
         return HStack(spacing: RemileControl.spacing) {
             if showsWorkspaceBack || folderTitle != nil {
                 WorkspaceBackButton(title: folderTitle == nil ? "Return to workspace" : "Back to tags") {
@@ -353,6 +369,33 @@ struct OverleafLibraryWorkspace: View {
                     .accessibilityLabel("Add Overleaf projects").remileHelp("Add Overleaf projects")
             }
         }.buttonStyle(RemileToolStyle())
+    }
+
+    private func tagOverviewTitle(showingTags: Bool) -> String {
+        if showingTags { return "Tags" }
+        return state.selectedTag == "unknown" ? "Tags unavailable" : "All projects"
+    }
+
+    private func compactTagSelector<Navigation: View>(_ title: String, account: OverleafLibrary.Account?, navigation: Navigation) -> some View {
+        HStack(spacing: RemileControl.spacing) {
+            Button { compactTagsPresented.toggle() } label: {
+                HStack(spacing: RemileControl.spacing) {
+                    Text(title).lineLimit(2)
+                    SymbolIcon(systemName: "chevron.down")
+                }
+            }
+            .buttonStyle(RemileActionStyle()).layoutPriority(1)
+            .accessibilityLabel("Overleaf project filter").accessibilityValue(title)
+            .popover(isPresented: $compactTagsPresented, arrowEdge: .bottom) {
+                navigation.frame(width: 336, height: 330)
+            }
+            Spacer(minLength: RemileControl.spacing)
+            if let account {
+                Text(account.name).font(RemileType.small).foregroundStyle(RemileStyle.secondaryInk).lineLimit(1)
+                    .help(account.name)
+            }
+        }
+        .padding(.horizontal, 20).padding(.top, 10)
     }
 
     private func tagList(_ tags: [TagFolder], projects: [Card], untaggedCount: Int, account: OverleafLibrary.Account?) -> some View {
@@ -438,7 +481,7 @@ struct OverleafLibraryWorkspace: View {
         return Button { selectFolder(id) } label: {
             HStack(spacing: RemileControl.spacing) {
                 if let color { Capsule().fill(color).frame(width: 3, height: 18) }
-                Text(name).lineLimit(1)
+                Text(name).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 4)
                 Text(dropAction ?? "\(count)").font(RemileType.small)
                     .foregroundStyle(isTargeted || isSelected ? RemileStyle.ink : RemileStyle.secondaryInk)
@@ -451,7 +494,7 @@ struct OverleafLibraryWorkspace: View {
             }
             .overlay { shape.strokeBorder(RemileStyle.accent, lineWidth: 1).opacity(isTargeted ? 1 : 0).allowsHitTesting(false) }
             .contentShape(Rectangle())
-        }.buttonStyle(RemilePressStyle()).modifier(RemilePointerFeedback())
+        }.buttonStyle(RemilePressStyle()).modifier(RemilePointerFeedback()).help(name)
             .accessibilityValue(dropAction.map { $0 + " project here" } ?? (isSelected ? "Selected" : ""))
     }
     private func projectList(_ visible: [Card], folders: [TagFolder], destination: TagFolder?, untaggedCount: Int, hasProjects: Bool, showFolders: Bool, account: OverleafLibrary.Account?) -> some View {
@@ -540,6 +583,7 @@ struct OverleafLibraryWorkspace: View {
     }
 
     private func selectFolder(_ id: String) {
+        compactTagsPresented = false
         if id == "folders" { state.query = "" }
         draggedProject = nil
         tagDropTarget = nil

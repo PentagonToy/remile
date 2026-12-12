@@ -10,6 +10,14 @@
       "bundle": "Brand/remile_banner_light.svg"
     },
     {
+      "source": "brand/banners/remile_sidebar-banner_dark.svg",
+      "bundle": "Brand/remile_sidebar-banner_dark.svg"
+    },
+    {
+      "source": "brand/banners/remile_sidebar-banner_light.svg",
+      "bundle": "Brand/remile_sidebar-banner_light.svg"
+    },
+    {
       "source": "brand/icons/remile_icon_dark_fullbleed.svg",
       "bundle": "Brand/remile_icon_dark_fullbleed.svg"
     },

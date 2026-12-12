@@ -1,6 +1,6 @@
 # Overleaf
 
-Edit an Overleaf project and compile it on your Mac. remile restores cached edits on open and syncs eligible projects through Overleaf’s Git integration.
+Use Overleaf in remile while connected to the internet. remile restores cached edits on open, syncs eligible projects through Overleaf’s Git integration and compiles on your Mac.
 
 ## Browse and download projects
 
@@ -8,7 +8,7 @@ Edit an Overleaf project and compile it on your Mac. remile restores cached edit
 2. Double-click a project to open it. remile downloads missing changes and reuses the cache when it already matches Overleaf.
 3. If prompted, create a Git token in **Overleaf → Account settings → Git integration**. To connect a project by URL, choose **+ → Add by link**.
 
-**Cached on this Mac** means you can open and edit the downloaded files offline. If a copy has no Git checkout, choose **Connect Git** from its sync menu. remile checks that the files match before connecting the copy. Projects without Git access can be edited in Overleaf in your browser. Install TeX locally to compile.
+**Cached on this Mac** means remile can reuse already downloaded files. Opening a project from the Overleaf library requires an internet connection. If a copy has no Git checkout, choose **Connect Git** from its sync menu. remile checks that the files match before connecting the copy. Projects without Git access can be edited in Overleaf in your browser. Install TeX locally to compile.
 
 ## Free up disk space
 

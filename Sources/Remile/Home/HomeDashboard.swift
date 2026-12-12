@@ -4,16 +4,13 @@ import SwiftUI
 
 struct HomeDashboard: View {
     @ObservedObject var model: HomeModel
-    let tour: WelcomeTourProgress
     let open: (URL) -> Void
     let copyLocalID: (URL, LocalDocumentIDs.Kind) -> Void
     let clearHistory: () -> Void
     @State private var recentQuery = ""
     @State private var recentToOpen: URL?
     @State private var recentIssue: RecentOpenIssue?
-    @AppStorage(AnimationPolicy.preference) private var animations = true
     @AppStorage("editor.sidebarArtwork") private var showArtwork = true
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         GeometryReader { geometry in
@@ -21,20 +18,29 @@ struct HomeDashboard: View {
             ScrollViewReader { scroll in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 22) {
-                        if showArtwork {
-                            HomeLighthouseBanner().frame(height: 120)
-                        } else {
-                            RemileWordmark().accessibilityAddTraits(.isHeader)
-                        }
+                        Group {
+                            if showArtwork {
+                                HomeLighthouseBanner().frame(height: 120)
+                            } else {
+                                RemileWordmark().accessibilityAddTraits(.isHeader)
+                            }
+                        }.id("home-top")
                         if model.processing { ProgressView(model.message ?? "Working…").controlSize(.small) }
                         if wide {
                             HStack(alignment: .top, spacing: 26) {
                                 recent.frame(maxWidth: .infinity, alignment: .leading)
-                                actions(compact: false).frame(width: 232)
+                                VStack(alignment: .trailing, spacing: 14) {
+                                    openButton
+                                    actions(compact: false)
+                                }.frame(width: 232)
                             }
                         } else {
-                            actions(compact: true)
+                            HStack {
+                                Spacer()
+                                openButton
+                            }
                             recent
+                            actions(compact: true)
                         }
                     }
                     .frame(maxWidth: 1050, alignment: .leading)
@@ -42,11 +48,8 @@ struct HomeDashboard: View {
                     .frame(maxWidth: .infinity, alignment: .center)
                 }
                 .scrollBounceBehavior(.basedOnSize).smoothScrolling()
-                .onReceive(tour.$step) { step in
-                    guard WelcomeTour.steps.indices.contains(step) else { return }
-                    withAnimation(reduceMotion || !animations ? nil : RemileMotion.panel) {
-                        scroll.scrollTo(WelcomeTour.steps[step].target, anchor: .center)
-                    }
+                .onReceive(NotificationCenter.default.publisher(for: .remileReplayTour)) { _ in
+                    scroll.scrollTo("home-top", anchor: .top)
                 }
             }
         }
@@ -168,27 +171,24 @@ struct HomeDashboard: View {
             : AnyLayout(VStackLayout(alignment: .leading, spacing: 20))
         return layout {
             VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: RemileControl.spacing) {
-                    Text("Create").font(RemileType.heading).accessibilityAddTraits(.isHeader)
-                    Spacer(minLength: 0)
-                    openButton
-                }.frame(minHeight: RemileControl.height).padding(.bottom, 4)
-                row("Writer document", symbol: "text.alignleft", action: model.newWriter).tourTarget("writer")
-                row("Markdown note", symbol: "square.and.pencil", action: model.newMarkdown).tourTarget("markdown")
+                Text("Create").font(RemileType.heading).accessibilityAddTraits(.isHeader)
+                    .frame(minHeight: compact ? RemileControl.height : 0, alignment: .leading).padding(.bottom, 4)
+                row("Writer document", symbol: "text.alignleft", action: model.newWriter)
+                row("Markdown note", symbol: "square.and.pencil", action: model.newMarkdown)
                 row("LaTeX project", symbol: "doc.text", action: model.newTeX)
                     .modifier(ToolFileDrop(model: model, target: .latex))
-                    .remileHelp("Create a LaTeX project or drop a project here").tourTarget("latex")
-            }.tourTarget("editors")
+                    .remileHelp("Create a LaTeX project or drop a project here")
+            }
             VStack(alignment: .leading, spacing: 5) {
                 Text("Document tools").font(RemileType.heading).accessibilityAddTraits(.isHeader)
-                    .frame(minHeight: compact ? RemileControl.height : 0).padding(.bottom, 4)
+                    .frame(minHeight: compact ? RemileControl.height : 0, alignment: .leading).padding(.bottom, 4)
                 row("Convert to PDF", symbol: "doc.badge.arrow.up") { model.presentConversion() }
                     .modifier(ToolFileDrop(model: model, target: .convert))
                 row("Compress PDF", symbol: "arrow.down.right.and.arrow.up.left") { model.presentCompression() }
                     .modifier(ToolFileDrop(model: model, target: .compress))
                 row("Combine files", symbol: "square.stack") { model.create(.combine, open: open) }
                     .modifier(ToolFileDrop(model: model, target: .combine))
-            }.disabled(model.processing).tourTarget("tools")
+            }.disabled(model.processing)
         }
     }
 

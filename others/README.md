@@ -5,7 +5,7 @@ This directory contains maintained artwork and the help template used by remile.
 | Directory | Contents |
 | --- | --- |
 | `brand/icons` | Rounded macOS icons and full-bleed variants for hosts that apply a mask |
-| `brand/banners` | Original complete Light/Dark banners |
+| `brand/banners` | Wide banners for the README and documentation, plus compact sidebar banners for the app. Both have light and dark variants |
 | `brand/wordmarks` | Lettering preserved from the original banner |
 | `symbols/providers` | ChatGPT mark used by provider controls |
 | `symbols/integrations` | Overleaf leaf used by project controls |

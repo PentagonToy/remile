@@ -222,10 +222,6 @@ private struct HomeCommands: Commands {
             Button("Toggle Comment") { NotificationCenter.default.post(name: Notification.Name("remile.toggleComment"), object: model.texProject) }
                 .keyboardShortcut("/").disabled(!model.showsEditor || model.texProject == nil)
         }
-        CommandGroup(after: .newItem) {
-            Button("Home") { model.showWorkspace(.home) }.keyboardShortcut("h", modifiers: [.command, .shift])
-            Button("Search Library") { model.showWorkspace(.search) }.keyboardShortcut("f", modifiers: [.command, .shift])
-        }
     }
 
     private var hasReadableDocument: Bool {

@@ -459,6 +459,7 @@ struct ReadingShell: View {
 
     var body: some View {
         offlineAwareContent
+        .focusedSceneValue(\.workspaceHome, home)
         .alert("Unable to open document", isPresented: Binding(get: { (home.showsEditor || home.showsLibraryDocument) && home.error != nil }, set: { if !$0 { home.error = nil } })) {
             Button("OK") { home.error = nil }
         } message: { Text(home.error ?? "") }

@@ -23,7 +23,7 @@ Lead with the action or result. Keep guidance short and direct. Save poetic lang
 
 ## Artwork and type
 
-Canonical artwork is categorised in `others/brand`, `others/symbols` and `others/motion`. `others/templates/help` contains the shared help-bubble tokens and vector examples. `others/catalogue.json` lists the runtime assets. Preserve the supplied wordmark. Its lettering defines the logo. Rounded icons suit macOS, while full-bleed variants suit hosts that apply their own mask. The lighthouse comes from the banner artwork.
+Brand artwork lives in `others/brand`. `others/templates/help` contains the shared help-bubble tokens and vector examples. `others/catalogue.json` lists the runtime assets. Preserve the wordmark lettering and lighthouse silhouette. Rounded icons suit macOS, while full-bleed variants suit hosts that apply their own mask.
 
 Use native system type for controls, monospaced type for source and a native serif for the authored line. Set the line at 18 pt with 4 pt line spacing. Set the signature at 14 pt.
 
@@ -31,10 +31,8 @@ Use native system type for controls, monospaced type for source and a native ser
 >
 > — remile.
 
-Preserve the supplied artwork. The Home banner animates its lighthouse beam and a brief offline/online flight. Keep section transitions brief and use the shared motion styles. General → Animations and system Reduce Motion control added motion.
+Home draws the wide banner natively. Its lighthouse beam moves in dark appearance, subject to the app’s animation setting and system Reduce Motion. The README and documentation use the static wide SVGs in `others/brand/banners`.
 
+The editor and Reference sidebars use the compact SVGs from the same directory. The compact artwork pairs the wordmark with the day or night scene in a short, static banner.
 
-`others/brand/scenes` groups the supplied Harbour and lighthouse Light/Dark illustrations. Harbour uses the original artwork and theme-specific colours, without template tinting. Bundle names stay stable when source folders move.
-
-
-The Harbour drop surface uses a focused derivative with a tighter SVG viewBox, making the boat and lighthouse larger without changing their vector paths. The original wide Light/Dark illustrations remain alongside it.
+`others/brand/scenes` includes the shared lighthouse and the Harbour illustrations. Reference uses the tighter Harbour crop for its drop surface. Both crops show the same boat, mooring and lighthouse in theme-specific colours.

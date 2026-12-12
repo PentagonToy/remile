@@ -139,7 +139,6 @@ enum RemileMotion {
     static let disclosure = Animation.timingCurve(0.22, 0.7, 0.25, 1, duration: 0.18)
     static let panel = Animation.timingCurve(0.22, 0.7, 0.25, 1, duration: 0.24)
     static let navigation = Animation.timingCurve(0.22, 0.7, 0.25, 1, duration: 0.22)
-    static let tour = Animation.timingCurve(0.22, 0.7, 0.25, 1, duration: 0.6)
 
     // Expensive outgoing document views can dismantle immediately.
     static let arrival = AnyTransition.asymmetric(insertion: .opacity, removal: .identity)

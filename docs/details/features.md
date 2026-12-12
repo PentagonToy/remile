@@ -50,7 +50,7 @@ Compile options includes a fresh rebuild and submission comparison. The comparis
 
 Browse account projects in a grid or list. The library shows availability on each card and keeps local labels and manual order for downloaded projects. Open a cloud project to download its files. See the [Overleaf guide](../workspace/overleaf.md) for account setup and disk cleanup.
 
-remile opens the cached project so you can edit offline. Changes sync through Git and compile on your Mac. Independent edits merge automatically. If text overlaps, remile keeps the Overleaf text and saves your draft on this Mac. See [synchronisation](../overleaf-realtime.md).
+An internet connection is required to open projects from the Overleaf library. remile reuses cached files where possible. Changes sync through Git and compile on your Mac. Independent edits merge automatically. If text overlaps, remile keeps the Overleaf text and saves your draft on this Mac. See [synchronisation](../overleaf-realtime.md).
 
 Review comments and suggestions use a separate web-session connection. Source updates, including a rejected suggestion's inverse edit, use Git. Git cannot guarantee preservation of server review metadata. Source status and review access remain independent.
 

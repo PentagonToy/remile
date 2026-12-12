@@ -5,7 +5,7 @@ struct RemileBrandCard: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        if visible, let image = RemileArtwork.image("banner", dark: scheme == .dark) {
+        if visible, let image = RemileArtwork.image("sidebar-banner", dark: scheme == .dark) {
             Image(nsImage: image).resizable().scaledToFit().accessibilityHidden(true)
                 .frame(maxWidth: 288)
                 .frame(maxWidth: .infinity)

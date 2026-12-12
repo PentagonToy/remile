@@ -11,7 +11,12 @@ struct ProbedHome: View {
  let model: HomeModel, progress: WelcomeTourProgress, probe: AnchorProbe
  let defaults: UserDefaults
  var body: some View {
-  HomeWorkspace(model:model,loadOnAppear:false,tourProgress:progress).defaultAppStorage(defaults)
+  VStack(spacing: 0) {
+   WorkspaceNavigation(model: model)
+   HomeWorkspace(model: model, loadOnAppear: false, tourProgress: progress, showsNavigation: false)
+  }
+   .modifier(WelcomeTour(enabled: true, openGuide: {}, progress: progress))
+   .defaultAppStorage(defaults)
    .overlayPreferenceValue(TourTarget.self) { anchors in GeometryReader { geometry in record(anchors, geometry) } }
  }
  func record(_ anchors: [String: Anchor<CGRect>], _ geometry: GeometryProxy) -> Color { probe.frames = anchors.mapValues { geometry[$0] }; return .clear }
@@ -36,12 +41,14 @@ Task { @MainActor in
  defaults.set(false,forKey:"welcome.tourCompleted.v1")
  let library=OverleafLibrary(directory:output.appendingPathComponent("IsolatedOverleaf"))
  let model=HomeModel(index:LibraryIndex(location:output.appendingPathComponent("library.sqlite")),overleaf:library)
- precondition(Set(WelcomeTour.steps.map(\.target)).isSuperset(of: ["search", "reference", "writer"]), "Tour includes Search, Reference and Writer")
+ model.recent = (1...12).map { output.appendingPathComponent("Document \($0).pdf") }
+ precondition(WelcomeTour.steps.map(\.target) == ["search", "reference", "overleaf", "open"],
+              "Tour visits the navigation bar from left to right, then Open on Home")
  let progress=WelcomeTourProgress(),probe=AnchorProbe()
  let host=NSHostingView(rootView:ProbedHome(model:model,progress:progress,probe:probe,defaults:defaults).environment(\.colorScheme,.dark))
  let window=NSWindow(contentRect:NSRect(x:0,y:0,width:1200,height:800),styleMask:[.titled,.resizable],backing:.buffered,defer:false)
  window.appearance=NSAppearance(named:.darkAqua);window.contentView=host;window.orderFront(nil)
- for size in [NSSize(width:1200,height:800),NSSize(width:720,height:560)] {
+ for size in [NSSize(width:1200,height:800),NSSize(width:560,height:450)] {
   window.setContentSize(size)
   for i in 0..<WelcomeTour.steps.count {
    progress.step=i;host.layoutSubtreeIfNeeded()
@@ -51,6 +58,10 @@ Task { @MainActor in
    }
    precondition(found,"Missing actual Home target at step \(i+1)")
    try? await Task.sleep(for:.milliseconds(650))
+   if i >= 3, let frame = probe.frames[WelcomeTour.steps[i].target] {
+    precondition(frame.maxY < host.bounds.height - 175, "Home target is behind the fixed tour card")
+   }
+   raster(host,"home-tour-\(Int(size.width))-step-\(i+1)")
    precondition(host.bounds.height<=size.height+1,"Tour grew the window")
   }
  }

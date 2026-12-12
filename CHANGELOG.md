@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- See day and night lighthouse artwork on Home and workspace sidebars, with a matching Harbour illustration in Reference.
+- Reach recent documents sooner in narrow Home windows, choose Overleaf tags from the top of the library and import files from an empty Reference library.
+- Take a four-step Home tour with fixed controls. Change workspace shortcuts under **Settings → Advanced → Shortcuts**.
 - Use GitHub Copilot inline completion in Writer text, text boxes and table cells. Press Tab to accept one word at a time in Writer, Markdown and LaTeX. Copilot can show up to three words when the suggestion includes an article.
 - Spot misspellings with round gold dots spaced below the text in Writer, Markdown and LaTeX.
 - Complete more mathematical symbols, operators and commands in Markdown and LaTeX, including `\widetilde{}` and `\xhookrightarrow{}`.
