@@ -249,9 +249,16 @@ final class MarkdownRenderingTests: XCTestCase {
         XCTAssertTrue(
             result.components(separatedBy: "src=\"data:image/svg+xml;base64,").count == 3,
             "Actual README embeds both theme banners")
+        let tagline = RemileBrand.tagline
         XCTAssertTrue(
-            result.contains("<blockquote>Across time, a few words find you here.</blockquote>"),
-            "Actual README slogan remains one sentence")
+            result.contains("alt=\"remile. \(tagline)\""),
+            "The rendered banner keeps its slogan in the accessible description")
+        for theme in ["light", "dark"] {
+            let banner = readme.deletingLastPathComponent()
+                .appendingPathComponent("others/brand/banners/remile_banner_\(theme).svg")
+            let svg = try String(contentsOf: banner, encoding: .utf8)
+            XCTAssertTrue(svg.contains(">\(tagline)</text>"), "The \(theme) banner displays the slogan")
+        }
         try result.write(to: directory.appendingPathComponent("readme.html"), atomically: true, encoding: .utf8)
     }
 
