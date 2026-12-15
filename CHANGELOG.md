@@ -2,13 +2,14 @@
 
 ## Unreleased
 
-- **Search.** Find passages sooner and update the index with less repeated work. Library shows the document count and keeps folder actions together in one menu.
-- **Search.** See the page and result position together in the preview header. Right-click a PDF result or its preview title to open it at the matching page.
-- **Reference.** Drop PDFs or BibTeX into Harbour and see what was imported. remile recognises technical manuals and more book editions, and recovers metadata for older papers that use publisher identifiers.
+- **Overleaf.** Reject a tracked suggestion and sync the result directly when it is the only change.
+- **Writing.** Get faster inline suggestions from Copilot or Apple Intelligence in Markdown, LaTeX, and Writer, including Writer text boxes and tables. Complete a word in the middle of a sentence or accept a short phrase one word at a time with Tab.
+- **Editing.** See spelling marks as you finish words and keep your place while editing with Find open. Remove unused references and acronyms from Writing Tools.
+- **Maths and citations.** Complete more maths commands in Markdown, LaTeX, and Overleaf, including `\textrm`, `\mathfrak`, and `\dfrac`. In LaTeX and Overleaf, pair delimiters automatically, preview equations in a fixed-size card, and find citations as you type.
+- **Search.** Find passages sooner and update the index with less repeated work. Library shows the document count and groups folder actions in one menu. See the page and match position in the preview, and open the PDF at that page.
+- **Reference.** See what Harbour imported from PDFs and BibTeX. Harbour recognises technical manuals and more book editions, and recovers metadata for older papers with publisher identifiers. Move through references with the arrow keys.
 - **PDF.** Form edits and page changes work more reliably when you save a PDF and reopen it in another editor.
-- **Writing.** Use Copilot suggestions in Writer text, text boxes and tables. In Markdown and LaTeX, accept suggestions a word at a time and see more relevant citation and maths commands as you type.
-- **Writing.** Keep the caret and selection in place while editing with Find open in Markdown and LaTeX.
-- **Workspace.** See refreshed lighthouse artwork on Home and in editor sidebars. Reach recent work more easily in narrow windows and move through references with the arrow keys.
+- **Workspace.** Resize panes along softer dividers, use slimmer scrollbars, and see which LaTeX or Overleaf pane has keyboard focus. Find recent work more easily in narrow windows and see refreshed lighthouse artwork on Home and in editor sidebars.
 
 ## 0.3.1 — 10 December 2026
 

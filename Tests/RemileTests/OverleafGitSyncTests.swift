@@ -932,6 +932,47 @@ final class OverleafGitSyncTests: XCTestCase {
         let reopened = try TeXProject(root, historyEnabled: false)
         XCTAssertEqual(reopened.buffers["main.tex"], saved, "Restart reads the last complete local save without a network")
     }
+    func testReviewRejectionCanRestoreAnOlderTreeOnlyForItsExactSourceEdit() throws {
+        try fixture { local, _, remote, connection in
+            let main = local.appendingPathComponent("main.tex")
+            let notes = local.appendingPathComponent("notes.tex")
+            let recovery = local.deletingLastPathComponent().appendingPathComponent("Recovery")
+            let original = try String(contentsOf: main, encoding: .utf8)
+            let suggestion = "New suggestion.\n"
+            let latest = original + suggestion
+
+            try "Earlier notes\n".write(to: notes, atomically: true, encoding: .utf8)
+            _ = try git(["add", "notes.tex"], local)
+            _ = try git(["commit", "-m", "Earlier notes"], local)
+            try "Current notes\n".write(to: notes, atomically: true, encoding: .utf8)
+            _ = try git(["commit", "-am", "Current notes"], local)
+            try latest.write(to: main, atomically: true, encoding: .utf8)
+            _ = try git(["commit", "-am", "Overleaf suggestion"], local)
+            _ = try git(["push"], local)
+            let remoteHead = try git(["rev-parse", "main"], remote)
+            let change = OverleafReviewSnapshot.Change(
+                id: "review", documentID: "doc1", changeID: "change1", insertion: true, text: suggestion,
+                anchor: .init(file: "main.tex", source: latest, version: nil,
+                              offset: original.utf16.count, length: suggestion.utf16.count), timestamp: nil
+            )
+            try change.rejectedSource().write(to: main, atomically: true, encoding: .utf8)
+            try "Earlier notes\n".write(to: notes, atomically: true, encoding: .utf8)
+            XCTAssertThrowsError(try OverleafGitSync.synchronise(connection, root: local, recovery: recovery,
+                                                                transport: remote.path, rejecting: change)) {
+                XCTAssertTrue($0 is OverleafGitSync.OlderSnapshot)
+            }
+            XCTAssertEqual(try git(["rev-parse", "main"], remote), remoteHead)
+
+            try "Current notes\n".write(to: notes, atomically: true, encoding: .utf8)
+            let result = try OverleafGitSync.synchronise(connection, root: local, recovery: recovery,
+                                                         transport: remote.path, rejecting: change)
+            XCTAssertEqual(try git(["rev-parse", "main^"], remote), remoteHead)
+            XCTAssertEqual(try git(["show", "main:main.tex"], remote), original.trimmingCharacters(in: .whitespacesAndNewlines))
+            XCTAssertEqual(try git(["show", "main:notes.tex"], remote), "Current notes")
+            XCTAssertEqual(try git(["rev-parse", "main"], remote), result.prepared.head)
+        }
+    }
+
     private func git(_ args: [String], _ root: URL) throws -> String {
         try OverleafGit.run(["-c", "protocol.file.allow=always"] + args, at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)
     }

@@ -27,17 +27,19 @@ enum OverleafGitSync {
     }
     /// Reprepare once when the remote advances or pending local work changes.
     static func synchronise(_ connection: OverleafConnection, root: URL, recovery: URL, transport: String? = nil,
-                            allowPush: Bool = true, recovered: ((OverleafDraft.Recovery) -> Void)? = nil,
+                            allowPush: Bool = true, rejecting: OverleafReviewSnapshot.Change? = nil,
+                            recovered: ((OverleafDraft.Recovery) -> Void)? = nil,
                             record: OverleafGit.RecordTransfer? = nil) throws -> (prepared: Prepared, remoteChanged: Bool) {
         var fetchedRemote: String?
         for attempt in 0..<2 {
             try Task.checkCancellation()
             let prepared = try prepare(connection, root: root, recovery: recovery, transport: transport,
-                                       fetchedRemote: fetchedRemote, mergeOverlappingText: allowPush, recovered: recovered, record: record)
+                                       fetchedRemote: fetchedRemote, mergeOverlappingText: allowPush, rejecting: rejecting,
+                                       recovered: recovered, record: record)
             let remoteChanged = prepared.review.remoteHead != prepared.originalHead
             if prepared.review.changes.isEmpty && !prepared.resumed { return (prepared, remoteChanged) }
             do {
-                let confirmed = try confirmPublication(prepared, allowPush: allowPush, recovered: recovered, record: record)
+                let confirmed = try confirmPublication(prepared, allowPush: allowPush, rejecting: rejecting, recovered: recovered, record: record)
                 return (try OverleafSyncRecovery.incorporatingConfirmedRemote(prepared, head: confirmed), remoteChanged || confirmed != prepared.head)
             }
             catch let error where error is RemoteAdvanced || error is OverleafGit.SnapshotChanged {
@@ -58,6 +60,7 @@ enum OverleafGitSync {
     }
     static func prepare(_ connection: OverleafConnection, root: URL, recovery: URL, transport: String? = nil,
                         fetchedRemote: String? = nil, mergeOverlappingText: Bool = false,
+                        rejecting: OverleafReviewSnapshot.Change? = nil,
                         recovered: ((OverleafDraft.Recovery) -> Void)? = nil, record: OverleafGit.RecordTransfer? = nil) throws -> Prepared {
         try Task.checkCancellation()
         if let pending = try OverleafSyncRecovery.resume(connection, root: root, recovery: recovery, transport: transport) { return pending }
@@ -86,9 +89,13 @@ enum OverleafGitSync {
                 try keepOverwrittenPublication(String(fields[0]), incoming: review.remoteHead, in: review, recovered: recovered)
             }
         }
-        if review.localChanges, try OverleafGit.restoresOlderTree(OverleafGit.head(review.stage), than: review.remoteHead, at: review.stage) {
-            try FileManager.default.removeItem(at: review.stage)
-            throw OlderSnapshot()
+        if review.localChanges {
+            let localHead = try OverleafGit.head(review.stage)
+            if try OverleafGit.restoresOlderTree(localHead, than: review.remoteHead, at: review.stage),
+               try !isExactRejection(rejecting, localHead: localHead, originalHead: originalHead, review: review) {
+                try FileManager.default.removeItem(at: review.stage)
+                throw OlderSnapshot()
+            }
         }
         try OverleafSyncRecovery.checkCapacity(root: root, recovery: recovery)
         for change in review.changes where change.conflict {
@@ -161,6 +168,7 @@ enum OverleafGitSync {
         return history.split(separator: "\n").last == publication[...]
     }
     private static func confirmPublication(_ prepared: Prepared, allowPush: Bool = true,
+                                           rejecting: OverleafReviewSnapshot.Change? = nil,
                                            recovered: ((OverleafDraft.Recovery) -> Void)? = nil,
                                            record: OverleafGit.RecordTransfer?) throws -> String {
         try Task.checkCancellation()
@@ -189,7 +197,8 @@ enum OverleafGitSync {
         }
         if observed == nil, prepared.head != review.remoteHead {
             guard allowPush else { throw ReviewRequired("Review local changes from this cached copy before sending them to Overleaf.") }
-            if prepared.resumed, try OverleafGit.restoresOlderTree(prepared.localHead, than: review.remoteHead, at: review.stage) {
+            if prepared.resumed, try OverleafGit.restoresOlderTree(prepared.localHead, than: review.remoteHead, at: review.stage),
+               try !isExactRejection(rejecting, localHead: prepared.head, originalHead: prepared.originalHead, review: review) {
                 throw OlderSnapshot()
             }
             if !prepared.resumed {
@@ -307,6 +316,23 @@ enum OverleafGitSync {
         }
         return renames
     }
+    private static func isExactRejection(_ change: OverleafReviewSnapshot.Change?, localHead: String,
+                                         originalHead: String, review: OverleafGit.Review) throws -> Bool {
+        guard let change, change.singleRange, change.anchor.localPathKnown,
+              originalHead == review.remoteHead else { return false }
+        let path = change.anchor.file
+        let diff = try OverleafGit.run(["diff", "--raw", "--no-renames", "-z", review.remoteHead, localHead, "--"], at: review.stage)
+        let entries = diff.text.split(separator: "\0")
+        guard entries.count == 2, entries[1] == path else { return false }
+        let fields = entries[0].dropFirst().split(separator: " ")
+        guard fields.count == 5, fields[0] == fields[1], fields[4] == "M",
+              let remote = try source(review.remoteHead + ":" + path, at: review.stage),
+              remote.utf8.elementsEqual(change.anchor.source.utf8),
+              let local = try source(localHead + ":" + path, at: review.stage) else { return false }
+        // The inverse of one verified suggestion may recreate an older tree.
+        return try local.utf8.elementsEqual(change.rejectedSource().utf8)
+    }
+
     private static func source(_ ref: String, at root: URL) throws -> String? {
         let result = try OverleafGit.run(["show", ref], at: root, allowFailure: true)
         guard result.status == 0, result.data.count <= OverleafSource.textLimit else { return nil }

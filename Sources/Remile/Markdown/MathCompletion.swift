@@ -4,24 +4,27 @@ import Foundation
 enum MathCompletion {
     struct Context { let range: NSRange; let prefix: String }
     // Keep established suggestions near the top when only one letter was typed.
-    private static let preferredCommands = Set([
+    private static let preferredNames = Set([
         "alpha", "beta", "gamma", "eta", "kappa", "xi", "upsilon", "chi", "psi", "zeta", "delta", "epsilon", "varepsilon", "theta", "lambda", "mu", "nu", "pi", "rho", "sigma", "tau", "phi", "omega",
         "Gamma", "Delta", "Theta", "Lambda", "Sigma", "Phi", "Omega", "partial", "nabla", "infty", "cdot", "times", "div", "leq", "geq", "neq", "approx", "sum", "prod", "int", "lim",
-        "sin", "cos", "tan", "log", "ln", "exp", "min", "max", "sup", "inf", "det", "forall", "exists", "in", "notin", "subset", "subseteq", "cup", "cap", "rightarrow", "leftarrow", "uparrow", "downarrow", "Rightarrow", "leftrightarrow", "underline{}", "mathbb{}", "mathcal{}", "mathsf{}", "operatorname{}", "boldsymbol{}", "frac{}{}", "sqrt{}", "text{}", "mathrm{}", "mathbf{}",
-        "mapsto", "longmapsto", "longrightarrow", "dots", "boxed{}", "overset{}{}",
-        "underset{}{}", "substack{}", "overbrace{}", "underbrace{}",
-        "overrightarrow{}", "overleftarrow{}", "overleftrightarrow{}", "pmod{}", "bmod",
+        "sin", "cos", "tan", "log", "ln", "exp", "min", "max", "sup", "inf", "det", "forall", "exists", "in", "notin", "subset", "subseteq", "cup", "cap", "rightarrow", "leftarrow", "uparrow", "downarrow", "Rightarrow", "leftrightarrow", "underline", "mathbb", "mathcal", "mathsf", "operatorname", "boldsymbol", "frac", "sqrt", "text", "mathrm", "mathbf",
+        "mapsto", "longmapsto", "longrightarrow", "dots", "boxed", "overset",
+        "underset", "substack", "overbrace", "underbrace",
+        "overrightarrow", "overleftarrow", "overleftrightarrow", "pmod", "bmod",
         "displaystyle", "textstyle", "nexists", "nRightarrow",
-        "cancel{}", "bcancel{}", "xcancel{}",
-        "iint", "iiint", "oint", "oiint", "oiiint", "textbf{}", "textit{}",
-        "cfrac{}{}", "nless", "ngtr", "nleq", "ngeq", "ncong", "nsim",
+        "cancel", "bcancel", "xcancel",
+        "iint", "iiint", "oint", "oiint", "oiiint", "textbf", "textit",
+        "cfrac", "nless", "ngtr", "nleq", "ngeq", "ncong", "nsim",
         "rightleftharpoons",
-        "hphantom{}", "vphantom{}", "mathstrut", "llbracket", "rrbracket", "biguplus", "bigodot",
-        "smash{}", "leftharpoonup", "leftharpoondown", "rightharpoonup", "rightharpoondown",
+        "hphantom", "vphantom", "mathstrut", "llbracket", "rrbracket", "biguplus", "bigodot",
+        "smash", "leftharpoonup", "leftharpoondown", "rightharpoonup", "rightharpoondown",
         "twoheadrightarrow", "twoheadleftarrow", "rightleftarrows", "multimap", "approxeq", "boxplus", "boxtimes",
-    ].map { "\\" + $0 })
-    static let commands = preferredCommands.union(MathMarkup.completionTemplates).sorted()
-    static let additionalCommands = MathMarkup.completionTemplates.subtracting(preferredCommands)
+    ])
+    static let commands = MathMarkup.completionTemplates.sorted()
+    static let additionalCommands = Set(commands.filter { template in
+        let name = template.dropFirst().prefix { $0 != "{" }
+        return !preferredNames.contains(String(name))
+    })
 
     static func context(_ source: String, selection: NSRange) -> Context? {
         let value = source as NSString

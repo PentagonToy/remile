@@ -3,6 +3,60 @@ import XCTest
 @testable import Remile
 
 final class EditorSpellingSuggestionTests: XCTestCase {
+    func testFastSpellingRangeOnlyContainsTheCompletedWord() throws {
+        for (text, word) in [("🌊 Résumé ", "Résumé"), ("We model flamelet-based.", "flamelet-based"), ("It wasn’t\n", "wasn’t")] {
+            let source = text as NSString
+            let range = try XCTUnwrap(EditorSpellcheck.completedWord(in: source, caret: source.length))
+            XCTAssertEqual(source.substring(with: range), word)
+        }
+        for text in ["unfinished", "word  ", "grid12 ", "flamelet-", "wasn’", String(repeating: "a", count: 160) + " "] {
+            let source = text as NSString
+            XCTAssertNil(EditorSpellcheck.completedWord(in: source, caret: source.length), text)
+        }
+        XCTAssertNil(EditorSpellcheck.completedWord(in: "text", caret: NSNotFound))
+    }
+
+    @MainActor func testCompletedTypoGetsANativeSpellingMark() async throws {
+        _ = NSApplication.shared
+        let defaults = UserDefaults.standard
+        let original = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        var fixture = original
+        fixture["editor.spellcheck"] = true
+        fixture["editor.language"] = "en"
+        defaults.setVolatileDomain(fixture, forName: UserDefaults.argumentDomain)
+        defer { defaults.setVolatileDomain(original, forName: UserDefaults.argumentDomain) }
+        let editor = MarkdownEditorController()
+        editor.texTheme = .remile
+        let frame = NSRect(x: 0, y: 0, width: 650, height: 190)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { editor.suspend(); window.close() }
+        window.contentView = editor.makeView()
+        let source = "The model has "
+        editor.update(source, size: 15, serif: false, document: "test.tex")
+        let view = try XCTUnwrap(editor.textView)
+        let layout = try XCTUnwrap(view.layoutManager)
+        XCTAssertTrue(window.makeFirstResponder(view))
+        view.setSelectedRange(NSRange(location: source.utf16.count, length: 0))
+        view.insertText("imporved", replacementRange: view.selectedRange())
+        let start = ContinuousClock.now
+        view.insertText(" ", replacementRange: view.selectedRange())
+        func marked() -> Bool {
+            let state = layout.temporaryAttribute(.spellingState, atCharacterIndex: source.utf16.count, effectiveRange: nil) as? Int ?? 0
+            return state & EditorSpellingMarks.spellingFlag != 0
+        }
+        while !marked(), start.duration(to: .now) < .seconds(2) { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(marked(), "AppKit should mark the completed word")
+        print("Completed-word spelling mark: \(start.duration(to: .now))")
+        XCTAssertEqual(view.string, source + "imporved ")
+
+        let typo = NSRange(location: source.utf16.count, length: "imporved ".utf16.count)
+        view.insertText("improved ", replacementRange: typo)
+        while marked(), start.duration(to: .now) < .seconds(2) { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertFalse(marked(), "Editing the word should clear its temporary spelling mark")
+        XCTAssertEqual(view.string, source + "improved ")
+    }
+
     func testPersonalDictionaryKeepsTerminologyAndChecksOtherGrammar() throws {
         let stored = try XCTUnwrap(EditorDictionary("").adding("  flamelet "))
         let dictionary = EditorDictionary(stored)

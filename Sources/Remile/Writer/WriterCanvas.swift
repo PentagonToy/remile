@@ -115,6 +115,7 @@ struct WriterSurface: NSViewRepresentable {
         view.layoutManager?.delegate = EditorSpellingMarks.paper
         if view.isContinuousSpellCheckingEnabled != spelling { view.isContinuousSpellCheckingEnabled = spelling }
         if view.isGrammarCheckingEnabled != spelling { view.isGrammarCheckingEnabled = spelling }
+        if !spelling { view.clearEditorSpellingMarks() }
         NSSpellChecker.shared.setIgnoredWords(dictionary.words, inSpellDocumentWithTag: view.spellCheckerDocumentTag)
     }
 
@@ -130,6 +131,10 @@ struct WriterSurface: NSViewRepresentable {
         assistance.schedule(view, file: completionFile, latex: false)
     }
 
+    func checkCompletedWord(in view: WriterCompletionText) {
+        view.checkCompletedEditorWord { [weak self] in self?.spelling == true }
+    }
+
     func refreshCompletion() {
         guard assistance.preferencesChanged(), let view = window?.firstResponder as? WriterCompletionText,
               view.completionCanvas === self else { return }
@@ -138,6 +143,7 @@ struct WriterSurface: NSViewRepresentable {
 
     func recheckSpelling(_ view: NSTextView) {
         guard spelling, view.window != nil, !view.string.isEmpty else { return }
+        view.clearEditorSpellingMarks()
         let types = NSTextCheckingResult.CheckingType.spelling.union(.grammar).rawValue
         view.checkText(in: NSRange(location: 0, length: view.string.utf16.count), types: types, options: [:])
     }
@@ -346,6 +352,7 @@ struct WriterSurface: NSViewRepresentable {
     override func didChangeText() {
         super.didChangeText()
         completionCanvas?.scheduleCompletion(in: self)
+        completionCanvas?.checkCompletedWord(in: self)
     }
     func acceptCompletion() -> Bool { completionCanvas?.assistance.accept(self) == true }
     override func insertTab(_ sender: Any?) {

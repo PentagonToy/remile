@@ -6,19 +6,23 @@ struct CopilotWordContext {
     let row: Int
     let column: Int
     private let lineBefore: String
+    private let leadingContext: String
+    private let trailingContext: String
     let prefix: InlineWordCompletion
 
     init(before: String, after: String, prefix: InlineWordCompletion) {
-        let leading = String(before.suffix(4_000))
+        let leading = String(before.suffix(InlineWordCompletion.contextBefore))
         let lines = leading.components(separatedBy: "\n")
         lineBefore = lines.last ?? ""
-        source = leading + String(after.prefix(1_000))
+        leadingContext = leading
+        trailingContext = String(after.prefix(InlineWordCompletion.contextAfter))
+        source = leading + trailingContext
         row = lines.count - 1
         column = lineBefore.utf16.count
         self.prefix = prefix
     }
 
-    /// Show two words, with room for one more when the suggestion includes an article.
+    /// Convert the server edit range to the suffix the editor can accept.
     func suffix(from item: [String: Any]) -> (text: String, acceptedLength: Int, partial: Bool)? {
         guard let insertion = item["insertText"] as? String,
               let range = item["range"] as? [String: [String: Int]],
@@ -29,20 +33,7 @@ struct CopilotWordContext {
         let matched = line.substring(from: offset)
         guard insertion.hasPrefix(matched) else { return nil }
         let addition = insertion.dropFirst(matched.count)
-        let tail = addition.prefix(while: InlineWordCompletion.isWordCharacter)
-        guard var text = prefix.insertion(for: prefix.prefix + tail) else { return nil }
-        var remainder = addition.dropFirst(tail.count)
-        var wordCount = 1
-        let articles: Set<String> = ["a", "an", "the"]
-        var wordLimit = articles.contains((prefix.prefix + tail).lowercased()) ? 3 : 2
-        while wordCount < wordLimit, remainder.first == " " {
-            let next = remainder.dropFirst().prefix(while: InlineWordCompletion.isWordCharacter)
-            guard next.count <= 48, next.first?.isLetter == true, next.last?.isLetter == true else { break }
-            text += " " + next
-            remainder = remainder.dropFirst(1 + next.count)
-            wordCount += 1
-            if articles.contains(next.lowercased()) { wordLimit = 3 }
-        }
+        guard let text = prefix.proseSuffix(from: prefix.prefix + addition, before: leadingContext, after: trailingContext) else { return nil }
         return (text, matched.utf16.count + text.utf16.count, addition != text)
     }
 }

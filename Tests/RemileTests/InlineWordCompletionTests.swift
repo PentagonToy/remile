@@ -69,21 +69,208 @@ final class InlineWordCompletionTests: XCTestCase {
         XCTAssertNil(InlineWordCompletion(before: "The flame "))
     }
 
+    func testCompletionCanStartAfterSentencePunctuation() {
+        for before in ["The run ended. ", "Are the results stable? ", "However, ", "解析完了。 "] {
+            XCTAssertEqual(InlineWordCompletion(before: before, allowNextWord: true)?.maximumWords, 6, before)
+        }
+        XCTAssertNil(InlineWordCompletion(before: #"\cite. "#, allowNextWord: true))
+        XCTAssertNil(InlineWordCompletion(before: "The run ended.\n", allowNextWord: true))
+        XCTAssertNil(InlineWordCompletion(before: "The run ended. ", allowNextWord: true, finishesWordOnly: true))
+    }
+
+    func testBothProvidersUseTheSameProseLimits() throws {
+        let boundary = try XCTUnwrap(InlineWordCompletion(before: "Results ", allowNextWord: true))
+        let typed = try XCTUnwrap(InlineWordCompletion(before: "Results indi", minimumLetters: 2))
+        XCTAssertEqual(boundary.proseSuffix(from: "indicate a clear trend under these conditions"), "indicate a clear trend under these")
+        XCTAssertEqual(typed.proseSuffix(from: "indicate a clear trend"), "cate a")
+        XCTAssertEqual(boundary.proseSuffix(from: "indicate\nanother line"), "indicate")
+        XCTAssertEqual(typed.proseSuffix(from: "indicate, with reservations"), "cate")
+        XCTAssertNil(boundary.proseSuffix(from: "NONE"))
+        XCTAssertNil(boundary.proseSuffix(from: "the answer is NONE"))
+        XCTAssertNil(boundary.proseSuffix(from: #"\cite{baseline}"#))
+        XCTAssertNil(typed.proseSuffix(from: "show that"))
+        XCTAssertNil(boundary.proseSuffix(from: "The sum of the samples", before: "It equals the sum of the samples divided by "))
+        XCTAssertNil(boundary.proseSuffix(from: "obtained in three runs", after: " obtained in three runs."))
+        XCTAssertEqual(boundary.proseSuffix(from: "the number of samples", before: "It equals the sum of the samples divided by "), "the number of samples")
+    }
+
+    func testRepeatedContinuationRequiresSpecificUnambiguousWording() throws {
+        let before = "We estimate the filtered reaction rate from the model. We estimate the filtered reaction "
+        let completion = try XCTUnwrap(InlineWordCompletion(before: before, allowNextWord: true))
+        XCTAssertEqual(completion.repeatedContinuation(before: before), "rate from the model")
+        XCTAssertNil(completion.repeatedContinuation(before: "We estimate the filtered reaction rate from the model. We capture the filtered reaction progress in the experiment. We estimate the filtered reaction "))
+        XCTAssertNil(completion.repeatedContinuation(before: "We estimate the filtered reaction rate from the model. They estimate the "))
+    }
+
+    func testRepeatedTerminologyPreservesOnlyWordsSupportedByTheDocument() throws {
+        let established = "We estimate the filtered reaction rate from the model. We estimate the filtered reaction ra"
+        let completion = try XCTUnwrap(InlineWordCompletion(before: established, minimumLetters: 2))
+        XCTAssertEqual(completion.repeatedContinuation(before: established), "te from")
+
+        let diverging = "We estimate the filtered reaction rate first. We estimate the filtered reaction rate separately. We estimate the filtered reaction ra"
+        XCTAssertEqual(completion.repeatedContinuation(before: diverging), "te")
+        XCTAssertNil(completion.repeatedContinuation(before: "We estimate the filtered reaction rate first. We estimate the filtered reaction radius separately. We estimate the filtered reaction ra"))
+
+        let boundary = try XCTUnwrap(InlineWordCompletion(before: "We estimate the filtered reaction ", allowNextWord: true))
+        let shared = "We estimate the filtered reaction rate coefficient at each point. We estimate the filtered reaction rate coefficient locally. We estimate the filtered reaction "
+        XCTAssertEqual(boundary.repeatedContinuation(before: shared), "rate coefficient")
+        let sentence = "The test used the coarse mesh. We repeated the run in three stages. The test used the coarse mesh. "
+        XCTAssertEqual(boundary.repeatedContinuation(before: sentence), "We repeated the run in three")
+    }
+
+    func testProseCompletionLeavesLaTeXArgumentsToTheEditor() {
+        for input in [#"\citep[see][p. 10]{Smi"#, #"\ref{eq:ene"#, #"\ac{RAN"#, "\\cite{\n  Smi"] {
+            XCTAssertFalse(InlineWordCompletion.canCompleteProse(after: input, latex: true), input)
+        }
+        XCTAssertTrue(InlineWordCompletion.canCompleteProse(after: #"Following \cite{Baseline}, we observed "#, latex: true))
+        XCTAssertTrue(InlineWordCompletion.canCompleteProse(after: #"\\cite{Smi"#, latex: true))
+        XCTAssertTrue(InlineWordCompletion.canCompleteProse(after: #"\ref{eq:ene"#, latex: false))
+    }
+
+    @MainActor func testNativeEditorReusesSlowApplePhraseThroughTypingAndTab() async throws {
+        _ = NSApplication.shared
+        let defaults = UserDefaults.standard
+        let original = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        var fixture = original
+        fixture[EditorAssistance.inlinePreference] = true
+        fixture[CopilotExtension.activationPreference] = false
+        defaults.setVolatileDomain(fixture, forName: UserDefaults.argumentDomain)
+        defer { defaults.setVolatileDomain(original, forName: UserDefaults.argumentDomain) }
+        var pending: CheckedContinuation<String?, Never>?
+        var requests = 0
+        let assistance = EditorAssistance(appleCompletion: { _, _, _ in
+            requests += 1
+            return await withCheckedContinuation { pending = $0 }
+        })
+        defer { pending?.resume(returning: nil) }
+        let frame = NSRect(x: 0, y: 0, width: 650, height: 300)
+        let view = NSTextView(frame: frame)
+        view.font = .systemFont(ofSize: 15)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { assistance.cancel(); window.close() }
+        window.contentView = view
+        XCTAssertTrue(window.makeFirstResponder(view))
+        let leading = "Résumé 🌊\nResults "
+        let trailing = "\nThe next paragraph stays intact."
+        view.string = leading + trailing
+        view.setSelectedRange(NSRange(location: leading.utf16.count, length: 0))
+        assistance.schedule(view, file: nil, latex: false)
+        for _ in 0..<150 where pending == nil { try await Task.sleep(for: .milliseconds(5)) }
+        let reply = try XCTUnwrap(pending)
+        pending = nil
+        try await Task.sleep(for: .milliseconds(520))
+        let typed = "indicate a "
+        for character in typed {
+            view.insertText(String(character), replacementRange: view.selectedRange())
+            assistance.selectionChanged(view)
+            assistance.schedule(view, file: nil, latex: false)
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        reply.resume(returning: "indicate a clear trend across all")
+        func ghost() -> NSTextField? { view.subviews.compactMap { $0 as? NSTextField }.first }
+        for _ in 0..<100 where ghost() == nil { try await Task.sleep(for: .milliseconds(5)) }
+        let shown = try XCTUnwrap(ghost())
+        XCTAssertEqual(shown.stringValue, "clear trend across all")
+        XCTAssertEqual(requests, 1)
+        XCTAssertEqual(view.string, leading + typed + trailing)
+        view.insertText("c", replacementRange: view.selectedRange())
+        assistance.selectionChanged(view)
+        assistance.schedule(view, file: nil, latex: false)
+        for _ in 0..<100 where ghost()?.stringValue != "lear trend across all" { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(ghost() === shown)
+        XCTAssertEqual(shown.stringValue, "lear trend across all")
+        XCTAssertEqual(requests, 1)
+        XCTAssertTrue(assistance.accept(view))
+        XCTAssertEqual(view.string, leading + typed + "clear" + trailing)
+        XCTAssertEqual(ghost()?.stringValue, " trend across all")
+        XCTAssertTrue(assistance.accept(view))
+        XCTAssertEqual(view.string, leading + typed + "clear trend" + trailing)
+    }
+
+    @MainActor func testCompletingAProseWordKeepsFollowingTextIntact() async throws {
+        _ = NSApplication.shared
+        let defaults = UserDefaults.standard
+        let original = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        var fixture = original
+        fixture[EditorAssistance.inlinePreference] = true
+        fixture[CopilotExtension.activationPreference] = false
+        defaults.setVolatileDomain(fixture, forName: UserDefaults.argumentDomain)
+        defer { defaults.setVolatileDomain(original, forName: UserDefaults.argumentDomain) }
+        var requests = 0
+        let assistance = EditorAssistance(appleCompletion: { completion, _, after in
+            requests += 1
+            XCTAssertEqual(after, " was measured.")
+            XCTAssertEqual(completion.maximumWords, 1)
+            return completion.proseSuffix(from: "viscosity increased")
+        })
+        let frame = NSRect(x: 0, y: 0, width: 650, height: 300)
+        let view = NSTextView(frame: frame)
+        view.font = .systemFont(ofSize: 15)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { assistance.cancel(); window.close() }
+        window.contentView = view
+        XCTAssertTrue(window.makeFirstResponder(view))
+        let leading = "The viscos"
+        view.string = "The viscosity was measured."
+        view.setSelectedRange(NSRange(location: leading.utf16.count, length: 0))
+        assistance.schedule(view, file: nil, latex: false)
+        try await Task.sleep(for: .milliseconds(90))
+        XCTAssertEqual(requests, 0, "Leave the existing word alone when the caret is inside it")
+        view.string = leading + " was measured."
+        view.setSelectedRange(NSRange(location: leading.utf16.count, length: 0))
+        assistance.schedule(view, file: nil, latex: false)
+        for _ in 0..<150 where !view.subviews.contains(where: { ($0 as? NSTextField)?.stringValue == "ity" }) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(requests, 1)
+        XCTAssertTrue(assistance.accept(view))
+        XCTAssertEqual(view.string, "The viscosity was measured.")
+        XCTAssertFalse(view.subviews.contains { $0 is NSTextField })
+    }
+
     @MainActor func testAppleIntelligenceCompletesSyntheticEnglishWhenOptedIn() async throws {
         guard ProcessInfo.processInfo.environment["REMILE_APPLE_WORD_LIVE"] == "1" else {
             throw XCTSkip("Opt in to the on-device Apple Intelligence smoke check")
         }
         let status = AppleIntelligence.status()
         guard status.ready else { throw XCTSkip(status.message) }
-        let before = "The experiment measures the dynamic viscos"
-        let completion = try XCTUnwrap(InlineWordCompletion(before: before))
-        let suffix = await EditorAssistance.appleSuffix(completion, before: before, after: " of water.")
-        XCTAssertEqual(suffix, "ity")
-
-        let first = "Results "
-        let boundary = try XCTUnwrap(InlineWordCompletion(before: first, allowNextWord: true))
-        let next = await EditorAssistance.appleSuffix(boundary, before: first, after: " that temperature rose.")
-        XCTAssertNotNil(next)
+        let cases = [
+            (before: "The experiment measures the dynamic viscos", after: " of water.", required: "ity"),
+            (before: "The capital city of Finland is Hel", after: ".", required: "sinki"),
+            (before: #"Following \cite{Baseline}, the mesh was refined until "#, after: "", required: ""),
+            (before: "The mean is the sum of the values divided by ", after: ".", required: ""),
+            (before: "We repeated the simulation three times to ", after: " of the measurements.", required: ""),
+        ]
+        var phrases = 0
+        for fixture in cases {
+            let completion = try XCTUnwrap(InlineWordCompletion(before: fixture.before, allowNextWord: true))
+            let start = ContinuousClock.now
+            let suffix = await EditorAssistance.appleSuffix(completion, before: fixture.before, after: fixture.after)
+            print("Apple Intelligence (\(start.duration(to: .now))): \(fixture.before)<CURSOR>\(fixture.after) → \(suffix ?? "NONE")")
+            if !fixture.required.isEmpty {
+                XCTAssertTrue(try XCTUnwrap(suffix).hasPrefix(fixture.required))
+            } else if let suffix {
+                let words = suffix.split(separator: " ").count
+                XCTAssertLessThanOrEqual(words, 6)
+                if words >= 2 { phrases += 1 }
+            }
+        }
+        XCTAssertGreaterThanOrEqual(phrases, 2)
+        let sentence = "We consider two sources of error. The first is sensor drift. "
+        let boundary = try XCTUnwrap(InlineWordCompletion(before: sentence, allowNextWord: true))
+        let opening = await EditorAssistance.appleSuffix(boundary, before: sentence, after: "")
+        print("Apple Intelligence next sentence: \(opening ?? "NONE")")
+        XCTAssertNotNil(opening)
+        for (before, after) in [
+            ("The experiments were performed in a wind tunnel at ", " for each run."),
+            ("The sample was heated to ", " for twenty minutes.")
+        ] {
+            let completion = try XCTUnwrap(InlineWordCompletion(before: before, allowNextWord: true))
+            let suggestion = await EditorAssistance.appleSuffix(completion, before: before, after: after)
+            XCTAssertNil(suggestion, "An unstated experimental condition should not be suggested")
+        }
     }
 
     func testPartiallyTypedWordInsertsOnlyMatchingSuffix() {

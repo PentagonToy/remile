@@ -8,6 +8,38 @@ final class TeXMathEditingTests: XCTestCase {
         return (markedSource.replacingOccurrences(of: "¦", with: ""), NSRange(location: marker.location, length: 0))
     }
 
+    func testRendererCommandsAppearInDisplayMathCompletion() throws {
+        for tex in [false, true] {
+            for (prefix, template) in [
+                (#"\textr"#, #"\textrm{}"#),
+                (#"\textsf"#, #"\textsf{}"#),
+                (#"\texttt"#, #"\texttt{}"#),
+                (#"\mathfr"#, #"\mathfrak{}"#),
+                (#"\dbin"#, #"\dbinom{}{}"#),
+                (#"\underrighta"#, #"\underrightarrow{}"#),
+            ] {
+                let (source, selection) = input("$$\n\(prefix)¦\n$$")
+                let context = try XCTUnwrap(EditorCompletion.context(source, selection: selection, tex: tex))
+                XCTAssertEqual(context.items.filter { $0.label == template }.map(\.insertion), [template])
+                let caret = try XCTUnwrap(template.firstIndex(of: "{"))
+                XCTAssertEqual(context.items.first?.insertion, template)
+                XCTAssertEqual(context.items.first?.caret, template[...caret].utf16.count)
+            }
+
+            let (existing, caret) = input("$$\n\\textrm¦{}\n$$")
+            let exact = try XCTUnwrap(EditorCompletion.context(existing, selection: caret, tex: tex))
+            XCTAssertEqual(exact.exactArgumentCommand(in: existing)?.insertion, #"\textrm"#)
+            XCTAssertEqual(exact.exactArgumentCommand(in: existing)?.caret, #"\textrm{"#.utf16.count)
+        }
+    }
+
+    func testMathCompletionTemplatesRenderWithSampleArguments() {
+        for template in MathCompletion.commands {
+            let formula = template.replacingOccurrences(of: "{}", with: "{x}")
+            XCTAssertNoThrow(try MathMarkup.render(formula, display: true), template)
+        }
+    }
+
     func testSubscriptPairsInTeXMathAndUsesUTF16Offsets() throws {
         for example in [#"한글 🌊 $u¦$"#, "$$\nu¦\n$$", #"\(u¦\)"#, #"\[u¦\]"#, #"\begin{equation}u¦\end{equation}"#, #"\begin{align*}u¦ &= v\end{align*}"#] {
             let (source, selection) = input(example)
@@ -44,6 +76,77 @@ final class TeXMathEditingTests: XCTestCase {
         for example in [#"x_{t¦}"#, #"$\text{x¦}$"#, #"$\label{eq¦}$"#, #"$x_{t¦i}$"#, #"$x {t¦}$"#] {
             let (source, selection) = input(example)
             XCTAssertNil(TeXMathEditing.tabDestination(source, selection: selection), example)
+        }
+    }
+
+    func testSizedDelimitersInsertTheirMatchingRightSide() throws {
+        for (example, key, expected) in [
+            (#"한글 🌊 $\left¦$"#, "[", #"[\right]"#),
+            (#"$\left ¦$"#, "(", #"(\right)"#),
+            (#"$\left\¦$"#, "{", #"{\right\}"#),
+            (#"$\left\langl¦$"#, "e", #"e\right\rangle"#),
+            (#"$\left¦$"#, "|", #"|\right|"#),
+            (#"$\Biggl¦$"#, "[", #"[\Biggr]"#),
+            (#"$\left¦\right]$"#, "[", "["),
+            (#"$\left¦  \right]$"#, "[", "[")
+        ] {
+            let (source, selection) = input(example)
+            let change = try XCTUnwrap(TeXMathEditing.delimiterChange(source, selection: selection, replacement: key), example)
+            XCTAssertEqual(change.range, selection)
+            XCTAssertEqual(change.text, expected, example)
+            XCTAssertEqual(change.selection, NSRange(location: selection.location + 1, length: 0))
+        }
+        let (source, selection) = input(#"$\left¦x$"#)
+        XCTAssertNil(TeXMathEditing.delimiterChange(source, selection: selection, replacement: "["))
+        let selected = NSRange(location: selection.location, length: 1)
+        let wrapped = try XCTUnwrap(TeXMathEditing.delimiterChange(source, selection: selected, replacement: "["))
+        XCTAssertEqual(wrapped.text, #"[x\right]"#)
+        XCTAssertEqual(wrapped.selection, NSRange(location: selection.location + 1, length: 1))
+    }
+
+    func testPlainBracesPairAtTheEndOfMathAndEscapedOpenersStayBalanced() throws {
+        for (example, key, expected) in [
+            ("$x¦$", "{", "{}"),
+            (#"\(x¦\)"#, "[", "[]"),
+            (#"\begin{equation}x¦\end{equation}"#, "(", "()"),
+            (#"Text \¦"#, "(", #"(\)"#),
+            (#"Text \¦"#, "[", #"[\]"#),
+            (#"$\¦$"#, "{", #"{\}"#)
+        ] {
+            let (source, selection) = input(example)
+            let change = try XCTUnwrap(TeXMathEditing.delimiterChange(source, selection: selection, replacement: key), example)
+            XCTAssertEqual(change.text, expected, example)
+        }
+        for example in [#"\left¦"#, #"$\left¦$"#, #"\verb|$\left¦$|"#, #"$x % \left¦$"#] {
+            let (source, selection) = input(example)
+            XCTAssertNil(TeXMathEditing.delimiterChange(source, selection: selection, replacement: "."), example)
+        }
+        for example in [#"\left¦"#, #"\verb|$\left¦$|"#, #"$x % \left¦$"#] {
+            let (source, selection) = input(example)
+            XCTAssertNil(TeXMathEditing.delimiterChange(source, selection: selection, replacement: "["), example)
+        }
+    }
+
+    func testCanMovePastAnInsertedMathCloserWithoutDuplicatingIt() throws {
+        let (source, selection) = input(#"$\left[x¦\right]$"#)
+        let skip = try XCTUnwrap(TeXMathEditing.delimiterChange(source, selection: selection, replacement: "]"))
+        XCTAssertEqual(skip.text, "")
+        XCTAssertEqual(skip.selection.location, selection.location + #"\right]"#.utf16.count)
+        XCTAssertEqual(TeXMathEditing.tabDestination(source, selection: selection), skip.selection.location)
+
+        let (named, caret) = input(#"$\left\langle valu¦\right\rangle$"#)
+        XCTAssertNil(TeXMathEditing.delimiterChange(named, selection: caret, replacement: "e"))
+        XCTAssertEqual(TeXMathEditing.tabDestination(named, selection: caret), caret.location + #"\right\rangle"#.utf16.count)
+
+        for (example, key, closer) in [
+            (#"$\left[x\right¦\right]$"#, "]", #"\right]"#),
+            (#"$\left\langle x\right\rangl¦\right\rangle$"#, "e", #"\right\rangle"#)
+        ] {
+            let (source, selection) = input(example)
+            let change = try XCTUnwrap(TeXMathEditing.delimiterChange(source, selection: selection, replacement: key))
+            XCTAssertEqual(change.range.length, closer.utf16.count - key.utf16.count)
+            XCTAssertEqual(change.text, "")
+            XCTAssertEqual(change.selection.location, selection.location + 1)
         }
     }
 

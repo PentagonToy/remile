@@ -42,6 +42,8 @@ Place the caret next to a bracket to see its partner. A red outline marks a brac
 
 While the cursor is inside a supported equation, the preview below the source grows for multiple rows and scales to fit long equations. Use **Settings → Advanced → LaTeX → Live equation preview** to turn it off. With automatic delimiter pairing enabled, type `_` or `^` to insert braces around a subscript or superscript. At the closing brace, press Tab to leave the argument. In a fraction, Tab moves from the numerator to the denominator, then out of the fraction. An incomplete edit dims the last valid preview of the same equation. Use the PDF build to check equations that use custom commands.
 
+Automatic pairing also works for ordinary braces, brackets and parentheses inside equations. Type `\left[` to insert `\right]`, or use a sized opener such as `\bigl(` to insert `\bigr)`. The cursor stays inside the pair. Press Tab immediately before an inserted TeX closer to move past it.
+
 In the completion list, use the arrow keys to see the shape of a fraction, root or other supported maths template. Press Tab or Return to insert the command with empty arguments.
 
 In an `align` environment, the preview highlights the equation row at the cursor. To reuse a formula, select its source and choose **Equation Templates → Save Selection as Template** from the context menu. Choose the template by name from the same menu to insert it.

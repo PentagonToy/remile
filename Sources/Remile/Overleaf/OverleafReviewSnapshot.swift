@@ -7,7 +7,7 @@ struct OverleafReviewSnapshot {
         (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(value))
             ?? (try? Date.ISO8601FormatStyle().parse(value))
     }
-    struct Anchor {
+    struct Anchor: Sendable {
         let file: String
         let source: String
         let version: Int?
@@ -21,7 +21,7 @@ struct OverleafReviewSnapshot {
             return .init(file: file, line: line, range: NSRange(location: offset, length: length))
         }
     }
-    struct Change: Identifiable {
+    struct Change: Identifiable, Sendable {
         let id: String
         let documentID: String
         let changeID: String

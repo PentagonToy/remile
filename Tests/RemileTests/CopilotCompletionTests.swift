@@ -95,8 +95,12 @@ final class CopilotCompletionTests: XCTestCase {
         let boundary = try XCTUnwrap(InlineWordCompletion(before: initialWord, allowNextWord: true))
         let next = CopilotWordContext(before: "Heading\n" + initialWord, after: "", prefix: boundary)
         XCTAssertEqual(next.suffix(from: item("Results indicate that", start: 0, end: 8))?.text, "indicate that")
-        XCTAssertEqual(next.suffix(from: item("Results indicate a trend beyond", start: 0, end: 8))?.text, "indicate a trend")
-        XCTAssertEqual(next.suffix(from: item("Results the main trend continues", start: 0, end: 8))?.text, "the main trend")
+        let phrase = "indicate a trend beyond the expected range"
+        let continuation = try XCTUnwrap(next.suffix(from: item("Results " + phrase, start: 0, end: 8)))
+        XCTAssertEqual(continuation.text, boundary.proseSuffix(from: phrase))
+        XCTAssertEqual(continuation.text, "indicate a trend beyond the expected")
+        XCTAssertEqual(continuation.acceptedLength, "Results indicate a trend beyond the expected".utf16.count)
+        XCTAssertTrue(continuation.partial)
         XCTAssertEqual(context.suffix(from: item("turbulence increases the mixing", start: 7, end: 10))?.text, "bulence increases")
         XCTAssertNil(next.suffix(from: item("Results \\cite{example}", start: 0, end: 8)))
         XCTAssertNil(InlineWordCompletion(before: #"\cite "#, allowNextWord: true))
@@ -186,7 +190,7 @@ final class CopilotCompletionTests: XCTestCase {
         XCTAssertNotNil(status?["status"] as? String)
     }
 
-    @MainActor func testEditorUsesCopilotThenFallsBackToAppleIntelligence() async throws {
+    @MainActor func testEditorUsesOnlyTheActiveCompletionProvider() async throws {
         _ = NSApplication.shared
         let defaults = UserDefaults.standard
         let original = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
@@ -213,7 +217,7 @@ final class CopilotCompletionTests: XCTestCase {
             copilotRequests += 1
             if copilotRequests == 1 {
                 if context.prefix.prefix.isEmpty {
-                    return .init(text: "indicate", accepted: { _ in })
+                    return copilotHasSuggestion ? .init(text: "indicate", accepted: { _ in }) : nil
                 }
                 return await withCheckedContinuation { pending = $0 }
             }
@@ -230,13 +234,12 @@ final class CopilotCompletionTests: XCTestCase {
         defer { assistance.cancel(); window.close() }
         window.contentView = view
         XCTAssertTrue(window.makeFirstResponder(view))
-        let source = "The experiment measures turbulence.\nThe experiment measures tur"
+        let source = "An experiment characterised turbulence.\nThe experiment measures tur"
         let cases = [
             (enabled: true, online: true, typed: "b", expected: "bulence increases", copilot: 1, apple: 0),
             (enabled: true, online: true, typed: "bulence ", expected: "bulence increases", copilot: 1, apple: 0),
             (enabled: true, online: true, typed: "bulence in", expected: "bulence increases", copilot: 1, apple: 0),
             (enabled: true, online: true, typed: "x", expected: "xample", copilot: 2, apple: 0),
-            (enabled: true, online: true, typed: "", expected: "bulent", copilot: 1, apple: 1),
             (enabled: true, online: false, typed: "", expected: "bulent", copilot: 0, apple: 1),
             (enabled: false, online: true, typed: "", expected: "bulent", copilot: 0, apple: 1)
         ]
@@ -244,7 +247,7 @@ final class CopilotCompletionTests: XCTestCase {
             fixture[CopilotExtension.activationPreference] = scenario.enabled
             defaults.setVolatileDomain(fixture, forName: UserDefaults.argumentDomain)
             usage.online = scenario.online
-            copilotHasSuggestion = !scenario.typed.isEmpty
+            copilotHasSuggestion = true
             copilotRequests = 0
             appleRequests = 0
             acceptedLengths = []
@@ -261,14 +264,12 @@ final class CopilotCompletionTests: XCTestCase {
                 pending = nil
                 XCTAssertTrue(view.subviews.compactMap { $0 as? NSTextField }.isEmpty, "Do not preview a different suggestion while waiting")
                 XCTAssertEqual(appleRequests, 0)
-                if copilotHasSuggestion {
-                    view.insertText(scenario.typed, replacementRange: view.selectedRange())
-                    assistance.selectionChanged(view)
-                    assistance.schedule(view, file: nil, latex: false)
-                }
-                reply.resume(returning: copilotHasSuggestion ? .init(text: "bulence increases", accepted: {
+                view.insertText(scenario.typed, replacementRange: view.selectedRange())
+                assistance.selectionChanged(view)
+                assistance.schedule(view, file: nil, latex: false)
+                reply.resume(returning: .init(text: "bulence increases", accepted: {
                     acceptedLengths.append($0)
-                }) : nil)
+                }))
             }
             while !view.subviews.contains(where: { $0 is NSTextField }), ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(10))
@@ -300,13 +301,26 @@ final class CopilotCompletionTests: XCTestCase {
             XCTAssertEqual(view.string, source + scenario.expected)
         }
 
+        fixture[CopilotExtension.activationPreference] = true
+        defaults.setVolatileDomain(fixture, forName: UserDefaults.argumentDomain)
+        copilotHasSuggestion = false
+        copilotRequests = 0
+        appleRequests = 0
+        view.string = "Results "
+        view.setSelectedRange(NSRange(location: view.string.utf16.count, length: 0))
+        assistance.schedule(view, file: nil, latex: false)
+        for _ in 0..<100 where copilotRequests == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(copilotRequests, 1)
+        XCTAssertEqual(appleRequests, 0)
+        XCTAssertFalse(view.subviews.contains { $0 is NSTextField })
+
         for useCopilot in [true, false] {
             fixture[CopilotExtension.activationPreference] = useCopilot
             defaults.setVolatileDomain(fixture, forName: UserDefaults.argumentDomain)
             copilotHasSuggestion = true
             copilotRequests = 0
             appleRequests = 0
-            view.string = "Results "
+            view.string = "The run ended. "
             view.setSelectedRange(NSRange(location: view.string.utf16.count, length: 0))
             assistance.schedule(view, file: nil, latex: false)
             let deadline = ContinuousClock.now.advanced(by: .seconds(2))
@@ -318,7 +332,7 @@ final class CopilotCompletionTests: XCTestCase {
             XCTAssertEqual(copilotRequests, useCopilot ? 1 : 0)
             XCTAssertEqual(appleRequests, useCopilot ? 0 : 1)
             XCTAssertTrue(assistance.accept(view))
-            XCTAssertEqual(view.string, "Results " + expected)
+            XCTAssertEqual(view.string, "The run ended. " + expected)
         }
 
         waitForApple = true
@@ -364,21 +378,25 @@ final class CopilotCompletionTests: XCTestCase {
         let executable = URL(fileURLWithPath: environment["REMILE_COPILOT_INSTALL_FIXTURE"] ?? path)
         let copilot = CopilotExtension(executable: executable, defaults: defaults)
         defer { copilot.stop(); defaults.removePersistentDomain(forName: suite) }
-        await copilot.signIn()
-        XCTAssertEqual(copilot.status, .ready, copilot.message ?? "")
-        XCTAssertTrue(CopilotExtension.isEnabled(in: defaults))
+        await copilot.checkConnection()
+        guard copilot.status == .ready else { throw XCTSkip("GitHub Copilot is not connected on this Mac") }
+        defaults.set(true, forKey: CopilotExtension.activationPreference)
+        defaults.set(true, forKey: CopilotExtension.preference)
         XCTAssertTrue(FileManager.default.isExecutableFile(atPath: executable.path))
         let examples = [
             (false, "The large-eddy simulation resolves the dominant eddies. The filtered equations describe homogeneous isotropic tur"),
-            (true, "\\section{Methods}\nThe results are consistent with fully developed tur")
+            (true, "\\section{Methods}\nThe results are consistent with fully developed tur"),
+            (false, "The capital city of Finland is ")
         ]
         for (latex, before) in examples {
-            let prefix = try XCTUnwrap(InlineWordCompletion(before: before))
+            let prefix = try XCTUnwrap(InlineWordCompletion(before: before, allowNextWord: true))
             let context = CopilotWordContext(before: before, after: "", prefix: prefix)
+            let start = ContinuousClock.now
             let proposal = await copilot.complete(context, file: nil, latex: latex)
-            let suffix = try XCTUnwrap(proposal?.text, "GitHub returned no word suffix for the synthetic document")
+            print("GitHub Copilot (\(start.duration(to: .now))): \(before)<CURSOR> → \(proposal?.text ?? "NONE")")
+            let suffix = try XCTUnwrap(proposal?.text, "GitHub returned no suffix for the synthetic document")
             let words = suffix.split(separator: " ")
-            XCTAssertTrue((1...2).contains(words.count))
+            XCTAssertTrue((1...prefix.maximumWords).contains(words.count))
             let first = try XCTUnwrap(words.first)
             XCTAssertEqual(prefix.insertion(for: prefix.prefix + first), String(first))
         }

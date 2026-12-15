@@ -225,7 +225,8 @@ import SwiftUI
         wake()
     }
     func flush() async { await flush(force: false) }
-    private func flush(force: Bool, allowKeychainApproval: Bool = false, departing: Bool = false) async {
+    private func flush(force: Bool, allowKeychainApproval: Bool = false, departing: Bool = false,
+                       rejecting: OverleafReviewSnapshot.Change? = nil) async {
         guard enabled, visible || departing, !connecting, !Task.isCancelled,
               (!reviewing || force && !departing), let project, let library, let connection else { return }
         let wasLoading = loadingRemote
@@ -318,7 +319,7 @@ import SwiftUI
                 var drafts: [OverleafDraft.Recovery] = []
                 let attempt = Result {
                     try OverleafGitSync.synchronise(connection, root: root, recovery: folder, transport: transport,
-                                                   allowPush: allowPush, recovered: { drafts.append($0) }) { transfers.append($0) }
+                                                   allowPush: allowPush, rejecting: rejecting, recovered: { drafts.append($0) }) { transfers.append($0) }
                 }
                 return (attempt, transfers, drafts)
             }
@@ -477,7 +478,7 @@ import SwiftUI
                 guard let edit = project.editSource, edit(change.anchor.file, change.anchor.source, after, "Reject Overleaf change", true) else {
                     throw OverleafGit.Failure("Open the source editor before rejecting this change.")
                 }
-                edited(); await flush(force: true)
+                edited(); await flush(force: true, rejecting: change)
             }
             guard connected, issue == nil, pendingDocumentCount == 0, project.buffers[change.anchor.file] == after else {
                 throw OverleafGit.Failure("The rejection is saved locally. Finish syncing before retrying.")

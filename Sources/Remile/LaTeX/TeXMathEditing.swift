@@ -39,6 +39,83 @@ enum TeXMathEditing {
         return .init(range: selection, text: marker + "{}", selection: NSRange(location: caret + 2, length: 0))
     }
 
+    private static let sizedDelimiters = [
+        "(": ")", "[": "]", "<": ">", "|": "|",
+        #"\{"#: #"\}"#, #"\|"#: #"\|"#, #"\langle"#: #"\rangle"#,
+        #"\lvert"#: #"\rvert"#, #"\lVert"#: #"\rVert"#, #"\lfloor"#: #"\rfloor"#, #"\lceil"#: #"\rceil"#
+    ]
+    private static let plainDelimiters = ["(": ")", "[": "]", "{": "}"]
+    private static let escapedDelimiters = ["(": #"\)"#, "[": #"\]"#, "{": #"\}"#, "|": #"\|"#]
+    private static let sizingCommands = [
+        #"\left"#: #"\right"#, #"\bigl"#: #"\bigr"#, #"\Bigl"#: #"\Bigr"#,
+        #"\biggl"#: #"\biggr"#, #"\Biggl"#: #"\Biggr"#
+    ]
+    private static let sizedOpening = try! NSRegularExpression(pattern: #"\\(?:left|[bB]igg?l)[ \t]*"#)
+    private static let sizedClosers = Set(sizingCommands.values.flatMap { command in sizedDelimiters.values.map { command + $0 } })
+    private static let delimiterKeys = Set(sizedDelimiters.keys.compactMap(\.last) +
+                                          plainDelimiters.keys.compactMap(\.last) +
+                                          sizedDelimiters.values.compactMap(\.last) + ["}"])
+
+    static func delimiterChange(_ source: String, selection: NSRange, replacement: String) -> MarkdownEditing.Change? {
+        guard replacement.count == 1, let character = replacement.first, delimiterKeys.contains(character) else { return nil }
+        let text = source as NSString, caret = selection.location
+        guard caret <= text.length, selection.length <= text.length - caret else { return nil }
+        let start = max(0, caret - 32)
+        let prefix = (text.substring(with: NSRange(location: start, length: caret - start)) + replacement) as NSString
+        let next = text.substring(with: NSRange(location: NSMaxRange(selection), length: min(16, text.length - NSMaxRange(selection))))
+
+        let prefixRange = NSRange(location: 0, length: prefix.length)
+        if let match = sizedOpening.matches(in: prefix as String, range: prefixRange).last,
+           !escaped(text, at: start + match.range.location) {
+            let opening = prefix.substring(with: match.range).trimmingCharacters(in: .whitespaces)
+            let delimiter = prefix.substring(from: NSMaxRange(match.range))
+            if let command = sizingCommands[opening], let closing = sizedDelimiters[delimiter],
+               isInMath(text, caret: start + match.range.location) {
+                let closer = command + closing
+                if next.drop(while: \.isWhitespace).hasPrefix(closer) {
+                    return MarkdownEditing.wrap(source, selection: selection, before: replacement, after: "")
+                }
+                // A user adding an opener before existing text can select the contents to wrap.
+                if selection.length > 0 || next.isEmpty || next.first?.isWhitespace == true ||
+                    next.first.map({ "$)]}".contains($0) }) == true || next.hasPrefix(#"\end"#) ||
+                    closingDelimiter(at: next) != nil {
+                    return MarkdownEditing.wrap(source, selection: selection, before: replacement, after: closer)
+                }
+            }
+        }
+
+        if caret > 0, escaped(text, at: caret), let closer = escapedDelimiters[replacement] {
+            let inMath = isInMath(text, caret: caret - 1)
+            if replacement == "{" || replacement == "|" || !inMath {
+                return MarkdownEditing.wrap(source, selection: selection, before: replacement, after: next.hasPrefix(closer) ? "" : closer)
+            }
+        }
+
+        if selection.length == 0, let closer = closingDelimiter(at: next), closer.last == character {
+            let typedLength = closer.utf16.count - replacement.utf16.count
+            let typed = prefix.hasSuffix(closer) && caret >= typedLength ? typedLength : 0
+            let opening = caret - typed
+            if (typed > 0 || ")]}>|".contains(character)), !escaped(text, at: opening),
+               isInMath(text, caret: opening) {
+                return .init(range: NSRange(location: opening, length: typed), text: "",
+                             selection: NSRange(location: opening + closer.utf16.count, length: 0))
+            }
+        }
+
+        // The general editor already pairs before whitespace and plain closers.
+        if let closing = plainDelimiters[replacement], selection.length == 0, !escaped(text, at: caret),
+           (next.hasPrefix("$") || next.hasPrefix(#"\)"#) || next.hasPrefix(#"\]"#) ||
+            next.hasPrefix(#"\end"#) || closingDelimiter(at: next) != nil), isInMath(text, caret: caret) {
+            return MarkdownEditing.wrap(source, selection: selection, before: replacement, after: closing)
+        }
+        return nil
+    }
+
+    private static func closingDelimiter(at tail: String) -> String? {
+        sizedClosers.first(where: { tail.hasPrefix($0) }) ??
+            escapedDelimiters.values.first(where: { tail.hasPrefix($0) })
+    }
+
     private static let argumentCommand = try! NSRegularExpression(
         pattern: #"(?<!\\)\\(?:frac|dfrac|tfrac|binom|sqrt|hat|bar|vec|overline|underline|mathbf|mathrm|mathbb)\s*$"#
     )
@@ -46,8 +123,13 @@ enum TeXMathEditing {
     static func tabDestination(_ source: String, selection: NSRange) -> Int? {
         let text = source as NSString
         let caret = selection.location
-        guard selection.length == 0, caret > 0, caret < text.length, text.character(at: caret) == 125,
-              !escaped(text, at: caret), scan(text, caret: caret, preview: false) != nil else { return nil }
+        guard selection.length == 0, caret > 0, caret < text.length, !escaped(text, at: caret) else { return nil }
+        if text.character(at: caret) == 92 {
+            let tail = text.substring(with: NSRange(location: caret, length: min(16, text.length - caret)))
+            guard let closer = closingDelimiter(at: tail), isInMath(text, caret: caret) else { return nil }
+            return caret + closer.utf16.count
+        }
+        guard text.character(at: caret) == 125, isInMath(text, caret: caret) else { return nil }
         let lowerBound = max(0, caret - maximumFormula)
         guard let opening = openingBrace(in: text, before: caret, lowerBound: lowerBound), opening > 0 else { return nil }
         let preceding = text.character(at: opening - 1)

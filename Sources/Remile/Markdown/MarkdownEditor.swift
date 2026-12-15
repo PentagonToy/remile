@@ -61,6 +61,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
     private var settingsObserver: NSObjectProtocol?
     private var networkObserver: AnyCancellable?
     private var appliedLanguage: String?
+    private var appliedSpelling: Bool?
     private var appliedDictionary: [String] = []
     private var spellingSource = ""
     private var spellingExcluded: [NSRange] = []
@@ -191,6 +192,10 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         if scroll?.rulersVisible != numbers { scroll?.rulersVisible = numbers }
         if numbers { scroll?.verticalRulerView?.needsDisplay = true }
         let spellcheck = spellingEnabled
+        if appliedSpelling != spellcheck {
+            appliedSpelling = spellcheck
+            if !spellcheck { view.clearEditorSpellingMarks() }
+        }
         if view.isGrammarCheckingEnabled != spellcheck { view.isGrammarCheckingEnabled = spellcheck }
         if view.isContinuousSpellCheckingEnabled != spellcheck { view.isContinuousSpellCheckingEnabled = spellcheck }
         let language = UserDefaults.standard.string(forKey: "editor.language") ?? "Automatic"
@@ -202,6 +207,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         let dictionary = EditorDictionary.current.words
         if dictionary != appliedDictionary {
             appliedDictionary = dictionary
+            view.clearEditorSpellingMarks()
             NSSpellChecker.shared.setIgnoredWords(dictionary, inSpellDocumentWithTag: view.spellCheckerDocumentTag)
             if spellcheck, view.window != nil {
                 let types = NSTextCheckingResult.CheckingType.spelling.union(.grammar).rawValue
@@ -296,6 +302,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         fadeFlash(); changed(view.string); scroll?.verticalRulerView?.needsDisplay = true; scheduleStyle(); if !findState.visible { scheduleCompletion(); assistance.schedule(view, file: completionFile, latex: texTheme != nil) }
         updateBracketMatch()
         scheduleMathPreview()
+        view.checkCompletedEditorWord { [weak self] in self?.spellingEnabled == true }
     }
 
     func showRecoveredDraft(_ draft: OverleafDraft.Recovery) {
@@ -336,9 +343,11 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         draftNotice = nil
     }
     func textView(_ view: NSTextView, didCheckTextIn range: NSRange, types checkingTypes: NSTextCheckingTypes, options: [NSSpellChecker.OptionKey: Any] = [:], results: [NSTextCheckingResult], orthography: NSOrthography, wordCount: Int) -> [NSTextCheckingResult] {
-        let excluded = spellingExclusions(in: view.string)
+        guard !results.isEmpty else { return results }
+        let source = view.string
+        let excluded = spellingExclusions(in: source)
         let inProse = results.filter { EditorSpellcheck.accepts($0.range, excluded: excluded) }
-        return EditorDictionary.current.checkingResults(inProse, in: view.string as NSString)
+        return EditorDictionary.current.checkingResults(inProse, in: source as NSString)
     }
     func spellingExclusions(in source: String) -> [NSRange] {
         if spellingSource != source { spellingSource = source; spellingExcluded = EditorSpellcheck.excluded(source) }
@@ -758,7 +767,10 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
                   textView.undoManager?.isUndoing != true, textView.undoManager?.isRedoing != true else { return true }
             change = TeXMathEditing.scriptChange(textView.string, selection: affectedCharRange, marker: replacementString)
         } else {
-            change = MarkdownEditing.pair(textView.string, range: affectedCharRange, replacement: replacementString)
+            let source = textView.string
+            let mathPair = mathDocument != nil && textView.undoManager?.isUndoing != true && textView.undoManager?.isRedoing != true
+                ? TeXMathEditing.delimiterChange(source, selection: affectedCharRange, replacement: replacementString) : nil
+            change = mathPair ?? MarkdownEditing.pair(source, range: affectedCharRange, replacement: replacementString)
         }
         guard let change else { return true }
         pairing = true; defer { pairing = false }

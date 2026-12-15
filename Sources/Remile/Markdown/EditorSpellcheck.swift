@@ -11,6 +11,23 @@ enum EditorSpellcheck {
         #"\\[A-Za-z@]+\*?"#,
         #"https?://[^\s<>]+|\]\([^\s)]*\)|<!--[^>]*-->"#
     ].compactMap { try? NSRegularExpression(pattern: $0) }
+    private static let completedWord = try! NSRegularExpression(
+        pattern: #"(?<![\p{L}\p{M}\p{N}'’‐‑-])([\p{L}\p{M}]+(?:[-‐‑'’][\p{L}\p{M}]+)*)[ .,!?:;。！？\t\r\n]\z"#
+    )
+
+    static func completedWord(in source: NSString, caret: Int) -> NSRange? {
+        guard caret > 2, caret <= source.length,
+              let delimiter = UnicodeScalar(source.character(at: caret - 1)),
+              " .,!?:;。！？\t\r\n".unicodeScalars.contains(delimiter) else { return nil }
+        let length = min(caret, 129)
+        let context = source.rangeOfComposedCharacterSequences(for: NSRange(location: caret - length, length: length))
+        guard NSMaxRange(context) == caret, context.length <= 160 else { return nil }
+        let excerpt = source.substring(with: context)
+        guard let word = completedWord.firstMatch(in: excerpt, range: NSRange(location: 0, length: context.length))?.range(at: 1),
+              (2...64).contains(word.length) else { return nil }
+        return NSRange(location: context.location + word.location, length: word.length)
+    }
+
     static func excluded(_ source: String) -> [NSRange] {
         let range = NSRange(location: 0, length: (source as NSString).length)
         return patterns.flatMap { $0.matches(in: source, range: range).map(\.range) }

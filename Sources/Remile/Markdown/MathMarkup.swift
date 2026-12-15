@@ -8,10 +8,15 @@ enum MathMarkup {
         "cases", "gathered", "smallmatrix", "array", "multline", "multline*",
     ]
     static let completionTemplates: Set<String> = {
-        let names = Set(Parser.symbols.keys).union(Parser.spaces.keys)
-        let bare = names.filter { $0.allSatisfy { $0.isASCII && $0.isLetter } }
+        let bare = Set(Parser.symbols.keys).union(Parser.spaces.keys)
+            .filter { $0.allSatisfy { $0.isASCII && $0.isLetter } }
         let grouped = Set(Parser.accents.keys).union(Parser.annotatedArrows.keys)
-        return Set(bare.map { "\\" + $0 }).union(grouped.map { "\\" + $0 + "{}" })
+            .union(Parser.strikeNotations.keys).union(Parser.textStyles.keys).union(Parser.mathVariants.keys)
+        var templates = Set(bare.map { "\\" + $0 })
+        templates.formUnion(grouped.map { "\\" + $0 + "{}" })
+        templates.formUnion(Style.allCases.map { "\\" + $0.rawValue })
+        templates.formUnion(Command.allCases.compactMap(\.completionTemplate))
+        return templates
     }()
 
     static func completionPreview(_ command: String) -> String? {
@@ -42,12 +47,41 @@ enum MathMarkup {
             }
         }
     }
-    private enum Style: String {
+    private enum Style: String, CaseIterable {
         case displaystyle, textstyle, scriptstyle, scriptscriptstyle
 
         var openingTag: String {
             let level = self == .scriptstyle ? 1 : self == .scriptscriptstyle ? 2 : 0
             return "<mstyle displaystyle=\"\(self == .displaystyle)\" scriptlevel=\"\(level)\">"
+        }
+    }
+
+    private enum Command: String, CaseIterable {
+        case frac, dfrac, tfrac, cfrac, boxed, binom, dbinom, tbinom, overset, stackrel, underset
+        case overbrace, underbrace, substack, phantom, hphantom, vphantom, mathstrut, smash, sqrt
+        case tag, operatorname, underline, overrightarrow, overleftarrow, overleftrightarrow
+        case underrightarrow, underleftarrow, underleftrightarrow, bmod, not, mod, pmod, pod
+        case left, right, big, bigl, bigm, bigr, Big, Bigl, Bigm, Bigr
+        case bigg, biggl, biggm, biggr, Bigg, Biggl, Biggm, Biggr, middle
+        case label, notag, nonumber, begin
+
+        var completionTemplate: String? {
+            let suffix: String
+            switch self {
+            case .frac, .dfrac, .tfrac, .cfrac, .binom, .dbinom, .tbinom, .overset, .stackrel, .underset:
+                suffix = "{}{}"
+            case .boxed, .overbrace, .underbrace, .substack, .phantom, .hphantom, .vphantom, .smash, .sqrt,
+                 .tag, .operatorname, .underline, .overrightarrow, .overleftarrow, .overleftrightarrow,
+                 .underrightarrow, .underleftarrow, .underleftrightarrow, .mod, .pmod, .pod:
+                suffix = "{}"
+            case .mathstrut, .bmod, .notag, .nonumber:
+                suffix = ""
+            // Delimiters, environment names and negation need context-specific input.
+            case .left, .right, .big, .bigl, .bigm, .bigr, .Big, .Bigl, .Bigm, .Bigr,
+                 .bigg, .biggl, .biggm, .biggr, .Bigg, .Biggl, .Biggm, .Biggr, .middle, .begin, .not, .label:
+                return nil
+            }
+            return "\\" + rawValue + suffix
         }
     }
 
@@ -168,51 +202,62 @@ enum MathMarkup {
             if let value = Self.symbols[name] {
                 return Node(xml: "<\(value.1)>\(escape(value.0))</\(value.1)>", limits: Self.limitOperators.contains(name))
             }
-            switch name {
-            case "frac", "dfrac", "tfrac", "cfrac":
+            if let width = Self.spaces[name] {
+                return Node(xml: "<mspace width=\"\(width)\"/>")
+            }
+            if let notation = Self.strikeNotations[name] {
+                return Node(xml: "<menclose notation=\"\(notation)\">\(try atom(single: true).xml)</menclose>")
+            }
+            if let style = Self.textStyles[name] {
+                let attribute = style.isEmpty ? "" : " style=\"\(style)\""
+                return Node(xml: "<mtext\(attribute)>\(escape(try textGroup()))</mtext>")
+            }
+            if let variant = Self.mathVariants[name] {
+                return Node(xml: "<mstyle mathvariant=\"\(variant)\">\(try atom(single: true).xml)</mstyle>")
+            }
+            guard let command = Command(rawValue: name) else { throw Failure.command(name) }
+            switch command {
+            case .frac, .dfrac, .tfrac, .cfrac:
                 let outerDisplay = display
                 defer { display = outerDisplay }
                 // shortcut: centred continued fractions, extend when the preview can align their numerators
-                if name == "cfrac" {
+                if command == .cfrac {
                     spaces()
                     guard !has("[") else { throw Failure.command(name) }
                     display = true
                 }
                 let fraction = "<mfrac>\(try atom(single: true).xml)\(try atom(single: true).xml)</mfrac>"
-                switch name {
-                case "frac": return Node(xml: fraction)
-                case "cfrac": return Node(xml: Style.displaystyle.openingTag + fraction + "</mstyle>")
-                default: return Node(xml: "<mstyle displaystyle=\"\(name == "dfrac")\">\(fraction)</mstyle>")
+                switch command {
+                case .frac: return Node(xml: fraction)
+                case .cfrac: return Node(xml: Style.displaystyle.openingTag + fraction + "</mstyle>")
+                default: return Node(xml: "<mstyle displaystyle=\"\(command == .dfrac)\">\(fraction)</mstyle>")
                 }
-            case "boxed":
+            case .boxed:
                 return Node(xml: "<mrow style=\"border:1px solid currentColor;padding:0.15em\">\(try atom(single: true).xml)</mrow>")
-            case "cancel", "bcancel", "xcancel":
-                let notation = Self.strikeNotations[name]!
-                return Node(xml: "<menclose notation=\"\(notation)\">\(try atom(single: true).xml)</menclose>")
-            case "binom", "dbinom", "tbinom":
+            case .binom, .dbinom, .tbinom:
                 return Node(xml: "<mrow><mo>(</mo><mfrac linethickness=\"0\">\(try atom(single: true).xml)\(try atom(single: true).xml)</mfrac><mo>)</mo></mrow>")
-            case "overset", "stackrel", "underset":
+            case .overset, .stackrel, .underset:
                 let annotation = try atom(single: true).xml
                 let base = try atom(single: true).xml
-                let tag = name == "underset" ? "munder" : "mover"
+                let tag = command == .underset ? "munder" : "mover"
                 return Node(xml: "<\(tag)>\(base)\(annotation)</\(tag)>")
-            case "overbrace", "underbrace":
-                let over = name == "overbrace"
+            case .overbrace, .underbrace:
+                let over = command == .overbrace
                 let tag = over ? "mover" : "munder"
                 let accent = over ? "accent" : "accentunder"
                 let brace = over ? "⏞" : "⏟"
                 return Node(xml: "<\(tag) \(accent)=\"true\">\(try atom(single: true).xml)<mo stretchy=\"true\">\(brace)</mo></\(tag)>",
                             braceAnnotation: true)
-            case "substack":
+            case .substack:
                 return try table(rawGroup(), aligned: false, start: position, stack: true)
-            case "phantom":
+            case .phantom:
                 return Node(xml: "<mphantom>\(try atom(single: true).xml)</mphantom>")
-            case "hphantom":
+            case .hphantom:
                 return Node(xml: "<mpadded height=\"0\" depth=\"0\"><mphantom>\(try atom(single: true).xml)</mphantom></mpadded>")
-            case "vphantom", "mathstrut":
-                let content = name == "mathstrut" ? "<mo>(</mo>" : try atom(single: true).xml
+            case .vphantom, .mathstrut:
+                let content = command == .mathstrut ? "<mo>(</mo>" : try atom(single: true).xml
                 return Node(xml: "<mpadded width=\"0\"><mphantom>\(content)</mphantom></mpadded>")
-            case "smash":
+            case .smash:
                 spaces()
                 let topOnly = has("[t]")
                 let bottomOnly = has("[b]")
@@ -222,68 +267,56 @@ enum MathMarkup {
                 let height = bottomOnly ? "" : #" height="0""#
                 let depth = topOnly ? "" : #" depth="0""#
                 return Node(xml: "<mpadded\(height)\(depth)>\(try atom(single: true).xml)</mpadded>")
-            case "sqrt":
+            case .sqrt:
                 spaces()
                 if position < characters.count, characters[position] == "[" {
                     position += 1; let degree = try expression(until: "]")
                     return Node(xml: "<mroot>\(try atom(single: true).xml)<mrow>\(degree)</mrow></mroot>")
                 }
                 return Node(xml: "<msqrt>\(try atom(single: true).xml)</msqrt>")
-            case "tag":
+            case .tag:
                 spaces()
                 let bare = has("*")
                 if bare { position += 1 }
                 let label = escape(try rawGroup())
                 return Node(xml: "<mspace width=\"1em\"/><mtext>\(bare ? label : "(\(label))")</mtext>")
-            case "text", "textrm", "textnormal", "textup", "mbox":
-                return Node(xml: "<mtext>\(escape(try textGroup()))</mtext>")
-            case "textbf", "textit", "textsf", "texttt":
-                let style = Self.textStyles[name]!
-                return Node(xml: "<mtext style=\"\(style)\">\(escape(try textGroup()))</mtext>")
-            case "operatorname":
+            case .operatorname:
                 let hasLimits = has("*")
                 if hasLimits { position += 1 }
                 let text = try rawGroup().replacingOccurrences(of: #"\,"#, with: " ")
                 return Node(xml: "<mo>\(escape(text))</mo>", limits: hasLimits)
-            case "mathrm", "mathbf", "mathit", "mathbb", "mathcal", "mathscr", "mathsf", "mathtt", "mathfrak", "boldsymbol", "bm":
-                let variant = ["mathrm": "normal", "mathbf": "bold", "mathit": "italic", "mathbb": "double-struck", "mathcal": "script", "mathscr": "script", "mathsf": "sans-serif", "mathtt": "monospace", "mathfrak": "fraktur", "boldsymbol": "bold-italic", "bm": "bold-italic"][name]!
-                return Node(xml: "<mstyle mathvariant=\"\(variant)\">\(try atom(single: true).xml)</mstyle>")
-            case "underline": return Node(xml: "<munder accentunder=\"true\">\(try atom(single: true).xml)<mo>¯</mo></munder>")
-            case "overrightarrow", "overleftarrow", "overleftrightarrow",
-                 "underrightarrow", "underleftarrow", "underleftrightarrow":
+            case .underline: return Node(xml: "<munder accentunder=\"true\">\(try atom(single: true).xml)<mo>¯</mo></munder>")
+            case .overrightarrow, .overleftarrow, .overleftrightarrow,
+                 .underrightarrow, .underleftarrow, .underleftrightarrow:
                 let under = name.hasPrefix("under")
                 let tag = under ? "munder" : "mover"
                 let accent = under ? "accentunder" : "accent"
                 let arrow = name.hasSuffix("leftrightarrow") ? "↔" : name.hasSuffix("leftarrow") ? "←" : "→"
                 return Node(xml: "<\(tag) \(accent)=\"true\">\(try atom(single: true).xml)<mo stretchy=\"true\">\(arrow)</mo></\(tag)>")
-            case "bmod": return Node(xml: "<mo lspace=\"0.22em\" rspace=\"0.22em\">mod</mo>")
-            case "not":
+            case .bmod: return Node(xml: "<mo lspace=\"0.22em\" rspace=\"0.22em\">mod</mo>")
+            case .not:
                 let relation = try atom(single: true).xml
                 guard let negated = Self.negatedRelations[relation] else { throw Failure.command(name) }
                 return Node(xml: "<mo>\(negated)</mo>")
-            case "mod", "pmod", "pod":
+            case .mod, .pmod, .pod:
                 let modulus = try atom(single: true).xml
                 let label = "<mtext>mod</mtext><mspace width=\"0.33em\"/>"
-                let body = name == "mod" ? label + modulus : "<mo>(</mo>\(name == "pmod" ? label : "")\(modulus)<mo>)</mo>"
+                let body = command == .mod ? label + modulus : "<mo>(</mo>\(command == .pmod ? label : "")\(modulus)<mo>)</mo>"
                 return Node(xml: "<mrow><mspace width=\"0.5em\"/>\(body)</mrow>")
-            case "left", "right",
-                 "big", "bigl", "bigm", "bigr", "Big", "Bigl", "Bigm", "Bigr",
-                 "bigg", "biggl", "biggm", "biggr", "Bigg", "Biggl", "Biggm", "Biggr":
+            case .left, .right,
+                 .big, .bigl, .bigm, .bigr, .Big, .Bigl, .Bigm, .Bigr,
+                 .bigg, .biggl, .biggm, .biggr, .Bigg, .Biggl, .Biggm, .Biggr:
                 spaces(); if position < characters.count && characters[position] == "." { position += 1; return Node(xml: "<mrow/>") }
                 return try atom()
-            case "middle":
+            case .middle:
                 let delimiter = try atom(single: true).xml
                 guard delimiter.hasPrefix("<mo>") else { throw Failure.syntax }
                 return Node(xml: "<mo stretchy=\"true\">" + delimiter.dropFirst(4))
-            case ",", ":", ";", " ", "quad", "qquad", "thinspace", "medspace", "thickspace", "enspace", "!":
-                let width = Self.spaces[name] ?? "0.2em"
-                return Node(xml: "<mspace width=\"\(width)\"/>")
-            case "label":
+            case .label:
                 _ = try rawGroup()
                 return Node(xml: "")
-            case "notag", "nonumber": return Node(xml: "<mrow/>")
-            case "begin": return try matrix(name: rawGroup())
-            default: throw Failure.command(name)
+            case .notag, .nonumber: return Node(xml: "<mrow/>")
+            case .begin: return try matrix(name: rawGroup())
             }
         }
         mutating func annotatedArrow(_ arrow: String) throws -> Node {
@@ -428,6 +461,7 @@ enum MathMarkup {
             "xhookleftarrow": "↩", "xhookrightarrow": "↪", "xrightleftharpoons": "⇌",
         ]
         static let spaces = [
+            ",": "0.2em", ":": "0.2em", ";": "0.2em", " ": "0.2em",
             "quad": "1em", "qquad": "2em", "enspace": "0.5em",
             "thinspace": "0.167em", "medspace": "0.222em", "thickspace": "0.278em", "!": "-0.15em",
         ]
@@ -443,8 +477,14 @@ enum MathMarkup {
             "cancel": "updiagonalstrike", "bcancel": "downdiagonalstrike", "xcancel": "updiagonalstrike downdiagonalstrike",
         ]
         static let textStyles = [
+            "text": "", "textrm": "", "textnormal": "", "textup": "", "mbox": "",
             "textbf": "font-weight:bold", "textit": "font-style:italic",
             "textsf": "font-family:sans-serif", "texttt": "font-family:monospace",
+        ]
+        static let mathVariants = [
+            "mathrm": "normal", "mathbf": "bold", "mathit": "italic", "mathbb": "double-struck",
+            "mathcal": "script", "mathscr": "script", "mathsf": "sans-serif", "mathtt": "monospace",
+            "mathfrak": "fraktur", "boldsymbol": "bold-italic", "bm": "bold-italic",
         ]
         static let accents = [
             "hat": "^", "widehat": "^", "bar": "¯", "overline": "¯", "vec": "→", "tilde": "~",

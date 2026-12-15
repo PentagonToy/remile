@@ -50,6 +50,37 @@ final class TeXProjectInputTests: XCTestCase {
         XCTAssertFalse(view.undoManager?.canUndo ?? false)
     }
 
+    @MainActor func testTypingTeXDelimitersPairsAndKeepsTheCaretInside() throws {
+        _ = NSApplication.shared
+        let editor = MarkdownEditorController()
+        editor.texTheme = .remile
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 300),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = editor.makeView()
+        defer { editor.suspend(); window.close() }
+        let view = try XCTUnwrap(editor.textView)
+        XCTAssertTrue(window.makeFirstResponder(view))
+
+        let source = #"$\left$"#
+        editor.update(source, size: 15, serif: false, document: "test.tex")
+        let caret = NSRange(location: source.utf16.count - 1, length: 0)
+        view.setSelectedRange(caret)
+        view.insertText("[", replacementRange: caret)
+        XCTAssertEqual(view.string, #"$\left[\right]$"#)
+        XCTAssertEqual(view.selectedRange().location, caret.location + 1)
+        view.insertText("x", replacementRange: view.selectedRange())
+        XCTAssertTrue(editor.textView(view, doCommandBy: #selector(NSResponder.insertTab(_:))))
+        XCTAssertEqual(view.string, #"$\left[x\right]$"#)
+        XCTAssertEqual(view.selectedRange().location, view.string.utf16.count - 1)
+
+        editor.update("$c_$", size: 15, serif: false, document: "test.tex")
+        view.setSelectedRange(NSRange(location: 3, length: 0))
+        view.insertText("{", replacementRange: view.selectedRange())
+        XCTAssertEqual(view.string, "$c_{}$")
+        XCTAssertEqual(view.selectedRange(), NSRange(location: 4, length: 0))
+    }
+
     @MainActor func testReturnContinuesAnIndentedTeXListInOneUndoStep() throws {
         _ = NSApplication.shared
         let editor = MarkdownEditorController()
