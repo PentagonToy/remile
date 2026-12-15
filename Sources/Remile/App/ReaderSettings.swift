@@ -15,7 +15,7 @@ struct ReaderSettings: View {
     }
 
     private enum AdvancedSection: String, CaseIterable {
-        case interface = "Interface", search = "Search", pdf = "PDF", markdown = "Markdown", latex = "LaTeX"
+        case interface = "Interface", shortcuts = "Shortcuts", search = "Search", pdf = "PDF", markdown = "Markdown", latex = "LaTeX"
     }
 
     @AppStorage("editor.sidebarArtwork") private var sidebarArtwork = true
@@ -28,6 +28,8 @@ struct ReaderSettings: View {
     @State private var section = Category.general
     @State private var advanced = AdvancedSection.interface
     @State private var confirmsDefaultPreferences = false
+
+    private let sidebarWidth: CGFloat = 142
 
     var body: some View {
         VStack(spacing: 0) {
@@ -46,7 +48,7 @@ struct ReaderSettings: View {
                 VStack(spacing: 6) {
                     ForEach(Category.allCases, id: \.self) { category($0) }
                     Spacer()
-                }.padding(12).frame(width: 142).background(RemileStyle.sidebar)
+                }.padding(12).frame(width: sidebarWidth).background(RemileStyle.sidebar)
                     .overlay(alignment: .trailing) {
                         if contrast == .increased {
                             Rectangle().fill(RemileStyle.divider(contrast)).frame(width: 1)
@@ -64,6 +66,9 @@ struct ReaderSettings: View {
                     }.padding(.horizontal, 22).padding(.top, 16).padding(.bottom, 8)
                     content
                 }.frame(maxWidth: .infinity, maxHeight: .infinity).background(RemileStyle.background).smoothScrolling()
+            }.overlay(alignment: .leading) {
+                PaneBoundary(leading: RemileStyle.sidebar, trailing: RemileStyle.background)
+                    .padding(.leading, sidebarWidth - PaneBoundary.width / 2)
             }
         }.font(RemileType.control).buttonStyle(RemileActionStyle()).toggleStyle(.switch)
             .frame(width: 720, height: 560).background(RemileStyle.background).presentationBackground(RemileStyle.background)
@@ -114,6 +119,7 @@ struct ReaderSettings: View {
                         Button("Restore Default Preferences…") { confirmsDefaultPreferences = true }
                     }
                 }.formStyle(.grouped).scrollContentBackground(.hidden)
+            case .shortcuts: WorkspaceShortcutSettings()
             case .search: LibrarySearchSettings()
             case .pdf: PDFSettingsForm()
             case .markdown: MarkdownSettingsForm()

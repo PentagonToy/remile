@@ -44,10 +44,51 @@ struct LibrarySummary: Sendable, Equatable {
 }
 struct LibraryIndexedDocument: Identifiable, Sendable {
     let path: String
+    let folderID: String
     let emptyPages: Int
-    let failed: Bool
+    let error: String?
+    var failed: Bool { error != nil }
     var id: String { path }
-    var status: String { failed ? "Not indexed" : emptyPages > 0 ? "\(emptyPages) pages without text" : "Indexed" }
+    var name: String { URL(fileURLWithPath: path).lastPathComponent }
+    var status: String { failed ? "Not indexed" : emptyPages == 1 ? "1 page without text" : emptyPages > 1 ? "\(emptyPages) pages without text" : "Indexed" }
+}
+
+enum LibraryCoverage: String, CaseIterable, Sendable {
+    case attention = "Needs attention", failed = "Not indexed", textless = "Pages without text", all = "All files"
+
+    var condition: String {
+        switch self {
+        case .attention: " AND (documents.error IS NOT NULL OR documents.empty_pages>0)"
+        case .failed: " AND documents.error IS NOT NULL"
+        case .textless: " AND documents.empty_pages>0"
+        case .all: ""
+        }
+    }
+}
+
+struct LibrarySearchFilter: Equatable, Sendable {
+    enum Kind: String, CaseIterable, Sendable {
+        case all = "All formats", pdf = "PDF", markdown = "Markdown"
+    }
+
+    var folderID: String?
+    var fileName = ""
+    var kind: Kind = .all
+    var requireAllWords = false
+    var isActive: Bool { folderID != nil || !fileName.isEmpty || kind != .all || requireAllWords }
+
+    // Both ranked retrieval and the FTS fallback apply this before ordering and paging.
+    var predicate: (sql: String, values: [String]) {
+        var sql = "", values: [String] = []
+        if let folderID { sql += " AND documents.folder=?"; values.append(folderID) }
+        if !fileName.isEmpty { sql += " AND remile_file_name_matches(documents.path,?)"; values.append(fileName) }
+        switch kind {
+        case .all: break
+        case .pdf: sql += " AND lower(documents.path) LIKE '%.pdf'"
+        case .markdown: sql += " AND lower(documents.path) NOT LIKE '%.pdf'"
+        }
+        return (sql, values)
+    }
 }
 
 struct LibraryHit: Identifiable, Sendable {
@@ -123,6 +164,58 @@ struct SearchPageStructure {
 }
 
 /// Serial ownership of one SQLite connection; PDF objects never leave this actor.
+/// A shared budget for background document and excerpt work from every index.
+actor SearchWorkerPool {
+    static let limit = 3
+    static let shared = SearchWorkerPool()
+    private var active = 0
+    private var waiting: [(id: UUID, continuation: CheckedContinuation<Void, Error>)] = []
+
+    nonisolated func run<T: Sendable>(_ operation: @Sendable () throws -> T) async throws -> T {
+        try await acquire()
+        let result = Result {
+            try Task.checkCancellation()
+            return try operation()
+        }
+        await release()
+        return try result.get()
+    }
+
+    private func acquire() async throws {
+        try Task.checkCancellation()
+        if active < Self.limit {
+            active += 1
+            return
+        }
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                } else if active < Self.limit {
+                    active += 1
+                    continuation.resume()
+                } else {
+                    waiting.append((id, continuation))
+                }
+            }
+        } onCancel: {
+            Task { await self.cancel(id) }
+        }
+    }
+
+    private func release() {
+        if waiting.isEmpty { active -= 1 }
+        else { waiting.removeFirst().continuation.resume() }
+    }
+
+    private func cancel(_ id: UUID) {
+        if let index = waiting.firstIndex(where: { $0.id == id }) {
+            waiting.remove(at: index).continuation.resume(throwing: CancellationError())
+        }
+    }
+}
+
 actor LibraryIndex {
     static let shared = LibraryIndex()
 
@@ -149,10 +242,15 @@ actor LibraryIndex {
     private let location: URL
     private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
     private var refreshing = false
+    private let indexWorkers: Int
+    private let excerptWorkers: Int
 
-    init(location: URL? = nil) {
+    init(location: URL? = nil, indexWorkers: Int? = nil, excerptWorkers: Int? = nil) {
         self.location = location ?? StorageLocation.search
         self.managedLocation = location == nil
+        let available = min(SearchWorkerPool.limit, max(1, ProcessInfo.processInfo.activeProcessorCount))
+        self.indexWorkers = min(available, max(1, indexWorkers ?? available))
+        self.excerptWorkers = min(available, max(1, excerptWorkers ?? available))
     }
     deinit { if let database { sqlite3_close(database) } }
 
@@ -169,11 +267,22 @@ actor LibraryIndex {
         database = handle
         sqlite3_busy_timeout(handle, 1500)
         do {
+            let result = sqlite3_create_function_v2(handle, "remile_file_name_matches", 2, SQLITE_UTF8 | SQLITE_DETERMINISTIC, nil, { context, _, inputs in
+                guard let inputs, let path = sqlite3_value_text(inputs[0]), let term = sqlite3_value_text(inputs[1]) else {
+                    sqlite3_result_int(context, 0)
+                    return
+                }
+                let name = String(cString: path).split(separator: "/").last ?? ""
+                let match = name.range(of: String(cString: term), options: [.caseInsensitive, .diacriticInsensitive]) != nil
+                sqlite3_result_int(context, match ? 1 : 0)
+            }, nil, nil, nil)
+            guard result == SQLITE_OK else { throw failure() }
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: location.path)
             try execute("PRAGMA journal_mode=WAL")
             try execute("PRAGMA foreign_keys=ON")
             try execute("CREATE TABLE IF NOT EXISTS folders(id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, bookmark BLOB NOT NULL)")
             try execute("CREATE TABLE IF NOT EXISTS documents(path TEXT PRIMARY KEY, folder TEXT NOT NULL REFERENCES folders(id) ON DELETE CASCADE, revision TEXT NOT NULL, pages INTEGER NOT NULL, empty_pages INTEGER NOT NULL, error TEXT)")
+            try execute("CREATE INDEX IF NOT EXISTS documents_by_folder ON documents(folder)")
             try execute("CREATE VIRTUAL TABLE IF NOT EXISTS pages USING fts5(path UNINDEXED, page UNINDEXED, heading, body, tokenize='unicode61 remove_diacritics 2')")
             try execute("CREATE VIRTUAL TABLE IF NOT EXISTS search_pages USING fts5(path UNINDEXED,page UNINDEXED,heading,body,bibliography,tokenize='unicode61 remove_diacritics 2')")
             try execute("CREATE TABLE IF NOT EXISTS search_identity(id TEXT NOT NULL)")
@@ -206,13 +315,42 @@ actor LibraryIndex {
     }
 
     func indexedDocuments(issuesOnly: Bool = false) throws -> [LibraryIndexedDocument] {
+        try indexedDocuments(coverage: issuesOnly ? .attention : .all)
+    }
+
+    func indexedDocuments(coverage: LibraryCoverage, filter: LibrarySearchFilter = .init(), offset: Int = 0, limit: Int = 2000) throws -> [LibraryIndexedDocument] {
         try connect()
-        let rows = try statement("SELECT path,empty_pages,error IS NOT NULL FROM documents WHERE ?='0' OR error IS NOT NULL OR empty_pages>0 ORDER BY error IS NOT NULL DESC,empty_pages DESC,path LIMIT 2000", [issuesOnly ? "1" : "0"]); defer { sqlite3_finalize(rows) }
-        // Only problem files are requested by the Library panel.
+        let scope = filter.predicate
+        let rows = try statement("""
+            SELECT path,folder,empty_pages,error FROM documents WHERE 1=1
+            \(coverage.condition) \(scope.sql)
+            ORDER BY error IS NOT NULL DESC,empty_pages DESC,path LIMIT ? OFFSET ?
+            """, scope.values + [String(limit), String(offset)])
+        defer { sqlite3_finalize(rows) }
         var result: [LibraryIndexedDocument] = []
-        while sqlite3_step(rows) == SQLITE_ROW {
-            result.append(LibraryIndexedDocument(path: text(rows, 0), emptyPages: Int(sqlite3_column_int(rows, 1)), failed: sqlite3_column_int(rows, 2) != 0))
+        var status = sqlite3_step(rows)
+        while status == SQLITE_ROW {
+            try Task.checkCancellation()
+            let error = sqlite3_column_type(rows, 3) == SQLITE_NULL ? nil : text(rows, 3)
+            result.append(LibraryIndexedDocument(path: text(rows, 0), folderID: text(rows, 1), emptyPages: Int(sqlite3_column_int(rows, 2)), error: error))
+            status = sqlite3_step(rows)
         }
+        guard status == SQLITE_DONE else { throw failure() }
+        return result
+    }
+
+    func foldersWithCoverageIssues() throws -> Set<String> {
+        try connect()
+        let rows = try statement("SELECT DISTINCT folder FROM documents WHERE error IS NOT NULL OR empty_pages>0")
+        defer { sqlite3_finalize(rows) }
+        var result = Set<String>()
+        var status = sqlite3_step(rows)
+        while status == SQLITE_ROW {
+            try Task.checkCancellation()
+            result.insert(text(rows, 0))
+            status = sqlite3_step(rows)
+        }
+        guard status == SQLITE_DONE else { throw failure() }
         return result
     }
     private func folders() throws -> [LibraryFolder] {
@@ -284,18 +422,31 @@ actor LibraryIndex {
         } catch { try? execute("ROLLBACK"); throw error }
     }
 
-    func refresh(folderID: String? = nil, force: Bool = false, progress: @Sendable (LibraryProgress) async -> Void) async throws {
+    func refresh(folderID: String? = nil, force: Bool = false, retryFailures: Bool = false, progress: @Sendable (LibraryProgress) async -> Void) async throws {
         guard !refreshing else { throw Failure.refreshing }
         refreshing = true
         defer { refreshing = false }
         try connect(); try ensureSearchText()
         for folder in try folders() where folderID == nil || folder.id == folderID {
             try Task.checkCancellation()
+            let failed = retryFailures ? try indexedDocuments(coverage: .failed, filter: .init(folderID: folder.id), limit: -1) : []
+            if retryFailures && failed.isEmpty { continue }
             await progress(LibraryProgress(completed: 0, total: 0, name: "Checking for changes…"))
             let url = try folder.url()
             let scope = url.startAccessingSecurityScopedResource(); defer { if scope { url.stopAccessingSecurityScopedResource() } }
             var isDirectory: ObjCBool = false
             guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue else { throw Failure.inaccessible }
+            if retryFailures {
+                let root = url.resolvingSymlinksInPath().path
+                let prefix = root.hasSuffix("/") ? root : root + "/"
+                let files = failed.compactMap { document -> URL? in
+                    let file = URL(fileURLWithPath: document.path)
+                    let resolved = file.resolvingSymlinksInPath().path
+                    return resolved == file.path && resolved.hasPrefix(prefix) ? file : nil
+                }
+                try await indexFiles(files, folder: folder.id, force: false, progress: progress)
+                continue
+            }
             // An incomplete traversal must never remove files from the previous index.
             var traversalError: Error?
             let keys: Set<URLResourceKey> = [.isRegularFileKey, .contentModificationDateKey, .fileSizeKey, .fileResourceIdentifierKey]
@@ -313,23 +464,11 @@ actor LibraryIndex {
                 if ["pdf", "md", "markdown", "mdown"].contains(file.pathExtension.lowercased()), try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true {
                     let canonical = file.resolvingSymlinksInPath()
                     guard seen.insert(canonical.path).inserted else { continue }
-                    if try force || revisions[canonical.path] != revision(canonical) { files.append(canonical) }
+                    if try force || revisions[canonical.path] != Self.revision(canonical) { files.append(canonical) }
                 }
             }
             if let traversalError { throw traversalError }
-            let clock = ContinuousClock()
-            var nextProgress = clock.now
-            for (offset, file) in files.sorted(by: { $0.path < $1.path }).enumerated() {
-                try Task.checkCancellation()
-                if clock.now >= nextProgress {
-                    await progress(LibraryProgress(completed: offset, total: files.count, name: file.lastPathComponent))
-                    nextProgress = clock.now.advanced(by: .milliseconds(100))
-                }
-                try index(file, folder: folder.id, force: force)
-                if offset + 1 == files.count {
-                    await progress(LibraryProgress(completed: files.count, total: files.count, name: file.lastPathComponent))
-                }
-            }
+            try await indexFiles(files.sorted { $0.path < $1.path }, folder: folder.id, force: force, progress: progress)
             try Task.checkCancellation()
             let existing = try statement("SELECT path FROM documents WHERE folder=?", [folder.id])
             var removed: [String] = []
@@ -348,56 +487,148 @@ actor LibraryIndex {
         try prepareSearch()
     }
 
-    private func revision(_ url: URL) throws -> String {
+    private func indexFiles(_ files: [URL], folder: String, force: Bool,
+                            progress: @Sendable (LibraryProgress) async -> Void) async throws {
+        guard let first = files.first else { return }
+        let workers = indexWorkers
+        let clock = ContinuousClock()
+        await progress(LibraryProgress(completed: 0, total: files.count, name: first.lastPathComponent))
+        var nextProgress = clock.now.advanced(by: .milliseconds(100))
+        var completed = 0
+        for start in stride(from: 0, to: files.count, by: workers) {
+            let end = min(start + workers, files.count)
+            // Bound the number of decoded documents in memory and give each worker its own PDFDocument.
+            let prepared = await withTaskGroup(of: PreparedFile.self) { group in
+                for file in files[start..<end] {
+                    group.addTask {
+                        do {
+                            let document = try await SearchWorkerPool.shared.run { try Self.readIndexDocument(file) }
+                            return PreparedFile(url: file, document: .success(document))
+                        } catch { return PreparedFile(url: file, document: .failure(error)) }
+                    }
+                }
+                var results: [PreparedFile] = []
+                for await result in group { results.append(result) }
+                return results.sorted { $0.url.path < $1.url.path }
+            }
+            for entry in prepared {
+                try Task.checkCancellation()
+                try storeIndexDocument(entry.document, at: entry.url, folder: folder, force: force)
+                completed += 1
+                if clock.now >= nextProgress || completed == files.count {
+                    await progress(LibraryProgress(completed: completed, total: files.count, name: entry.url.lastPathComponent))
+                    nextProgress = clock.now.advanced(by: .milliseconds(100))
+                }
+            }
+        }
+    }
+
+    private struct PreparedFile: Sendable {
+        let url: URL
+        let document: Result<IndexDocument, Error>
+    }
+
+    private struct IndexDocument: Sendable {
+        struct Page: Sendable {
+            let number: Int
+            let heading: String
+            let body: String
+            var searchable: [String] = []
+        }
+
+        let revision: String
+        let pageCount: Int
+        let emptyPages: Int
+        let pages: [Page]
+    }
+
+    private static func revision(_ url: URL) throws -> String {
         let values = try url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey, .fileResourceIdentifierKey])
         let format = url.pathExtension.lowercased() == "pdf" ? "search-v5" : "search-v4"
         return "\(format):\(values.contentModificationDate?.timeIntervalSince1970 ?? 0):\(values.fileSize ?? 0):\(String(describing: values.fileResourceIdentifier))"
     }
-    private func index(_ url: URL, folder: String, force: Bool = false) throws {
+
+    private static func readIndexDocument(_ url: URL) throws -> IndexDocument {
         try Task.checkCancellation()
-        let stamp = try revision(url)
-        let previous = try statement("SELECT revision,error FROM documents WHERE path=?", [url.path])
-        let unchanged = sqlite3_step(previous) == SQLITE_ROW && text(previous, 0) == stamp && sqlite3_column_type(previous, 1) == SQLITE_NULL
-        sqlite3_finalize(previous)
-        if unchanged && !force { return }
-        invalidateRanker()
-        try execute("BEGIN IMMEDIATE")
-        do {
-            try execute("DELETE FROM search_pages WHERE path=?", [url.path])
-            try execute("DELETE FROM pages WHERE path=?", [url.path])
-            try autoreleasepool {
-                if url.pathExtension.lowercased() != "pdf" {
-                    let sections = SearchMarkdown.sections(try SearchMarkdown.read(url))
-                    for section in sections {
-                        try Task.checkCancellation()
-                        try execute("INSERT INTO pages(path,page,heading,body) VALUES(?,?,?,?)", [url.path, String(section.number), section.title, SearchMarkdown.searchText(section.source)])
-                    }
-                    guard try revision(url) == stamp else { throw CocoaError(.fileReadUnknown) }
-                    try execute("INSERT OR REPLACE INTO documents VALUES(?,?,?,?,?,NULL)", [url.path, folder, stamp, String(sections.count), "0"])
-                    return
-                }
-                guard let pdf = PDFDocument(url: url), !pdf.isLocked, pdf.allowsCopying else { throw Failure.invalidPDF }
-                let article = ReferencePDFMetadata.repositoryArticle(pdf)
-                var empty = 0
-                for number in (article?.page ?? 0)..<pdf.pageCount {
+        let stamp = try Self.revision(url)
+        let isPDF = url.pathExtension.lowercased() == "pdf"
+        let (pageCount, empty, extracted) = try autoreleasepool { () throws -> (Int, Int, [IndexDocument.Page]) in
+            if !isPDF {
+                let sections = SearchMarkdown.sections(try SearchMarkdown.read(url))
+                let pages = try sections.map { section in
                     try Task.checkCancellation()
-                    try autoreleasepool {
-                        let body = pdf.page(at: number)?.string ?? ""
-                        if body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { empty += 1; return }
-                        let heading = article?.page == number ? (article?.title ?? "") : ""
-                        try execute("INSERT INTO pages(path,page,heading,body) VALUES(?,?,?,?)", [url.path, String(number + 1), heading, body])
-                    }
+                    return IndexDocument.Page(number: section.number, heading: section.title, body: SearchMarkdown.searchText(section.source))
                 }
-                guard try revision(url) == stamp else { throw CocoaError(.fileReadUnknown) }
-                try execute("INSERT OR REPLACE INTO documents VALUES(?,?,?,?,?,NULL)", [url.path, folder, stamp, String(pdf.pageCount), String(empty)])
+                return (pages.count, 0, pages)
             }
-            try prepareSearchText(url.path)
-            try execute("UPDATE search_metadata SET value=value+1 WHERE key='generation'")
-            try execute("COMMIT")
+            guard let pdf = PDFDocument(url: url), !pdf.isLocked, pdf.allowsCopying else { throw Failure.invalidPDF }
+            let article = ReferencePDFMetadata.repositoryArticle(pdf)
+            var pages: [IndexDocument.Page] = [], empty = 0
+            let count = pdf.pageCount
+            for number in (article?.page ?? 0)..<count {
+                try Task.checkCancellation()
+                autoreleasepool {
+                    let body = pdf.page(at: number)?.string ?? ""
+                    if body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { empty += 1; return }
+                    let heading = article?.page == number ? (article?.title ?? "") : ""
+                    pages.append(.init(number: number + 1, heading: heading, body: body))
+                }
+            }
+            return (count, empty, pages)
+        }
+        var repeated = Set<String>()
+        if isPDF {
+            var counts: [String: Int] = [:]
+            for page in extracted {
+                try Task.checkCancellation()
+                for key in SearchPageStructure.marginLines(page.body) { counts[key, default: 0] += 1 }
+            }
+            repeated = Set(counts.filter { $0.value >= max(3, (extracted.count + 1) / 2) }.map(\.key))
+        }
+        var bibliography = false
+        let pages = try extracted.map { page in
+            try Task.checkCancellation()
+            var page = page
+            let analysis = SearchPageStructure.analyse(page.body, repeatedMargins: repeated, inBibliography: &bibliography)
+            page.searchable = [page.heading, analysis.body, analysis.bibliography].map(SearchNormalisation.indexText)
+            return page
+        }
+        return IndexDocument(revision: stamp, pageCount: pageCount, emptyPages: empty, pages: pages)
+    }
+
+    private func storeIndexDocument(_ result: Result<IndexDocument, Error>, at url: URL, folder: String, force: Bool) throws {
+        let previous = try statement("SELECT revision,error FROM documents WHERE path=?", [url.path])
+        let exists = sqlite3_step(previous) == SQLITE_ROW
+        let previousRevision = exists && sqlite3_column_type(previous, 1) == SQLITE_NULL ? text(previous, 0) : nil
+        sqlite3_finalize(previous)
+        let latest = try? Self.revision(URL(fileURLWithPath: url.path))
+        if !force, let latest, previousRevision == latest { return }
+        invalidateRanker()
+        do {
+            let document = try result.get()
+            guard latest == document.revision else { throw CocoaError(.fileReadUnknown) }
+            try execute("BEGIN IMMEDIATE")
+            do {
+                if exists {
+                    try execute("DELETE FROM search_pages WHERE path=?", [url.path])
+                    try execute("DELETE FROM pages WHERE path=?", [url.path])
+                }
+                for page in document.pages {
+                    try Task.checkCancellation()
+                    let number = String(page.number)
+                    try execute("INSERT INTO pages(path,page,heading,body) VALUES(?,?,?,?)", [url.path, number, page.heading, page.body])
+                    let row = String(sqlite3_last_insert_rowid(database))
+                    try execute("INSERT INTO search_pages(rowid,path,page,heading,body,bibliography) VALUES(?,?,?,?,?,?)",
+                                [row, url.path, number] + page.searchable)
+                }
+                try execute("INSERT OR REPLACE INTO documents VALUES(?,?,?,?,?,NULL)",
+                            [url.path, folder, document.revision, String(document.pageCount), String(document.emptyPages)])
+                try execute("UPDATE search_metadata SET value=value+1 WHERE key='generation'")
+                try execute("COMMIT")
+            } catch { try? execute("ROLLBACK"); throw error }
         } catch {
-            try? execute("ROLLBACK")
             if error is CancellationError { throw error }
-            // Preserve old bytes for retry, but hide stale results until a successful refresh.
+            // Preserve old pages for retry, but hide stale results until a successful refresh.
             try execute("INSERT OR REPLACE INTO documents VALUES(?,?,?,0,0,?)", [url.path, folder, "", error.localizedDescription])
             try execute("UPDATE search_metadata SET value=value+1 WHERE key='generation'")
         }
@@ -476,7 +707,7 @@ actor LibraryIndex {
     func assistantPages(path: String, terms: [String]) throws -> [Int]? {
         guard !terms.isEmpty, FileManager.default.fileExists(atPath: location.path) else { return nil }
         try connect()
-        let stamp = try revision(URL(fileURLWithPath: path))
+        let stamp = try Self.revision(URL(fileURLWithPath: path))
         let document = try statement("SELECT revision FROM documents WHERE path=? AND error IS NULL", [path])
         defer { sqlite3_finalize(document) }
         guard sqlite3_step(document) == SQLITE_ROW, text(document, 0) == stamp else { return nil }
@@ -579,57 +810,133 @@ actor LibraryIndex {
     }
 
     /// Native B0 over the complete current library; no FTS candidate truncation before ranking.
-    func rankedSearch(_ query: String, expansions: [String] = []) throws -> [LibraryHit] {
-        try rankedPage(query, expansions: expansions).hits
+    func rankedSearch(_ query: String, expansions: [String] = []) async throws -> [LibraryHit] {
+        try await rankedPage(query, expansions: expansions).hits
     }
-    func rankedPage(_ query: String, expansions: [String] = [], offset: Int = 0, limit: Int = 200, includeBibliography: Bool = SearchScope.includesBibliography) throws -> LibrarySearchPage {
+    func rankedPage(_ query: String, expansions: [String] = [], offset: Int = 0, limit: Int = 200, includeBibliography: Bool = SearchScope.includesBibliography, filter: LibrarySearchFilter = .init()) async throws -> LibrarySearchPage {
         guard offset >= 0, limit > 0, offset <= Int.max - limit - 1 else { throw CocoaError(.coderInvalidValue) }
         try Task.checkCancellation()
         _ = try Self.queryTerms(query)
         if SearchLexicon.terms(query).isEmpty {
-            let hits = try search(query, interpretQuestions: false, offset: offset, limit: limit + 1, includeBibliography: includeBibliography)
+            let hits = try search(query, interpretQuestions: false, offset: offset, limit: limit + 1, includeBibliography: includeBibliography, filter: filter)
             return LibrarySearchPage(hits: Array(hits.prefix(limit)), hasMore: hits.count > limit)
         }
         try prepareSearch(includeBibliography: includeBibliography)
         let regex = try NSRegularExpression(pattern: "\"([^\"]+)\"")
         let source = query as NSString
         let phrases = regex.matches(in: query, range: NSRange(location: 0, length: source.length)).map { source.substring(with: $0.range(at: 1)) }
-        var allowed: Set<Int64>?
-        if !phrases.isEmpty {
-            let expression = phrases.map { "\"" + SearchNormalisation.indexText($0) + "\"" }.joined(separator: " AND ")
-            let columns = includeBibliography ? "{heading body bibliography}" : "{heading body}"
-            let rows = try statement("SELECT rowid FROM search_pages WHERE search_pages MATCH ?", [columns + " : (" + expression + ")"]); defer { sqlite3_finalize(rows) }
-            allowed = []
-            while sqlite3_step(rows) == SQLITE_ROW { allowed!.insert(sqlite3_column_int64(rows, 0)) }
-        }
+        let constraint: String?
+        if filter.requireAllWords { constraint = try Self.expression(query) }
+        else if phrases.isEmpty { constraint = nil }
+        else { constraint = phrases.map { "\"" + SearchNormalisation.indexText($0) + "\"" }.joined(separator: " AND ") }
+        let allowed = try matchingRows(expression: constraint, includeBibliography: includeBibliography, filter: filter)
         let ranked = try sparseRanker!.search(query, expansions: expansions, allowed: allowed, offset: offset, limit: limit + 1)
-        var hits: [LibraryHit] = [], seen = Set<String>()
+        let sources = try hitSources(ranked.prefix(limit))
+        let hits = try await Self.renderHits(sources, query: query, expansions: expansions,
+                                            includeBibliography: includeBibliography, maxWorkers: excerptWorkers)
+        try Task.checkCancellation()
+        return LibrarySearchPage(hits: hits, hasMore: ranked.count > limit)
+    }
+
+    private func matchingRows(expression: String?, includeBibliography: Bool, filter: LibrarySearchFilter) throws -> Set<Int64>? {
+        let scope = filter.predicate
+        guard !scope.sql.isEmpty || expression != nil else { return nil }
+        var sql = "SELECT rowid FROM search_pages WHERE 1=1"
+        if !scope.sql.isEmpty {
+            sql += " AND path IN (SELECT path FROM documents WHERE error IS NULL" + scope.sql + ")"
+        }
+        var values = scope.values
+        if let expression {
+            let columns = includeBibliography ? "{heading body bibliography}" : "{heading body}"
+            sql += " AND search_pages MATCH ?"
+            values.append(columns + " : (" + expression + ")")
+        }
+        let rows = try statement(sql, values)
+        defer { sqlite3_finalize(rows) }
+        var allowed = Set<Int64>()
+        var status = sqlite3_step(rows)
+        while status == SQLITE_ROW {
+            try Task.checkCancellation()
+            allowed.insert(sqlite3_column_int64(rows, 0))
+            status = sqlite3_step(rows)
+        }
+        guard status == SQLITE_DONE else { throw failure() }
+        return allowed
+    }
+
+    private struct HitSource: Sendable {
+        let path: String
+        let folder: String
+        let page: Int
+        let heading: String
+        let body: String
+        let score: Double
+    }
+
+    private func hitSources(_ ranked: ArraySlice<SparseSearchRanker.Match>) throws -> [HitSource] {
+        var sources: [HitSource] = [], seen = Set<String>(), seenRawBodies = Set<String>()
         let rows = try statement("SELECT pages.path,page,body,folder,heading FROM pages JOIN documents ON documents.path=pages.path WHERE pages.rowid=? AND documents.error IS NULL")
         defer { sqlite3_finalize(rows) }
-        for match in ranked.prefix(limit) {
+        for match in ranked {
             try Task.checkCancellation()
             sqlite3_reset(rows); sqlite3_clear_bindings(rows); sqlite3_bind_int64(rows, 1, match.rowID)
             guard sqlite3_step(rows) == SQLITE_ROW else { continue }
             let body = text(rows, 2), path = text(rows, 0)
-            guard seen.insert(body.precomposedStringWithCanonicalMapping.split(whereSeparator: \.isWhitespace).joined(separator: " ")).inserted else { continue }
-            let matched = SearchLexicon.matchedQuery(body, query: query + " " + expansions.joined(separator: " "))
-            var startsInBibliography = false
-            let excerptBody = includeBibliography ? body : SearchPageStructure.analyse(body, inBibliography: &startsInBibliography).body
-            let excerpt = SearchText.context(excerptBody, query: matched.isEmpty ? query : matched).excerpt
-            hits.append(LibraryHit(path: path, folderID: text(rows, 3), page: Int(sqlite3_column_int(rows, 1)), excerpt: excerpt, score: -match.score, sectionTitle: URL(fileURLWithPath: path).pathExtension.lowercased() == "pdf" ? nil : text(rows, 4), matchQuery: matched.isEmpty ? query : matched))
+            guard seenRawBodies.insert(body).inserted,
+                  seen.insert(body.precomposedStringWithCanonicalMapping.split(whereSeparator: \.isWhitespace).joined(separator: " ")).inserted else { continue }
+            sources.append(HitSource(path: path, folder: text(rows, 3), page: Int(sqlite3_column_int(rows, 1)),
+                                     heading: text(rows, 4), body: body, score: -match.score))
         }
-        return LibrarySearchPage(hits: hits, hasMore: ranked.count > limit)
+        return sources
     }
 
-    func search(_ query: String, interpretQuestions: Bool = true, offset: Int = 0, limit: Int = 200, includeBibliography: Bool = SearchScope.includesBibliography) throws -> [LibraryHit] {
+    private static func renderHits(_ sources: [HitSource], query: String, expansions: [String],
+                                   includeBibliography: Bool, maxWorkers: Int) async throws -> [LibraryHit] {
+        let matchQuery = ([query] + expansions).joined(separator: " ")
+        let stems = Set(SearchLexicon.terms(matchQuery))
+        @Sendable func render(_ source: HitSource) throws -> LibraryHit {
+            try Task.checkCancellation()
+            return autoreleasepool {
+                let matched = SearchLexicon.matchedQuery(source.body, query: matchQuery, stems: stems)
+                let highlight = matched.isEmpty ? query : matched
+                var startsInBibliography = false
+                let body = includeBibliography ? source.body : SearchPageStructure.analyse(source.body, inBibliography: &startsInBibliography).body
+                return LibraryHit(path: source.path, folderID: source.folder, page: source.page,
+                                  excerpt: SearchText.context(body, query: highlight).excerpt, score: source.score,
+                                  sectionTitle: URL(fileURLWithPath: source.path).pathExtension.lowercased() == "pdf" ? nil : source.heading,
+                                  matchQuery: highlight)
+            }
+        }
+        guard !sources.isEmpty else { return [] }
+        let workers = min(maxWorkers, max(1, sources.count / 12))
+        guard workers > 1 else { return try await SearchWorkerPool.shared.run { try sources.map(render) } }
+        let batch = (sources.count + workers - 1) / workers
+        return try await withThrowingTaskGroup(of: (Int, [LibraryHit]).self) { group in
+            for start in stride(from: 0, to: sources.count, by: batch) {
+                let pages = sources[start..<min(start + batch, sources.count)]
+                group.addTask { (start, try await SearchWorkerPool.shared.run { try pages.map(render) }) }
+            }
+            var results: [(Int, [LibraryHit])] = []
+            for try await result in group { results.append(result) }
+            return results.sorted { $0.0 < $1.0 }.flatMap(\.1)
+        }
+    }
+
+    func search(_ query: String, interpretQuestions: Bool = true, offset: Int = 0, limit: Int = 200, includeBibliography: Bool = SearchScope.includesBibliography, filter: LibrarySearchFilter = .init()) throws -> [LibraryHit] {
         // Release temporary Foundation text objects between successive searches.
         return try autoreleasepool {
             try connect(); try ensureSearchText()
             let literal = try Self.expression(query)
-            let question = interpretQuestions ? SearchQuestion(query) : nil
+            let question = interpretQuestions && !filter.requireAllWords ? SearchQuestion(query) : nil
             let expression = question?.expression ?? literal
             let columns = includeBibliography ? "{heading body bibliography}" : "{heading body}"
-            let row = try statement("SELECT pages.path,pages.page,pages.body,bm25(search_pages,0,0,4,1,0.15),documents.folder,pages.heading FROM search_pages JOIN pages ON pages.rowid=search_pages.rowid JOIN documents ON documents.path=pages.path WHERE search_pages MATCH ? AND documents.error IS NULL ORDER BY bm25(search_pages,0,0,4,1,0.15),pages.path,CAST(pages.page AS INTEGER) LIMIT ? OFFSET ?", [columns + " : (" + expression + ")", String(limit), String(offset)])
+            let scope = filter.predicate
+            let row = try statement("""
+                SELECT pages.path,pages.page,pages.body,bm25(search_pages,0,0,4,1,0.15),documents.folder,pages.heading
+                FROM search_pages JOIN pages ON pages.rowid=search_pages.rowid JOIN documents ON documents.path=pages.path
+                WHERE search_pages MATCH ? AND documents.error IS NULL \(scope.sql)
+                ORDER BY bm25(search_pages,0,0,4,1,0.15),pages.path,CAST(pages.page AS INTEGER) LIMIT ? OFFSET ?
+                """, [columns + " : (" + expression + ")"] + scope.values + [String(limit), String(offset)])
             defer { sqlite3_finalize(row) }
             var results: [LibraryHit] = []
             var status = sqlite3_step(row)

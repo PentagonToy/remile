@@ -60,15 +60,92 @@ import XCTest
         let reply = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: response)) as? [String: Any])
         XCTAssertEqual(reply["source"] as? String, "# Library notes")
         XCTAssertTrue(model.showsEditor)
-        model.showWorkspace(.reference)
-        model.resumeLibraryDocument()
+        model.activateWorkspace(.search)
         XCTAssertTrue(model.showsLibraryDocument)
         XCTAssertEqual(model.libraryReader.identity, reading)
         XCTAssertTrue(model.containsAutomationTarget(reading))
+        model.activateWorkspace(.search)
+        XCTAssertFalse(model.showsLibraryDocument)
+        model.resumeLibraryDocument()
+        XCTAssertEqual(model.libraryReader.identity, reading)
         model.closeLibraryDocument()
         XCTAssertEqual(model.page, .search)
         XCTAssertNil(model.libraryReader.url)
         XCTAssertTrue(model.reader.dirty)
+    }
+
+    func testLibraryWorkspacesResumeTheirOwnDocumentsAndReuseOneReader() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = HomeModel(index: LibraryIndex(location: root.appendingPathComponent("index.sqlite")),
+                              overleaf: OverleafLibrary(directory: root.appendingPathComponent("overleaf")))
+        let pdf = PDFDocument()
+        let image = NSImage(size: NSSize(width: 200, height: 240))
+        image.lockFocus(); NSColor.white.setFill(); NSRect(origin: .zero, size: image.size).fill(); image.unlockFocus()
+        pdf.insert(try XCTUnwrap(PDFPage(image: image)), at: 0)
+        let paper = root.appendingPathComponent("Paper.pdf")
+        try XCTUnwrap(pdf.dataRepresentation()).write(to: paper)
+        let note = root.appendingPathComponent("Notes.md")
+        try Data("# Library notes".utf8).write(to: note)
+        func settle() async throws {
+            for _ in 0..<100 where model.openingLibraryDocument { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertFalse(model.openingLibraryDocument)
+        }
+
+        model.newWriter()
+        let writer = try XCTUnwrap(model.writer)
+        writer.replaceBody(NSAttributedString(string: "Unfinished Writer document"))
+        model.activateWorkspace(.reference)
+        model.openReferencePDF(paper, page: 0)
+        try await settle()
+        XCTAssertTrue(model.showsLibraryDocument)
+        let paperSession = model.libraryReader.identity
+        let reader = model.libraryReader
+
+        model.overleaf.browsing = true
+        model.activateWorkspace(.reference)
+        XCTAssertTrue(model.showsLibraryDocument)
+        XCTAssertEqual(model.libraryReader.identity, paperSession)
+        XCTAssertFalse(model.overleaf.browsing)
+        XCTAssertFalse(model.openingLibraryDocument)
+
+        model.activateWorkspace(.search)
+        model.openLibraryDocument(note, from: .search)
+        try await settle()
+        XCTAssertTrue(model.showsLibraryDocument)
+        XCTAssertEqual(model.libraryReader.url, note)
+        XCTAssertTrue(model.libraryReader === reader)
+        XCTAssertFalse(model.containsAutomationTarget(paperSession))
+
+        model.activateWorkspace(.reference)
+        model.activateWorkspace(.home)
+        await Task.yield()
+        XCTAssertEqual(model.page, .home)
+        XCTAssertEqual(model.libraryReader.url, note)
+        XCTAssertFalse(model.openingLibraryDocument)
+
+        model.activateWorkspace(.reference)
+        try await settle()
+        XCTAssertTrue(model.showsLibraryDocument)
+        XCTAssertEqual(model.libraryReader.url, paper)
+        XCTAssertTrue(model.libraryReader === reader)
+        model.activateWorkspace(.reference)
+        XCTAssertFalse(model.showsLibraryDocument)
+        XCTAssertEqual(model.page, .reference)
+
+        model.activateWorkspace(.search)
+        try await settle()
+        XCTAssertTrue(model.showsLibraryDocument)
+        XCTAssertEqual(model.libraryReader.url, note)
+        model.activateWorkspace(.reference)
+        XCTAssertFalse(model.showsLibraryDocument)
+        XCTAssertEqual(model.page, .reference)
+
+        model.resumeEditor()
+        XCTAssertTrue(model.showsEditor)
+        XCTAssertTrue(model.writer === writer)
+        XCTAssertTrue(writer.dirty)
     }
 
     func testBrowsingKeepsTeXAndWriterAvailableToAutomation() throws {

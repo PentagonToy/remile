@@ -3,14 +3,19 @@ import SwiftUI
 struct EditorToolsPanel: View {
     @ObservedObject var project: TeXProject
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.undoManager) private var windowUndoManager
+    private let sourceUndoManager: () -> UndoManager?
     @AppStorage("editor.focusMode") private var focus = false
     @State private var selection: Tool?
     @State private var proposal: Proposal?
     @State private var pendingBibliography: BibliographyRequest?
     @State private var message: String?
+    @State private var pendingUsage: UsageRequest?
+    @State private var usageTask: Task<Void, Never>?
 
-    init(project: TeXProject, tool: Tool = .focus) {
+    init(project: TeXProject, tool: Tool = .focus, sourceUndoManager: @escaping () -> UndoManager? = { nil }) {
         self.project = project
+        self.sourceUndoManager = sourceUndoManager
         _selection = State(initialValue: tool)
     }
 
@@ -30,30 +35,39 @@ struct EditorToolsPanel: View {
         .frame(width: 560, height: 392)
         .foregroundStyle(RemileStyle.ink)
         .background(RemileStyle.background)
-        .onChange(of: selection) { _, _ in message = nil }
+        .onChange(of: selection) { _, current in
+            if current?.usageKind == nil { message = nil }
+        }
         .onChange(of: bibliographyTool) { previous, current in
             if selection == previous { selection = current }
         }
         .onChange(of: project.compiling) { _, compiling in
-            if !compiling { finishBibliography() }
+            if !compiling { finishBibliography(); finishUsage() }
         }
+        .onDisappear { usageTask?.cancel() }
     }
 
     private var tools: some View {
         HStack(spacing: 0) {
-            List([Tool.focus, .notes, bibliographyTool], selection: $selection) { tool in
-                SymbolLabel(tool.label, systemImage: tool.symbol)
-                    .labelStyle(SymbolLabelStyle())
-                    .font(RemileType.control)
-                    .frame(maxWidth: .infinity, minHeight: RemileControl.toolHit, alignment: .leading)
-                    .contentShape(Rectangle())
-                    .tag(tool)
+            List([Tool.focus, .notes, bibliographyTool, .unusedReferences, .unusedAcronyms], selection: $selection) { tool in
+                if let kind = tool.usageKind {
+                    Button {
+                        selection = tool
+                        prepareUsage(kind)
+                    } label: {
+                        toolLabel(tool)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(project.compiling || project.overleafEditingLocked)
+                } else {
+                    toolLabel(tool).tag(tool)
+                }
             }
             .listStyle(.sidebar).scrollContentBackground(.hidden)
             .tint(RemileStyle.accent).accessibilityLabel("Writing tools")
             .padding(.vertical, 8).padding(.horizontal, 4)
-            .frame(width: 200).background(RemileStyle.sidebar)
-            .disabled(pendingBibliography != nil)
+            .frame(width: 244).background(RemileStyle.sidebar)
+            .disabled(pendingBibliography != nil || pendingUsage != nil || usageTask != nil)
             if let selection {
                 Example(tool: selection)
                     .padding(20).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -62,6 +76,14 @@ struct EditorToolsPanel: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+    }
+
+    private func toolLabel(_ tool: Tool) -> some View {
+        SymbolLabel(tool.label, systemImage: tool.symbol)
+            .labelStyle(SymbolLabelStyle())
+            .font(RemileType.control)
+            .frame(maxWidth: .infinity, minHeight: RemileControl.toolHit, alignment: .leading)
+            .contentShape(Rectangle())
     }
 
     private func review(_ proposal: Proposal) -> some View {
@@ -96,6 +118,9 @@ struct EditorToolsPanel: View {
             if pendingBibliography != nil {
                 ProgressView().controlSize(.small)
                 Text("Compiling bibliography…").font(RemileType.caption)
+            } else if pendingUsage != nil || usageTask != nil {
+                ProgressView().controlSize(.small)
+                Text(pendingUsage != nil ? "Compiling for review…" : "Reading usage records…").font(RemileType.caption)
             } else if let message {
                 Text(message).font(RemileType.caption).foregroundStyle(RemileStyle.secondaryInk)
                     .fixedSize(horizontal: false, vertical: true)
@@ -106,17 +131,18 @@ struct EditorToolsPanel: View {
             if let proposal {
                 Button("Apply to editor") { apply(proposal) }
                     .buttonStyle(RemileActionStyle(emphasis: .primary)).keyboardShortcut(.defaultAction)
-            } else if let selection {
+            } else if let selection, selection.usageKind == nil {
                 Button(selection == .focus ? (focus ? "Turn off" : "Turn on") : "Review changes") {
                     switch selection {
                     case .focus: focus.toggle(); dismiss()
                     case .notes: prepareNotes()
                     case .bibliography: prepareBibliography()
                     case .restore: prepareRestore()
+                    case .unusedReferences, .unusedAcronyms: break
                     }
                 }
                 .buttonStyle(RemileActionStyle(emphasis: .primary)).keyboardShortcut(.defaultAction)
-                .disabled(selection != .focus && (project.compiling || pendingBibliography != nil))
+                .disabled(selection != .focus && (project.compiling || pendingBibliography != nil || pendingUsage != nil || usageTask != nil))
             }
         }.padding(.horizontal, 20).padding(.vertical, 12)
     }
@@ -169,6 +195,62 @@ struct EditorToolsPanel: View {
         } catch { message = error.localizedDescription }
     }
 
+    private func prepareUsage(_ kind: TeXUsageReview.Kind) {
+        guard pendingUsage == nil, usageTask == nil, !project.compiling else { return }
+        guard let undo = sourceUndoManager() ?? windowUndoManager else {
+            message = "Open a source file to enable Undo before removing entries."
+            return
+        }
+        let snapshot = BibliographyRequest(root: project.root, main: project.main, buffers: project.buffers)
+        pendingUsage = UsageRequest(kind: kind, snapshot: snapshot, undo: undo)
+        message = nil
+        project.compile(scratch: true, usageReview: true)
+        if !project.compiling { finishUsage() }
+    }
+
+    private func finishUsage() {
+        guard let request = pendingUsage else { return }
+        pendingUsage = nil
+        guard request.snapshot.matches(project), project.outputCurrent, !project.compileFailed, !project.diagnosticsAreStale,
+              let build = project.build else {
+            message = "A successful full build of the current source is required."
+            return
+        }
+        let revision = project.fileRevision
+        let kind = request.kind
+        usageTask = Task { @MainActor in
+            defer { usageTask = nil }
+            let worker = Task.detached(priority: .userInitiated) { try TeXUsageReview.cleanup(kind, in: build) }
+            do {
+                let cleanup = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+                try Task.checkCancellation()
+                guard request.snapshot.matches(project), project.fileRevision == revision, !project.compiling else {
+                    message = "The source changed. Run the tool again."
+                    return
+                }
+                guard cleanup.removed > 0 else {
+                    message = cleanup.note ?? (cleanup.uncertain > 0
+                        ? "No entries could be removed with confidence."
+                        : "No unused entries found.")
+                    return
+                }
+                let name = request.kind == .references ? Tool.unusedReferences.rawValue : Tool.unusedAcronyms.rawValue
+                guard project.applyCleanup(cleanup.files, expected: request.snapshot.buffers, name: name, undo: request.undo) else {
+                    message = project.message
+                    return
+                }
+                let noun = request.kind == .references ? "reference" : "acronym"
+                let count = cleanup.removed
+                if project.message == nil || project.message == "Edited · recompile" {
+                    project.message = "Removed \(count) unused \(noun)\(count == 1 ? "" : "s") · ⌘Z to undo"
+                }
+                dismiss()
+            } catch {
+                if !Task.isCancelled { message = error.localizedDescription }
+            }
+        }
+    }
+
     private func apply(_ proposal: Proposal) {
         guard project.root == proposal.root, project.buffers[proposal.file] == proposal.before, !project.compiling,
               (proposal.references.isEmpty || proposal.file == project.main),
@@ -191,6 +273,8 @@ extension EditorToolsPanel {
         case notes = "Remove author notes"
         case bibliography = "Embed references"
         case restore = "Restore references"
+        case unusedReferences = "Remove unused references"
+        case unusedAcronyms = "Remove unused acronyms"
 
         var id: Self { self }
         var label: String {
@@ -203,7 +287,15 @@ extension EditorToolsPanel {
             switch self {
             case .focus: "text.alignleft"
             case .notes: "text.bubble"
-            case .bibliography, .restore: "books.vertical"
+            case .bibliography, .restore, .unusedReferences: "books.vertical"
+            case .unusedAcronyms: "text.bubble"
+            }
+        }
+        var usageKind: TeXUsageReview.Kind? {
+            switch self {
+            case .unusedReferences: .references
+            case .unusedAcronyms: .acronyms
+            default: nil
             }
         }
         var detail: String {
@@ -212,8 +304,16 @@ extension EditorToolsPanel {
             case .notes: "Remove % notes from the current file. Keep TeX directives."
             case .bibliography: "Put compiled BibTeX references into the main source."
             case .restore: "Reconnect the original .bib files."
+            case .unusedReferences: "Remove bibliography entries with no recorded use in the main document."
+            case .unusedAcronyms: "Remove supported acronym definitions with no recorded use."
             }
         }
+    }
+
+    private struct UsageRequest {
+        let kind: TeXUsageReview.Kind
+        let snapshot: BibliographyRequest
+        let undo: UndoManager
     }
 
     private struct Proposal {
@@ -243,8 +343,10 @@ extension EditorToolsPanel {
             VStack(alignment: .leading, spacing: 8) {
                 Text(tool.rawValue).font(.headline)
                 Text(tool.detail).font(RemileType.control).foregroundStyle(RemileStyle.secondaryInk)
-                Text("Example").font(RemileType.caption.weight(.semibold)).foregroundStyle(RemileStyle.secondaryInk)
-                    .padding(.top, 6)
+                if tool.usageKind == nil {
+                    Text("Example").font(RemileType.caption.weight(.semibold)).foregroundStyle(RemileStyle.secondaryInk)
+                        .padding(.top, 6)
+                }
                 switch tool {
                 case .focus:
                     VStack(alignment: .leading, spacing: 12) {
@@ -263,6 +365,8 @@ extension EditorToolsPanel {
                 case .restore:
                     sample("Before", Self.inlineExample)
                     sample("After", #"\bibliography{references}"#)
+                case .unusedReferences, .unusedAcronyms:
+                    EmptyView()
                 }
             }
         }

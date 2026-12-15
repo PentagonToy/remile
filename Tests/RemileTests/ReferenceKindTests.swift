@@ -8,6 +8,7 @@ final class ReferenceKindTests: XCTestCase {
             (.webpage, ["online", "www", "electronic", "webpage", "website", "url"]),
             (.newspaper, ["newspaper", "news"]),
             (.report, ["report", "techreport", "TechReport"]),
+            (.manual, ["manual", "Manual"]),
         ]
         for (kind, types) in groups {
             for type in types {
@@ -25,7 +26,7 @@ final class ReferenceKindTests: XCTestCase {
     func testTypeSelectionRoundTripPreservesIdentityAndFields() throws {
         let source = ReferenceRecord(
             type: "article", fields: ["title": "Sample", "url": "https://example.com", "entrysubtype": "preprint"])
-        for kind in [ReferenceKind.webpage, .newspaper, .report] {
+        for kind in [ReferenceKind.webpage, .newspaper, .report, .manual] {
             let changed = kind.applying(to: source)
             XCTAssertEqual(ReferenceKind.classify(changed), kind)
             XCTAssertEqual(changed.id, source.id)
@@ -37,5 +38,6 @@ final class ReferenceKindTests: XCTestCase {
             XCTAssertEqual(ReferenceKind.classify(imported), kind)
         }
         XCTAssertEqual(ReferenceKind.report.bibType, "techreport")
+        XCTAssertEqual(ReferenceKind.manual.bibType, "manual")
     }
 }

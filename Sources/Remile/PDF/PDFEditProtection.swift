@@ -85,15 +85,14 @@ final class PDFEditProtection: ObservableObject {
 struct PDFProtectionButton: View {
     @ObservedObject var protection: PDFEditProtection
     let unlock: () -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage("appearance.animations") private var animations = true
+    @RemileMotionDisabled private var reduceMotion
     var body: some View {
         Button(action: unlock) {
             SymbolIcon(systemName: protection.authorised ? "lock.open.fill" : "lock.fill")
                 .foregroundStyle(protection.isLocked ? Color.accentColor : protection.authorised ? Color.primary : Color.secondary.opacity(0.45))
                 .font(.system(size: 15, weight: .semibold)).frame(width: 32, height: 28).contentShape(Rectangle())
-                .modifier(LockShake(progress: (reduceMotion || !animations) ? 0 : Double(protection.attempts)))
-                .animation((reduceMotion || !animations) ? nil : .easeInOut(duration: 0.35), value: protection.attempts)
+                .modifier(LockShake(progress: (reduceMotion) ? 0 : Double(protection.attempts)))
+                .animation((reduceMotion) ? nil : .easeInOut(duration: 0.35), value: protection.attempts)
         }
         .buttonStyle(.borderless)
         .disabled(!protection.isLocked)

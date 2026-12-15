@@ -67,17 +67,29 @@ final class HighlightOverlay: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     func update(_ selections: [PDFSelection]) {
+        guard let page else { rectangles = []; needsDisplay = true; return }
         rectangles = selections.flatMap { selection in
-            selection.selectionsByLine().compactMap { line in line.pages.first.map { line.bounds(for: $0) } }
+            selection.selectionsByLine().compactMap { line in
+                guard line.pages.contains(where: { $0 === page }) else { return nil }
+                let rectangle = line.bounds(for: page)
+                return PDFContentRegions.valid(rectangle) ? rectangle : nil
+            }
         }
         needsDisplay = true
     }
     override func draw(_ dirtyRect: NSRect) {
-        guard let pdfView, let page else { return }
+        guard let pdfView, let page, let document = pdfView.document, page.document === document,
+              PDFContentRegions.valid(bounds) else { return }
         HighlightColor.yellow.color.withAlphaComponent(0.38).setFill()
         for rectangle in rectangles {
-            let bounds = convert(pdfView.convert(rectangle, from: page), from: pdfView)
-            NSBezierPath(roundedRect: bounds.insetBy(dx: -1, dy: -1), xRadius: 2, yRadius: 2).fill()
+            // PDFKit can return non-finite coordinates while a page is being laid out.
+            let viewRect = pdfView.convert(rectangle, from: page)
+            guard PDFContentRegions.valid(viewRect) else { continue }
+            let overlayRect = convert(viewRect, from: pdfView).insetBy(dx: -1, dy: -1)
+            guard PDFContentRegions.valid(overlayRect) else { continue }
+            let visible = overlayRect.intersection(bounds)
+            guard PDFContentRegions.valid(visible) else { continue }
+            NSBezierPath(roundedRect: visible, xRadius: 2, yRadius: 2).fill()
         }
     }
 }

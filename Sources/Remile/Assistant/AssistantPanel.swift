@@ -14,7 +14,7 @@ struct AssistantPanel: View {
     var selection: String? = nil
     var clearSelection: (() -> Void)? = nil
     @Environment(\.scenePhase) private var phase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @RemileMotionDisabled private var reduceMotion
     @AppStorage("assistant.provider") private var provider = "Apple Intelligence"
     var body: some View {
         VStack(spacing: 0) {
@@ -136,7 +136,7 @@ private struct AssistantSources: View {
     let sources: [AssistantEvidence]
     let select: (AssistantEvidence) -> Void
     @StateObject private var presentation = Presentation()
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @RemileMotionDisabled private var reduceMotion
     private final class Presentation: ObservableObject { @Published var expanded = false }
     var body: some View {
         DisclosureGroup(isExpanded: $presentation.expanded) {
@@ -153,7 +153,7 @@ private struct AssistantSources: View {
         } label: {
             SymbolLabel("\(sources.count) \(sources.count == 1 ? "source" : "sources")", systemImage: "quote.bubble").font(RemileType.caption)
         }.tint(RemileStyle.accent).accessibilityIdentifier("ask.sources")
-            .animation(reduceMotion ? nil : RemileMotion.panel, value: presentation.expanded)
+            .animation(reduceMotion ? nil : RemileMotion.disclosure, value: presentation.expanded)
     }
 }
 

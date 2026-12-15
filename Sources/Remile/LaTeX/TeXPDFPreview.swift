@@ -13,6 +13,8 @@ import PDFKit
     @Published private(set) var page = 0
     @Published private(set) var pages = 0
     private var pageObserver: NSObjectProtocol?
+    private var scrollObserver: NSObjectProtocol?
+    private weak var observedClip: NSClipView?
     private var clickMonitor: Any?
     private var pendingClick: NSEvent?
     private var pendingJump: TeXProject.PDFJump?
@@ -21,6 +23,7 @@ import PDFKit
     private var highlight: Task<Void, Never>?
     func attach(_ view: PDFView) {
         if let pageObserver { NotificationCenter.default.removeObserver(pageObserver) }
+        observeViewport(nil)
         if let clickMonitor { NSEvent.removeMonitor(clickMonitor) }
         highlight?.cancel(); lastJump = nil
         self.view = view
@@ -37,23 +40,42 @@ import PDFKit
     }
     func detach() {
         if let pageObserver { NotificationCenter.default.removeObserver(pageObserver); self.pageObserver = nil }
+        observeViewport(nil)
         if let clickMonitor { NSEvent.removeMonitor(clickMonitor); self.clickMonitor = nil }
         highlight?.cancel(); pendingJump = nil; pendingClick = nil; view = nil
     }
     deinit {
         if let pageObserver { NotificationCenter.default.removeObserver(pageObserver) }
+        if let scrollObserver { NotificationCenter.default.removeObserver(scrollObserver) }
         if let clickMonitor { NSEvent.removeMonitor(clickMonitor) }
         highlight?.cancel()
     }
     func updatePage() {
+        observeViewport(view?.documentView?.enclosingScrollView?.contentView)
         let count = view?.document?.pageCount ?? 0
-        let number = view?.currentPage.flatMap { view?.document?.index(for: $0) }.map { $0 + 1 } ?? (count > 0 ? 1 : 0)
+        let visiblePage = view.flatMap { $0.page(for: viewportCenter(in: $0), nearest: true) ?? $0.currentPage }
+        let index = visiblePage.flatMap { view?.document?.index(for: $0) }
+        let number = index.map { $0 < count ? $0 + 1 : 1 } ?? (count > 0 ? 1 : 0)
         if pages != count { pages = count }
         if page != number { page = number }
     }
+    private func observeViewport(_ clip: NSClipView?) {
+        guard clip !== observedClip || (clip == nil && scrollObserver != nil) else { return }
+        if let scrollObserver { NotificationCenter.default.removeObserver(scrollObserver) }
+        scrollObserver = nil
+        observedClip = clip
+        guard let clip else { return }
+        clip.postsBoundsChangedNotifications = true
+        scrollObserver = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.updatePage() }
+        }
+    }
     func go(_ number: Int) {
-        guard number > 0, let target = view?.document?.page(at: number - 1) else { return }
-        view?.go(to: target); updatePage()
+        guard number > 0, let view, let target = view.document?.page(at: number - 1) else { return }
+        if !scroll(to: target.bounds(for: view.displayBox), on: target, in: view, centered: false) {
+            view.go(to: target)
+        }
+        updatePage()
     }
     func observeSelectionGesture(_ event: NSEvent) {
         if event.type == .leftMouseDragged {
@@ -106,47 +128,91 @@ import PDFKit
     }
     func currentLocation() -> TeXSync.PDFLocation? {
         guard let view else { return nil }
-        if let selection = view.currentSelection, let page = selection.pages.first, let document = view.document {
-            let bounds = selection.bounds(for: page), box = page.bounds(for: .mediaBox)
+        if let selection = view.currentSelection, let page = selection.pages.first, page.document === view.document {
+            let bounds = selection.bounds(for: page)
             return location(at: view.convert(NSPoint(x: bounds.midX, y: bounds.midY), from: page))
         }
-        return location(at: NSPoint(x: view.bounds.midX, y: view.bounds.midY))
+        return location(at: viewportCenter(in: view))
+    }
+
+    private func viewportCenter(in view: PDFView) -> NSPoint {
+        guard let clip = view.documentView?.enclosingScrollView?.contentView else {
+            return NSPoint(x: view.bounds.midX, y: view.bounds.midY)
+        }
+        return view.convert(NSPoint(x: clip.bounds.midX, y: clip.bounds.midY), from: clip)
     }
     func show(_ jump: TeXProject.PDFJump?) {
         if let jump, jump.id != lastJump { pendingJump = jump }
         showPendingJump()
     }
     func showPendingJump() {
+        observeViewport(view?.documentView?.enclosingScrollView?.contentView)
         guard let jump = pendingJump, jump.id != lastJump, let view, view.window != nil, view.bounds.width > 0, view.bounds.height > 0,
               view.documentView?.bounds.isEmpty == false,
               let page = view.document?.page(at: jump.location.page - 1) else { return }
         pendingJump = nil
         lastJump = jump.id
-        let box = page.bounds(for: .mediaBox), point = NSPoint(x: box.minX + jump.location.x, y: box.maxY - jump.location.y)
-        let rect = NSRect(x: max(box.minX, point.x - 6), y: point.y - 12, width: min(460, box.width - max(0, point.x - box.minX)), height: 28)
-        view.go(to: rect, on: page)
         highlight?.cancel(); highlight = nil
         view.clearSelection(); view.highlightedSelections = nil
-        if let hint = jump.location.hint, let text = page.string, text.utf16.count <= 16_000,
-           let range = TeXSync.refine(.init(file: "", line: 0), source: text, hint: hint).range,
-           let selection = page.selection(for: range),
-           abs(selection.bounds(for: page).midY - point.y) < 140,
-           abs(selection.bounds(for: page).midX - point.x) < 300 {
-            view.go(to: selection.bounds(for: page).insetBy(dx: -12, dy: -20), on: page)
-            selection.color = NSColor(RemileStyle.accent).withAlphaComponent(0.35); view.highlightedSelections = [selection]
-            highlight?.cancel(); highlight = Task { @MainActor [weak view] in
-                do { try await Task.sleep(for: .seconds(5)) } catch { return }
-                guard let view else { return }
-                if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                    for step in 1...18 {
-                        selection.color = NSColor(RemileStyle.accent).withAlphaComponent(0.35 * (1 - Double(step) / 18))
-                        view.highlightedSelections = [selection]
-                        do { try await Task.sleep(for: .milliseconds(20)) } catch { return }
-                    }
+        let box = page.bounds(for: .mediaBox)
+        guard PDFContentRegions.valid(box), jump.location.x.isFinite, jump.location.y.isFinite else { return }
+        let point = NSPoint(x: min(box.maxX, max(box.minX, box.minX + jump.location.x)),
+                            y: min(box.maxY, max(box.minY, box.maxY - jump.location.y)))
+        let anchor = NSRect(x: point.x - 0.5, y: point.y - 0.5, width: 1, height: 1)
+        if jump.restoring {
+            if !scroll(to: anchor, on: page, in: view, centered: true, animated: false) {
+                view.go(to: anchor, on: page)
+            }
+            return
+        }
+        let selection = syncSelection(on: page, near: point, hint: jump.location.hint)
+        let target = selection?.bounds(for: page) ?? anchor
+        if !scroll(to: target, on: page, in: view, centered: true) { view.go(to: target, on: page) }
+        guard let selection else { return }
+        let color = NSColor(RemileStyle.accent), opacity = 0.43
+        selection.color = color.withAlphaComponent(opacity)
+        view.highlightedSelections = [selection]
+        highlight = Task { @MainActor [weak view] in
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            guard let view, let document = view.document, page.document === document else { return }
+            if AnimationPolicy.enabled() {
+                for step in 1...18 {
+                    guard view.document === document else { return }
+                    selection.color = color.withAlphaComponent(opacity * (1 - Double(step) / 18))
+                    view.highlightedSelections = [selection]
+                    do { try await Task.sleep(for: .milliseconds(20)) } catch { return }
                 }
-                view.highlightedSelections = nil
+            }
+            if view.document === document { view.highlightedSelections = nil }
+        }
+    }
+
+    private func syncSelection(on page: PDFPage, near point: NSPoint, hint: TeXSync.TextHint?) -> PDFSelection? {
+        if let hint, let text = page.string, text.utf16.count <= 16_000,
+           let range = TeXSync.refine(.init(file: "", line: 0), source: text, hint: hint).range,
+           let selection = page.selection(for: range) {
+            let bounds = selection.bounds(for: page)
+            if PDFContentRegions.valid(bounds), abs(bounds.midY - point.y) < 140, abs(bounds.midX - point.x) < 300 {
+                return selection
             }
         }
+        if let line = page.selectionForLine(at: point), PDFContentRegions.valid(line.bounds(for: page)) { return line }
+        let box = page.bounds(for: .mediaBox)
+        let band = NSRect(x: box.minX, y: point.y - 7, width: box.width, height: 14).intersection(box)
+        guard let nearby = page.selection(for: band), PDFContentRegions.valid(nearby.bounds(for: page)) else { return nil }
+        return nearby
+    }
+
+    private func scroll(to target: CGRect, on page: PDFPage, in view: PDFView, centered: Bool, animated: Bool = true) -> Bool {
+        guard let scroll = view.documentView?.enclosingScrollView, scroll.window != nil else { return false }
+        let clip = scroll.contentView
+        let rect = clip.convert(view.convert(target, from: page), from: view)
+        guard PDFContentRegions.valid(rect), clip.bounds.height > 0 else { return false }
+        let y = centered ? rect.midY - clip.bounds.height / 2
+            : (clip.isFlipped ? rect.minY : rect.maxY - clip.bounds.height)
+        let x = centered ? rect.midX - clip.bounds.width / 2 : nil
+        NativeScrollMotion.attach(scroll).scroll(to: y, x: x, animated: animated)
+        return true
     }
 }
 
@@ -154,6 +220,10 @@ import PDFKit
     weak var navigation: TeXPDFController?
     override func layout() { super.layout(); navigation?.showPendingJump() }
     override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); navigation?.showPendingJump() }
+    override func changePage(forward: Bool) {
+        guard let navigation, navigation.page > 0 else { super.changePage(forward: forward); return }
+        navigation.go(navigation.page + (forward ? 1 : -1))
+    }
 }
 
 struct TeXPDFPreview: NSViewRepresentable {

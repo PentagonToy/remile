@@ -43,28 +43,26 @@ func runChecks() async throws {
         LibraryHit(path: "/library/Two.pdf", folderID: "a", page: 1, excerpt: "Second", score: -2),
         LibraryHit(path: "/library/One.pdf", folderID: "a", page: 7, excerpt: "Third", score: -1)
     ]
-    let groups = SearchResultGroup.make(groupHits)
+    let groups = SearchResultGroup.make(ranked: RankedSearchHit.make(groupHits))
     try check(groups.map(\.path) == ["/library/One.pdf", "/library/Two.pdf"], "Document groups follow their best global result")
     try check(groups[0].hits.map(\.page) == [3, 7], "A document retains its ranked page order")
     try check(groups.map(\.bestRank) == [1, 2], "Grouping retains global rank provenance")
-    try check(SearchResultGroup.make(groupHits, filter: "tWo").map(\.path) == ["/library/Two.pdf"], "Document filtering is case-insensitive")
-    try check(SearchResultGroup.make(groupHits, filter: "missing").isEmpty, "A document filter does not invent results")
-    try check(SearchResultGroup.make([]).isEmpty, "Empty searches have no groups")
+    try check(RankedSearchHit.make(groupHits, offset: 200).map(\.rank) == [201, 202, 203], "The next page continues rank numbering")
+    try check(SearchResultGroup.make(ranked: []).isEmpty, "Empty searches have no groups")
     let interleaved = [
         LibraryHit(path: "/library/A.pdf", folderID: "a", page: 80, excerpt: "best", score: -4),
         LibraryHit(path: "/library/B.pdf", folderID: "a", page: 2, excerpt: "second", score: -3),
         LibraryHit(path: "/library/B.pdf", folderID: "a", page: 4, excerpt: "third", score: -2),
         LibraryHit(path: "/library/A.pdf", folderID: "a", page: 1, excerpt: "fourth", score: -1)
     ]
-    let relevance = SearchResultGroup.make(interleaved)
+    let relevance = SearchResultGroup.make(ranked: RankedSearchHit.make(interleaved))
     try check(relevance.map(\.bestRank) == [1, 2] && relevance[0].hits.map(\.page) == [80, 1], "Documents use their strongest global match and child rows default to relevance")
     try check(relevance[0].rank(for: relevance[0].hits[1]) == 4 && relevance[1].rank(for: relevance[1].hits[0]) == 2, "A lower result in the first document may rank below a result in another document")
     let rankOrder = RankedSearchHit.make(interleaved)
     try check(rankOrder.map(\.hit.id) == interleaved.map(\.id) && rankOrder.map(\.rank) == [1, 2, 3, 4], "Rank view interleaves documents in the engine's global order")
-    try check(RankedSearchHit.make(interleaved, filter: "B.pdf").map(\.rank) == [2, 3], "Filtering flat results preserves original ranks")
-    try check(RankedSearchHit.make([], filter: " ").isEmpty, "Empty rank view is safe")
-    let filteredRank = SearchResultGroup.make(interleaved, filter: "B.pdf")
-    try check(filteredRank[0].bestRank == 2, "Filtering documents does not silently renumber global matches")
+    try check(RankedSearchHit.make([]).isEmpty, "Empty rank view is safe")
+    let laterGroups = SearchResultGroup.make(ranked: RankedSearchHit.make(interleaved, offset: 200))
+    try check(laterGroups.map(\.bestRank) == [201, 202], "Grouping preserves the ranks on later result pages")
     let hit = LibraryHit(path: url.path, folderID: "fixture", page: 1, excerpt: "alpha", score: -1)
     let model = SearchPDFModel(); model.show(hit); try await settle(model)
     try check(model.document?.pageCount == 2 && model.error == nil, "PDF loads away from the main actor")

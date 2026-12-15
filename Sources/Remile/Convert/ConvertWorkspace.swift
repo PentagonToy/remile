@@ -102,7 +102,7 @@ struct ConvertWorkspace: View {
     @MainActor init() { _model = StateObject(wrappedValue: ConversionModel()) }
     init(model: ConversionModel) { _model = StateObject(wrappedValue: model) }
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @RemileMotionDisabled private var reduceMotion
 
     var body: some View {
         VStack(spacing: 0) {
@@ -124,8 +124,8 @@ struct ConvertWorkspace: View {
                 guard !model.busy && !model.saving else { return false }
                 model.add(urls); return !urls.isEmpty
             }
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: model.inputs.isEmpty)
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: model.busy)
+            .animation(reduceMotion ? nil : RemileMotion.disclosure, value: model.inputs.isEmpty)
+            .animation(reduceMotion ? nil : RemileMotion.disclosure, value: model.busy)
             .interactiveDismissDisabled(model.busy || model.saving)
             .onDisappear { model.close() }
     }

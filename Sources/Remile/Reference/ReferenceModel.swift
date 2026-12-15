@@ -10,15 +10,22 @@ import UniformTypeIdentifiers
             invalidateCataloguePresentation()
         }
     }
-    @Published var selectedLibrary = ReferenceLibrary.allID { didSet { cachedItems = nil } }
+    @Published var selectedLibrary = ReferenceLibrary.allID { didSet { invalidateSortedScope() } }
     @Published var selected: UUID?
     @Published var selectedIDs = Set<UUID>()
     @Published var query = "" { didSet { cachedItems = nil } }
-    @Published var showingTrash = false { didSet { cachedItems = nil } }
+    @Published var showingTrash = false { didSet { invalidateSortedScope() } }
     @Published private(set) var busy = false
     @Published private(set) var hasPendingTrashCleanup = false
     @Published var error: String?
     @Published var notice: String?
+    struct ImportNotice: Identifiable {
+        enum Kind { case success, information, destinationRequired }
+        let id = UUID()
+        let message: String
+        let kind: Kind
+    }
+    @Published var importNotice: ImportNotice?
     @Published private(set) var recognising = false
     private var recognitionQueue: [ReferenceRecord] = []
     private var recognitionTask: Task<Void, Never>?
@@ -26,7 +33,8 @@ import UniformTypeIdentifiers
     private var networkObserver: NSObjectProtocol?
     private let customRecognitionLookup: (@Sendable (ReferenceRecord) async throws -> ReferenceRecord)?
     var recognitionLookup: @Sendable (ReferenceRecord) async throws -> ReferenceRecord {
-        customRecognitionLookup ?? { try await ReferencePaperLookup.metadata(for: $0) }
+        let repository = repository
+        return customRecognitionLookup ?? { try await ReferencePaperLookup.metadata(for: $0, repository: repository) }
     }
     private var reloadRequested = false
     private var pendingEdits: [() -> Void] = []
@@ -38,10 +46,11 @@ import UniformTypeIdentifiers
     let repository: ReferenceRepository
     @Published private(set) var sorting = ReferenceSort()
     private var cachedItems: [ReferenceRecord]?
+    private var sortedScope: [ReferenceRecord]?
     private var cataloguePresentation: (active: [ReferenceRecord], trash: [ReferenceRecord])?
     private var hiddenLibraries: Set<UUID> = []
     private var loadedVersion: ReferenceRepository.Version?
-    func sort(by column: ReferenceColumn) { cachedItems = nil; sorting.select(column) }
+    func sort(by column: ReferenceColumn) { invalidateSortedScope(); sorting.select(column) }
     private let history = ReferenceRepository.History()
     init(repository: ReferenceRepository = ReferenceRepository(), recognitionLookup: (@Sendable (ReferenceRecord) async throws -> ReferenceRecord)? = nil) {
         self.repository = repository.recordingHistory(history); self.customRecognitionLookup = recognitionLookup
@@ -59,8 +68,12 @@ import UniformTypeIdentifiers
     var activeLibraries: [ReferenceLibrary] { libraries.filter { $0.trashed == nil } }
     var deletedLibraries: [ReferenceLibrary] { libraries.filter { child in child.trashed != nil && (child.parentID == nil || libraries.first(where: { $0.id == child.parentID })?.trashed == nil) } }
     private func invalidateCataloguePresentation() {
-        cachedItems = nil
+        invalidateSortedScope()
         cataloguePresentation = nil
+    }
+    private func invalidateSortedScope() {
+        cachedItems = nil
+        sortedScope = nil
     }
     private var catalogueRecords: (active: [ReferenceRecord], trash: [ReferenceRecord]) {
         if let cataloguePresentation { return cataloguePresentation }
@@ -86,6 +99,20 @@ import UniformTypeIdentifiers
         return libraryCounts[selectedLibrary, default: 0] > 0
     }
     var destinationLibrary: UUID { selectedLibrary == ReferenceLibrary.allID ? ReferenceLibrary.primaryID : selectedLibrary }
+    static let importDestinationMessage = "Choose a library on the left to import your files."
+    func importDestination(target: ReferenceRecord? = nil, libraryID: UUID? = nil) -> UUID? {
+        let id = target.map { $0.collectionID ?? $0.library } ?? libraryID ?? destinationLibrary
+        guard activeLibraries.contains(where: { $0.id == id }) else {
+            showImportDestinationNotice()
+            return nil
+        }
+        return id
+    }
+
+    private func showImportDestinationNotice() {
+        error = nil
+        importNotice = ImportNotice(message: Self.importDestinationMessage, kind: .destinationRequired)
+    }
     func linkedRemarkable(_ record: ReferenceRecord) -> [ReferenceRecord] {
         allRecords.filter { $0.remarkable != nil && $0.linkedReferences?.contains(record.id) == true }
     }
@@ -95,16 +122,37 @@ import UniformTypeIdentifiers
     var items: [ReferenceRecord] {
         if let cachedItems { return cachedItems }
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let scoped = showingTrash ? trashRecords : selectedLibrary == ReferenceLibrary.allID ? allRecords : allRecords.filter {
-            $0.library == selectedLibrary || $0.collectionID == selectedLibrary
+        let sorted: [ReferenceRecord]
+        if let sortedScope { sorted = sortedScope }
+        else {
+            let scoped = showingTrash ? trashRecords : selectedLibrary == ReferenceLibrary.allID ? allRecords : allRecords.filter {
+                $0.library == selectedLibrary || $0.collectionID == selectedLibrary
+            }
+            sorted = sorting.sorted(scoped)
+            sortedScope = sorted
         }
-        let filtered = text.isEmpty ? scoped : scoped.filter { $0.matchesSearch(text) }
-        let result = sorting.sorted(filtered)
+        let result = text.isEmpty ? sorted : sorted.filter { $0.matchesSearch(text) }
         cachedItems = result
         return result
     }
     var selection: ReferenceRecord? { items.first { $0.id == selected } }
-    func selectLibrary(_ id: UUID, trash: Bool = false) { selectedLibrary = id; showingTrash = trash; selected = items.first?.id; selectedIDs = Set([selected].compactMap { $0 }) }
+    func moveSelection(down: Bool) -> UUID? {
+        guard !busy else { return nil }
+        let visible = items
+        guard !visible.isEmpty else { return nil }
+        let current = visible.firstIndex { $0.id == selected }
+        let next = current.map { $0 + (down ? 1 : -1) } ?? (down ? 0 : visible.count - 1)
+        let id = visible[min(max(next, 0), visible.count - 1)].id
+        if selected != id { select(id, extending: false, range: false) }
+        return id
+    }
+    func selectLibrary(_ id: UUID, trash: Bool = false) {
+        selectedLibrary = id; showingTrash = trash; selected = items.first?.id; selectedIDs = Set([selected].compactMap { $0 })
+        if importNotice?.kind == .destinationRequired, !trash, id != ReferenceLibrary.allID,
+           activeLibraries.contains(where: { $0.id == id }) {
+            importNotice = nil
+        }
+    }
     func select(_ id: UUID, extending: Bool, range: Bool) {
         if range, let anchor = selected, let start = items.firstIndex(where: { $0.id == anchor }), let end = items.firstIndex(where: { $0.id == id }) {
             selectedIDs.formUnion(items[min(start, end)...max(start, end)].map(\.id))
@@ -226,8 +274,8 @@ import UniformTypeIdentifiers
     func attachFetched(_ data: Data, to record: ReferenceRecord, completion: @escaping () -> Void, failure: @escaping () -> Void) {
         perform(completion: completion, failure: failure) { try $0.addFetched(record, pdf: data, libraryID: record.collectionID ?? record.library, attachingTo: record.id, expected: record.revision).id }
     }
-    func addFetched(_ record: ReferenceRecord, pdf: Data?, completion: @escaping () -> Void, failure: @escaping () -> Void) {
-        let library = destinationLibrary
+    func addFetched(_ record: ReferenceRecord, pdf: Data?, libraryID: UUID, completion: @escaping () -> Void, failure: @escaping () -> Void) {
+        guard let library = importDestination(libraryID: libraryID) else { failure(); return }
         perform(completion: completion, failure: failure) { try $0.addFetched(record, pdf: pdf, libraryID: library).id }
     }
     @Published private(set) var openingAttachment = false
@@ -269,22 +317,29 @@ import UniformTypeIdentifiers
     }
     func importFiles(_ urls: [URL], target: ReferenceRecord? = nil, libraryID: UUID? = nil, matchingExisting: Bool = false, onImported: @escaping (Bool) -> Void = { _ in }) {
         guard !busy else { onImported(false); return }
-        let library = libraryID ?? destinationLibrary
-        if target == nil {
-            let lookup = customRecognitionLookup
-            perform(completion: { onImported(true) }, failure: { onImported(false) }) { repository in
-                try await ReferenceRecognition.importFiles(urls, repository: repository, library: library, matchingExisting: matchingExisting, lookup: lookup).first?.id
-            }
-            return
-        }
+        guard let library = importDestination(target: target, libraryID: libraryID) else { onImported(false); return }
+        importNotice = nil
+        let lookup = customRecognitionLookup
         let receipt = ReferenceRecognition.Receipt()
         perform(completion: { [weak self] in
+            guard let result = await receipt.imported else { return }
+            let notice = ImportNotice(message: result.message, kind: result.added > 0 || result.attached > 0 ? .success : .information)
+            self?.importNotice = notice
+            Task { @MainActor [weak self] in
+                try await Task.sleep(for: .seconds(6))
+                if self?.importNotice?.id == notice.id { self?.importNotice = nil }
+            }
             onImported(true)
-            Task { @MainActor [weak self] in self?.recognise(await receipt.read().filter(ReferenceRecognition.automaticEligible)) }
-        }, failure: { onImported(false) }) { repository in
-            let saved = try repository.importFiles(urls, attachingTo: target?.id, expected: target?.revision, libraryID: library, matchingExisting: matchingExisting)
-            await receipt.store(saved)
-            return saved.first?.id
+            if target != nil { self?.recognise(result.records.filter(ReferenceRecognition.automaticEligible)) }
+        }, failure: { onImported(false) }, reportImportDestination: true) { repository in
+            let result: ReferenceRepository.ImportResult
+            if let target {
+                result = try repository.importWithResult(urls, attachingTo: target.id, expected: target.revision, libraryID: library)
+            } else {
+                result = try await ReferenceRecognition.importFiles(urls, repository: repository, library: library, matchingExisting: matchingExisting, lookup: lookup)
+            }
+            await receipt.store(result)
+            return result.records.first?.id
         }
     }
     func recognise(_ chosen: [ReferenceRecord]) {
@@ -346,10 +401,11 @@ import UniformTypeIdentifiers
         } catch { self.error = error.localizedDescription }
     }
     func chooseFiles(target: ReferenceRecord? = nil) {
+        guard let library = importDestination(target: target) else { return }
         let panel = NSOpenPanel(); panel.canChooseDirectories = false; panel.allowsMultipleSelection = true
         panel.allowedContentTypes = target == nil ? [.pdf, UTType(filenameExtension: "bib") ?? .plainText, UTType(filenameExtension: "bibtex") ?? .plainText] : [.pdf]
         panel.message = target == nil ? "Add PDF or BibTeX files to Reference." : "Add PDFs to this reference."
-        if panel.runModal() == .OK { importFiles(panel.urls, target: target) }
+        if panel.runModal() == .OK { importFiles(panel.urls, target: target, libraryID: library) }
     }
     func export(_ chosen: [ReferenceRecord]) {
         guard !chosen.isEmpty else { return }
@@ -364,12 +420,13 @@ import UniformTypeIdentifiers
         selection: UUID?, duplicates: [UUID: [UUID]], counts: [UUID: Int], version: ReferenceRepository.Version?
     )
 
-    private func perform(completion: @escaping () -> Void = {}, failure: @escaping () -> Void = {}, queueIfBusy: Bool = false, selectResult: Bool = true, preserveNotice: Bool = false, reuseUnchangedCatalogue: Bool = false, _ operation: @escaping @Sendable (ReferenceRepository) async throws -> UUID?) {
+    private func perform(completion: @escaping () async -> Void = {}, failure: @escaping () -> Void = {}, queueIfBusy: Bool = false, selectResult: Bool = true, preserveNotice: Bool = false, reuseUnchangedCatalogue: Bool = false, reportImportDestination: Bool = false, _ operation: @escaping @Sendable (ReferenceRepository) async throws -> UUID?) {
         guard !busy else {
             if queueIfBusy {
                 pendingEdits.append {
                     self.perform(completion: completion, failure: failure, queueIfBusy: true, selectResult: selectResult,
-                                 preserveNotice: preserveNotice, reuseUnchangedCatalogue: reuseUnchangedCatalogue, operation)
+                                 preserveNotice: preserveNotice, reuseUnchangedCatalogue: reuseUnchangedCatalogue,
+                                 reportImportDestination: reportImportDestination, operation)
                 }
             }
             return
@@ -407,7 +464,7 @@ import UniformTypeIdentifiers
                     return (snapshot: snapshot, selection: selection, duplicates: ReferenceDuplicates.withinLibraries(active),
                             counts: counts, version: before == after ? after : nil)
                 }.value
-                guard let result = update else { completion(); return }
+                guard let result = update else { await completion(); return }
                 let snapshot = result.snapshot
                 if records != snapshot.records { records = snapshot.records }
                 if libraries != snapshot.libraries { libraries = snapshot.libraries }
@@ -419,7 +476,10 @@ import UniformTypeIdentifiers
                 let retained = selectedIDs.intersection(Set(items.map(\.id)))
                 if selectedIDs != retained { selectedIDs = retained }
                 if selectedIDs.isEmpty, let selected { selectedIDs.insert(selected) }
-                completion()
+                await completion()
+            } catch is ReferenceRepository.InactiveLibrary where reportImportDestination {
+                showImportDestinationNotice()
+                failure()
             } catch { self.error = error.localizedDescription; failure() }
         }
     }

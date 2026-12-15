@@ -89,6 +89,7 @@ struct RemileEntry {
         applyStorageChange("Storage", keys: [StorageLocation.pendingPreference]) { try StoragePaths.applyPendingStorage() }
         applyStorageChange("Reference", keys: [StoragePaths.pendingReferencePreference, StoragePaths.pendingReferenceOpen]) { try StoragePaths.applyPendingReference() }
         OverleafLibrary.clearAbandonedManualReviews()
+        RemileScrollbars.install()
         RemileApp.main()
     }
     @MainActor private static func applyStorageChange(_ label: String, keys: [String], _ apply: () throws -> Void) {
@@ -116,8 +117,7 @@ private struct RemileWindow: View {
     let delegate: RemileDelegate
     @StateObject private var home = RemileWindows.shared.makeHome()
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage(AnimationPolicy.preference) private var animations = true
+    @RemileMotionDisabled private var reduceMotion
     @State private var showsStorageUpdate = false
 
     var body: some View {
@@ -136,7 +136,7 @@ private struct RemileWindow: View {
             }
             .task {
                 guard RemileEntry.takeStorageUpdate() else { return }
-                let animation = animations && !reduceMotion ? RemileMotion.panel : nil
+                let animation = !reduceMotion ? RemileMotion.panel : nil
                 withAnimation(animation) { showsStorageUpdate = true }
                 try? await Task.sleep(for: .seconds(3))
                 withAnimation(animation) { showsStorageUpdate = false }
@@ -221,10 +221,6 @@ private struct HomeCommands: Commands {
         CommandGroup(after: .textEditing) {
             Button("Toggle Comment") { NotificationCenter.default.post(name: Notification.Name("remile.toggleComment"), object: model.texProject) }
                 .keyboardShortcut("/").disabled(!model.showsEditor || model.texProject == nil)
-        }
-        CommandGroup(after: .newItem) {
-            Button("Home") { model.showWorkspace(.home) }.keyboardShortcut("h", modifiers: [.command, .shift])
-            Button("Search Library") { model.showWorkspace(.search) }.keyboardShortcut("f", modifiers: [.command, .shift])
         }
     }
 

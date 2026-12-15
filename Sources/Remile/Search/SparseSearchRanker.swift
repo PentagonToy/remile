@@ -146,9 +146,9 @@ final class SparseSearchRanker {
         }
         return order.map { ($0, Float(1 + log(Double(counts[$0]!)))) }
     }
-    private func bm25(_ query: String, passages: Bool = false) -> [Float] {
+    private func bm25(_ terms: [(Int, Float)], passages: Bool = false) -> [Float] {
         var result = Array(repeating: Float(0), count: passages ? chunkOwners.count : pages.count)
-        for (term, weight) in queryTerms(query) {
+        for (term, weight) in terms {
             for posting in passages ? chunkPostings[term] : pagePostings[term] { result[posting.unit] += posting.value * weight }
         }
         guard passages else { return result }
@@ -156,15 +156,17 @@ final class SparseSearchRanker {
         for i in result.indices { maxima[chunkOwners[i]] = max(maxima[chunkOwners[i]], result[i]) }
         return maxima
     }
-    private func b0(_ query: String) throws -> [Float] {
-        let terms = queryTerms(query).map(\.0), passage = bm25(query, passages: true)
-        var result = bm25(query)
+    private func b0(_ query: String, allowed: Set<Int64>?) throws -> [Float] {
+        let weightedTerms = queryTerms(query)
+        let terms = weightedTerms.map(\.0), passage = bm25(weightedTerms, passages: true)
+        var result = bm25(weightedTerms)
         let total = terms.reduce(Float(0)) { $0 + idf[$1] }
         guard total > 0 else { return result }
         let lookup = Dictionary(uniqueKeysWithValues: terms.enumerated().map { ($1, $0) })
         let pairs = max(1, terms.count * (terms.count - 1) / 2)
         for i in pages.indices {
             if i.isMultiple(of: 128) { try Task.checkCancellation() }
+            if let allowed, !allowed.contains(pages[i].rowID) { continue }
             result[i] += 0.5 * passage[i]
             guard result[i] > 0 else { continue }
             let page = pages[i]
@@ -231,13 +233,14 @@ final class SparseSearchRanker {
     }
     func search(_ query: String, expansions: [String] = [], allowed: Set<Int64>? = nil, offset: Int = 0, limit: Int = 200) throws -> [Match] {
         guard offset >= 0, limit > 0, offset <= Int.max - limit else { throw CocoaError(.coderInvalidValue) }
-        let original = try b0(query)
+        guard allowed?.isEmpty != true else { return [] }
+        let original = try b0(query, allowed: allowed)
         let base = order(original, allowed: allowed, limit: expansions.isEmpty ? offset + limit : pages.count)
         guard !expansions.isEmpty else { return base.dropFirst(offset).prefix(limit).map { Match(rowID: pages[$0].rowID, score: Double(original[$0])) } }
         var expanded = Array(repeating: Float(0), count: pages.count)
         for phrase in expansions {
             try Task.checkCancellation()
-            let route = bm25(phrase)
+            let route = bm25(queryTerms(phrase))
             for i in route.indices { expanded[i] += route[i] / Float(expansions.count) }
         }
         var fusion: [Int: Double] = [:]

@@ -237,7 +237,7 @@ struct OverleafComparison: View {
     let reload: (URL) -> Void
     @StateObject private var state = State()
     @MainActor private final class State: ObservableObject { @Published var path: String?; @Published var choices: [String: Bool] = [:]; @Published var combined = false; @Published var files = true }
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @RemileMotionDisabled private var reduceMotion
     private var selected: OverleafGit.Change? { review.changes.first { $0.path == state.path } ?? review.changes.first }
     private var unresolved: Bool { review.changes.contains { $0.conflict && state.choices[$0.path] == nil } }
     var body: some View {

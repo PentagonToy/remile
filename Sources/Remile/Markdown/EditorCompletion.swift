@@ -4,17 +4,36 @@ import WebKit
 /// Local, deterministic completion shared by Markdown mathematics and TeX projects.
 enum EditorCompletion {
     struct Item: Equatable {
+        struct Citation: Equatable {
+            let metadata: String
+            let fullMetadata: String
+            let key: String
+            let source: String
+            let appends: Bool
+        }
         let label: String
         let insertion: String
         var caret: Int? = nil
         var referenceID: UUID? = nil
         var detail: String? = nil
-        var annotation: String? = nil
         var continuesCitation = false
+        var citation: Citation?
     }
-    struct Context { let range: NSRange; let items: [Item] }
+    struct Context {
+        let range: NSRange
+        let items: [Item]
+        var inMath: Bool? = nil
+
+        func exactArgumentCommand(in source: String) -> Item? {
+            let typed = (source as NSString).substring(with: range)
+            guard typed.hasPrefix("\\") else { return nil }
+            return items.first { $0.citation == nil && $0.label.contains("{}") && EditorCompletion.commandName($0.label) == typed }
+        }
+    }
     static let environments = ["align", "align*", "aligned", "equation", "equation*", "gather", "gather*", "itemize", "enumerate", "description", "figure", "table", "tabular", "cases", "matrix", "pmatrix", "bmatrix", "split", "document", "abstract"]
-    private static let texCommands = MathCompletion.commands + ["item ", "includegraphics{}", "includesvg{}", "section{}", "subsection{}", "subsubsection{}", "chapter{}", "part{}", "paragraph{}", "caption{}", "label{}", "ref{}", "eqref{}", "autoref{}", "cref{}", "pageref{}", "cite{}", "citep{}", "citet{}", "parencite{}", "textcite{}", "texttt{}", "emph{}", "input{}", "include{}", "subfile{}", "usepackage{}", "documentclass{}", "bibliography{}", "bibliographystyle{}", "addbibresource{}", "printbibliography", "newcommand{}{}", "renewcommand{}{}", "newenvironment{}{}{}", "DeclareMathOperator{}{}", "title{}", "author{}", "date{}", "maketitle", "tableofcontents", "footnote{}", "url{}", "href{}{}", "centering", "hline", "toprule", "midrule", "bottomrule", "textwidth", "linewidth", "newpage", "clearpage", "vspace{}", "hspace{}"].map { "\\" + $0 }
+    private static let documentCommands = ["item ", "includegraphics{}", "includesvg{}", "section{}", "subsection{}", "subsubsection{}", "chapter{}", "part{}", "paragraph{}", "caption{}", "label{}", "ref{}", "eqref{}", "autoref{}", "cref{}", "pageref{}", "cite{}", "citep{}", "citet{}", "parencite{}", "textcite{}", "texttt{}", "emph{}", "input{}", "include{}", "subfile{}", "usepackage{}", "documentclass{}", "bibliography{}", "bibliographystyle{}", "addbibresource{}", "printbibliography", "newcommand{}{}", "renewcommand{}{}", "newenvironment{}{}{}", "DeclareMathOperator{}{}", "title{}", "author{}", "date{}", "maketitle", "tableofcontents", "footnote{}", "url{}", "href{}{}", "centering", "hline", "toprule", "midrule", "bottomrule", "textwidth", "linewidth", "newpage", "clearpage", "vspace{}", "hspace{}"].map { "\\" + $0 }
+    private static let texCommands = MathCompletion.commands + documentCommands
+    private static let mathCommands = Set(MathCompletion.commands).subtracting(documentCommands)
     private static let commandPrefix = try! NSRegularExpression(pattern: #"(?<!\\)(?:\\\\)*(\\[A-Za-z@]*)$"#)
     private static let environmentPrefix = try! NSRegularExpression(pattern: #"(?<!\\)\\(begin|end)\{([A-Za-z*]*)$"#)
 
@@ -34,11 +53,28 @@ enum EditorCompletion {
         template.prefix { $0 != "{" && !$0.isWhitespace }
     }
 
-    static func orderedCommands(_ items: [Item], matching typed: String) -> [Item] {
-        items.sorted { left, right in
+    static func mathPreference(for items: [Item], in text: NSString, caret: Int) -> Bool? {
+        guard items.contains(where: { mathCommands.contains($0.label) }),
+              items.contains(where: { !mathCommands.contains($0.label) }) else { return nil }
+        return TeXMathEditing.isInMath(text, caret: caret)
+    }
+
+    static func orderedCommands(_ items: [Item], matching typed: String, inMath: Bool?) -> [Item] {
+        let broadPrefix = typed.utf16.count <= 2
+        return items.sorted { left, right in
             let a = commandName(left.label), b = commandName(right.label)
             if (a == typed) != (b == typed) { return a == typed }
             if a.hasPrefix("\\") != b.hasPrefix("\\") { return a.hasPrefix("\\") }
+            if let inMath {
+                let leftMath = mathCommands.contains(left.label)
+                let rightMath = mathCommands.contains(right.label)
+                if leftMath != rightMath { return leftMath == inMath }
+            }
+            if broadPrefix {
+                let leftAdditional = MathCompletion.additionalCommands.contains(left.label)
+                let rightAdditional = MathCompletion.additionalCommands.contains(right.label)
+                if leftAdditional != rightAdditional { return !leftAdditional }
+            }
             return a == b ? left.label < right.label : a < b
         }
     }
@@ -63,7 +99,7 @@ enum EditorCompletion {
         let closing = selection.location < text.length && text.character(at: selection.location) == 125 ? 1 : 0
         let tail = text.substring(with: NSRange(location: selection.location + closing, length: min(1000, text.length - selection.location - closing)))
         guard !tail.contains("\\end{\(name)}") else { return nil }
-        let body = indent + "    " + (["itemize", "enumerate", "description"].contains(name) ? "\\item " : "")
+        let body = indent + "    " + (EditorSourceEditing.listEnvironments.contains(name) ? "\\item " : "")
         return .init(range: NSRange(location: selection.location, length: closing), text: "}\n" + body + "\n" + indent + "\\end{\(name)}", selection: NSRange(location: selection.location + 2 + (body as NSString).length, length: 0))
     }
     static func environmentContext(_ names: [String], name: String, text: NSString, cursor: Int, expand: Bool, indent: String, limit: Int) -> Context? {
@@ -74,7 +110,7 @@ enum EditorCompletion {
         let items = matches.map { environment -> Item in
             let end = "\\end{\(environment)}"
             guard expand, !tail.contains(end) else { return Item(label: environment, insertion: environment + "}") }
-            let body = indent + "    " + (["itemize", "enumerate", "description"].contains(environment) ? "\\item " : "")
+            let body = indent + "    " + (EditorSourceEditing.listEnvironments.contains(environment) ? "\\item " : "")
             let first = environment + "}\n" + body
             return Item(label: environment, insertion: first + "\n" + indent + end, caret: first.utf16.count)
         }
@@ -113,7 +149,7 @@ enum EditorCompletion {
         var items: [Item] = []
         if "begin".hasPrefix(name), name != "begin" { items.append(Item(label: "\\begin{…}", insertion: selection.location < value.length && value.character(at: selection.location) == 123 ? "\\begin" : "\\begin{}", caret: 7)) }
         for environment in available where name.count >= 2 && environment.hasPrefix(name) {
-            let body = ["itemize", "enumerate", "description"].contains(environment) ? "    \\item " : "    "
+            let body = EditorSourceEditing.listEnvironments.contains(environment) ? "    \\item " : "    "
             let insertion = "\\begin{\(environment)}\n" + body + "\n\\end{\(environment)}"
             items.append(Item(label: environment + " block", insertion: insertion, caret: ("\\begin{\(environment)}\n" + body as NSString).length))
         }
@@ -122,7 +158,9 @@ enum EditorCompletion {
             items.append(commandItem(template, text: value, cursor: selection.location))
         }
         guard !items.isEmpty else { return nil }
-        return Context(range: command, items: Array(orderedCommands(items, matching: typed).prefix(8)))
+        let inMath = tex ? mathPreference(for: items, in: value, caret: command.location) : nil
+        let ranked = orderedCommands(items, matching: typed, inMath: inMath)
+        return Context(range: command, items: Array(ranked.prefix(8)), inMath: inMath)
     }
 }
 
@@ -136,12 +174,16 @@ enum EditorCompletion {
     private var prepare: ((EditorCompletion.Item) throws -> Void)?
     private var failure: ((String) -> Void)?
     private var buttons: [NSButton] = []
-    private var detail: NSTextField?
+    private var footerText: NSTextField?
+    private var citationFooter: NSStackView?
     private var footer: NSView?
     private var mathPreview: CompletionMathPreview?
     private var previewedTemplate: String?
     var citationAccepted: (() -> Void)?
     var visible: Bool { panel?.isVisible == true }
+    func isRefreshing(afterEditIn view: NSTextView) -> Bool {
+        visible && self.view === view && source != view.string
+    }
     func show(in view: NSTextView, tex: Bool, custom: EditorCompletion.Context? = nil, prepare: ((EditorCompletion.Item) throws -> Void)? = nil, failure: ((String) -> Void)? = nil, explicit: Bool = false) {
         guard view.window?.firstResponder === view, !view.hasMarkedText(), let context = custom ?? EditorCompletion.context(view.string, selection: view.selectedRange(), tex: tex, explicit: explicit), let window = view.window else { dismiss(); return }
         self.prepare = prepare; self.failure = failure
@@ -149,33 +191,77 @@ enum EditorCompletion {
         let panel = self.panel ?? NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.appearance = view.effectiveAppearance
         let font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
-        let hasDetails = context.items.contains { $0.detail != nil || $0.annotation != nil }
+        let hasCitations = context.items.contains { $0.citation != nil }
+        let hasDetails = hasCitations || context.items.contains { $0.detail != nil }
+        let rowHeight: CGFloat = hasCitations ? 44 : 27
+        let rowSpacing: CGFloat = hasCitations ? 4 : 0
+        let visibleRows = hasCitations ? min(5, context.items.count) : context.items.count
+        let scrolls = visibleRows < context.items.count
+        let rowsHeight = CGFloat(visibleRows) * rowHeight + CGFloat(max(0, visibleRows - 1)) * rowSpacing
         let labelWidth = context.items.map { ($0.label as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
-        let width = hasDetails ? min(520, max(300, window.frame.width * 0.38)) : min(520, max(180, ceil(labelWidth) + 66))
+        let width = hasCitations ? min(520, max(320, window.frame.width * 0.42))
+            : hasDetails ? min(520, max(300, window.frame.width * 0.38))
+            : min(520, max(180, ceil(labelWidth) + 66))
         panel.isReleasedWhenClosed = false; panel.hasShadow = true; panel.backgroundColor = .clear
-        let stack = NSStackView(); stack.orientation = .vertical; stack.spacing = 0; stack.edgeInsets = NSEdgeInsets(top: 5, left: 5, bottom: 5, right: 5)
+        let stack = NSStackView(); stack.orientation = .vertical; stack.spacing = rowSpacing; stack.edgeInsets = NSEdgeInsets(top: 5, left: 5, bottom: 5, right: 5)
+        let rows = scrolls ? NSStackView() : stack
+        let rowWidth = width - 10 - (scrolls ? 18 : 0)
+        if scrolls {
+            rows.orientation = .vertical
+            rows.alignment = .leading
+            rows.spacing = rowSpacing
+        }
         buttons = context.items.enumerated().map { number, item in
             let button = NSButton(title: item.label, target: self, action: #selector(choose(_:))); button.tag = number; button.isBordered = false; button.alignment = .left; button.font = font
-            button.heightAnchor.constraint(equalToConstant: 27).isActive = true; button.widthAnchor.constraint(equalToConstant: width - 10).isActive = true
-            let preview = MathMarkup.completionPreview(item.label)
-            let suffix = item.annotation ?? preview
-            if let suffix {
+            button.heightAnchor.constraint(equalToConstant: rowHeight).isActive = true; button.widthAnchor.constraint(equalToConstant: rowWidth).isActive = true
+            if let citation = item.citation {
+                configureCitationRow(button, title: item.label, citation: citation)
+            } else if let preview = MathMarkup.completionPreview(item.label) {
                 button.title = ""
-                let label = CompletionRowLabel(labelWithString: item.label), badge = CompletionRowLabel(labelWithString: suffix)
+                let label = CompletionRowLabel(labelWithString: item.label), badge = CompletionRowLabel(labelWithString: preview)
                 label.font = button.font; label.lineBreakMode = .byTruncatingMiddle
-                let isMath = item.annotation == nil
-                badge.font = .systemFont(ofSize: isMath ? 17 : 11)
+                badge.font = .systemFont(ofSize: 17)
                 badge.textColor = .secondaryLabelColor; badge.alignment = .right
                 for field in [label, badge] { field.translatesAutoresizingMaskIntoConstraints = false; field.setAccessibilityElement(false); button.addSubview(field) }
                 NSLayoutConstraint.activate([label.leadingAnchor.constraint(equalTo: button.leadingAnchor, constant: 6), label.centerYAnchor.constraint(equalTo: button.centerYAnchor),
                     label.trailingAnchor.constraint(lessThanOrEqualTo: badge.leadingAnchor, constant: -10), badge.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -6),
-                    badge.centerYAnchor.constraint(equalTo: button.centerYAnchor), badge.widthAnchor.constraint(equalToConstant: isMath ? 42 : 92)])
+                    badge.centerYAnchor.constraint(equalTo: button.centerYAnchor), badge.widthAnchor.constraint(equalToConstant: 42)])
+                button.toolTip = [item.label, preview, item.detail].compactMap { $0 }.joined(separator: "\n")
+                button.setAccessibilityLabel("Complete " + item.label)
+                button.setAccessibilityValue(preview)
+            } else {
+                button.toolTip = [item.label, item.detail].compactMap { $0 }.joined(separator: "\n")
+                button.setAccessibilityLabel("Complete " + item.label)
             }
-            button.toolTip = [item.label, suffix, item.detail].compactMap { $0 }.joined(separator: "\n"); button.setAccessibilityLabel("Complete " + item.label); button.setAccessibilityValue(suffix); stack.addArrangedSubview(button); return button
+            rows.addArrangedSubview(button)
+            return button
+        }
+        if scrolls {
+            let listHeight = rowsHeight + CGFloat(context.items.count - visibleRows) * (rowHeight + rowSpacing)
+            let scroll = NSScrollView()
+            scroll.drawsBackground = false
+            scroll.hasVerticalScroller = true
+            scroll.scrollerStyle = .overlay
+            scroll.autohidesScrollers = true
+            scroll.verticalScrollElasticity = .none
+            let document = CompletionListView(frame: NSRect(x: 0, y: 0, width: width - 10, height: listHeight))
+            scroll.documentView = document
+            document.addSubview(rows)
+            rows.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                rows.leadingAnchor.constraint(equalTo: document.leadingAnchor),
+                rows.topAnchor.constraint(equalTo: document.topAnchor),
+                rows.widthAnchor.constraint(equalToConstant: rowWidth),
+                rows.heightAnchor.constraint(equalToConstant: listHeight),
+                scroll.widthAnchor.constraint(equalToConstant: width - 10),
+                scroll.heightAnchor.constraint(equalToConstant: rowsHeight),
+            ])
+            stack.addArrangedSubview(scroll)
         }
         let hasMathTemplates = context.items.contains { $0.mathPreviewTemplate != nil }
-        let detailHeight: CGFloat = context.items.contains { $0.annotation != nil } ? 104 : 54
-        detail = nil
+        let detailHeight: CGFloat = hasCitations ? 78 : 54
+        footerText = nil
+        citationFooter = nil
         footer = nil
         previewedTemplate = nil
         if hasDetails || hasMathTemplates {
@@ -187,16 +273,24 @@ enum EditorCompletion {
             footer = container
         }
         if let footer, hasDetails {
-            let field = NSTextField(wrappingLabelWithString: ""); field.font = .systemFont(ofSize: 12); field.textColor = .secondaryLabelColor
-            field.maximumNumberOfLines = detailHeight > 54 ? 6 : 3
+            let field = NSTextField(wrappingLabelWithString: ""); field.font = .systemFont(ofSize: 12)
+            field.textColor = .secondaryLabelColor
+            field.maximumNumberOfLines = 3
             install(field, in: footer)
-            detail = field
+            footerText = field
+            if hasCitations { installCitationFooter(in: footer, width: width - 28) }
         }
         let background = NSVisualEffectView(); background.material = .popover; background.state = .active; background.wantsLayer = true; background.layer?.cornerRadius = 7
+        if hasCitations {
+            view.effectiveAppearance.performAsCurrentDrawingAppearance {
+                background.layer?.backgroundColor = NSColor(RemileStyle.surface).withAlphaComponent(0.94).cgColor
+            }
+        }
         background.addSubview(stack); stack.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: background.leadingAnchor), stack.trailingAnchor.constraint(equalTo: background.trailingAnchor), stack.topAnchor.constraint(equalTo: background.topAnchor), stack.bottomAnchor.constraint(equalTo: background.bottomAnchor)])
         panel.contentView = background
-        let rect = view.firstRect(forCharacterRange: caret, actualRange: nil), height = CGFloat(context.items.count * 27 + 10) + (footer == nil ? 0 : detailHeight + 1)
+        let height = rowsHeight + 10 + (footer == nil ? 0 : detailHeight + 1 + 2 * rowSpacing)
+        let rect = view.firstRect(forCharacterRange: caret, actualRange: nil)
         let screen = window.screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let below = rect.minY - height - 3
         let y = below >= screen.minY ? below : max(screen.minY, min(rect.maxY + 3, screen.maxY - height))
@@ -204,8 +298,87 @@ enum EditorCompletion {
         if self.panel !== panel { window.addChildWindow(panel, ordered: .above); self.panel = panel }
         refresh(); panel.orderFront(nil)
     }
+    private func configureCitationRow(_ button: NSButton, title: String, citation: EditorCompletion.Item.Citation) {
+        button.title = ""
+        let heading = CompletionRowLabel(labelWithString: title)
+        heading.font = .systemFont(ofSize: 14, weight: .medium)
+        heading.textColor = NSColor(RemileStyle.ink)
+        let metadata = CompletionRowLabel(labelWithString: citation.metadata)
+        metadata.font = .systemFont(ofSize: 12)
+        metadata.textColor = NSColor(RemileStyle.ink).withAlphaComponent(0.86)
+        let labels = citation.metadata.isEmpty ? [heading] : [heading, metadata]
+        var leading: CGFloat = 9
+        if citation.appends {
+            let icon = CompletionRowIcon()
+            icon.image = SymbolIcon.nativeImage(systemName: "plus", description: nil, pointSize: RemileSymbol.detailSize)
+            icon.contentTintColor = NSColor(RemileStyle.accent)
+            icon.translatesAutoresizingMaskIntoConstraints = false
+            icon.setAccessibilityElement(false)
+            button.addSubview(icon)
+            NSLayoutConstraint.activate([
+                icon.leadingAnchor.constraint(equalTo: button.leadingAnchor, constant: leading),
+                icon.centerYAnchor.constraint(equalTo: button.centerYAnchor),
+                icon.widthAnchor.constraint(equalToConstant: RemileControl.iconSlot),
+                icon.heightAnchor.constraint(equalToConstant: RemileControl.iconSlot),
+            ])
+            leading += RemileControl.iconSlot + 4
+        }
+        for label in labels {
+            label.lineBreakMode = .byTruncatingTail
+            label.translatesAutoresizingMaskIntoConstraints = false
+            label.setAccessibilityElement(false)
+            button.addSubview(label)
+            NSLayoutConstraint.activate([
+                label.leadingAnchor.constraint(equalTo: button.leadingAnchor, constant: leading),
+                label.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -9),
+            ])
+        }
+        heading.centerYAnchor.constraint(equalTo: button.centerYAnchor, constant: citation.metadata.isEmpty ? 0 : -9).isActive = true
+        if !citation.metadata.isEmpty {
+            metadata.centerYAnchor.constraint(equalTo: button.centerYAnchor, constant: 10).isActive = true
+        }
+        button.toolTip = [title, citation.fullMetadata, citation.key, citation.source].filter { !$0.isEmpty }.joined(separator: "\n")
+        button.setAccessibilityLabel((citation.appends ? "Add citation for " : "Cite ") + title)
+        button.setAccessibilityValue(citation.fullMetadata)
+    }
+
+    private func installCitationFooter(in container: NSView, width: CGFloat) {
+        let title = NSTextField(wrappingLabelWithString: "")
+        title.maximumNumberOfLines = 2
+        title.font = .systemFont(ofSize: 13, weight: .medium)
+        title.textColor = NSColor(RemileStyle.ink)
+        title.lineBreakMode = .byWordWrapping
+        title.cell?.truncatesLastVisibleLine = true
+        title.preferredMaxLayoutWidth = width
+        let key = NSTextField(labelWithString: "")
+        key.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        key.textColor = NSColor(RemileStyle.secondaryInk)
+        key.lineBreakMode = .byTruncatingMiddle
+        let source = NSTextField(labelWithString: "")
+        source.font = .systemFont(ofSize: 12)
+        source.textColor = NSColor(RemileStyle.secondaryInk)
+        source.lineBreakMode = .byTruncatingTail
+
+        let details = NSStackView(views: [title, key, source])
+        details.orientation = .vertical
+        details.alignment = .leading
+        details.spacing = 2
+        details.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(details)
+        NSLayoutConstraint.activate([
+            details.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 5),
+            details.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -5),
+            details.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+            title.widthAnchor.constraint(equalTo: details.widthAnchor),
+            title.heightAnchor.constraint(equalToConstant: 34),
+            key.widthAnchor.constraint(equalTo: details.widthAnchor),
+            source.widthAnchor.constraint(equalTo: details.widthAnchor),
+        ])
+        citationFooter = details
+    }
     func key(_ event: NSEvent) -> Bool {
-        guard visible, event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
+        guard visible, let view, view.string == source, view.selectedRange() == caret, !view.hasMarkedText(),
+              event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
         switch event.keyCode {
         case 125: index = min(buttons.count - 1, index + 1); refresh(); return true
         case 126: index = max(0, index - 1); refresh(); return true
@@ -215,11 +388,31 @@ enum EditorCompletion {
         }
     }
     private func refresh() {
-        for (number, button) in buttons.enumerated() { button.contentTintColor = .labelColor; button.wantsLayer = true; button.layer?.backgroundColor = (number == index ? NSColor(RemileStyle.accent).withAlphaComponent(0.18) : .clear).cgColor; button.layer?.cornerRadius = 4 }
         guard let context, context.items.indices.contains(index) else { return }
+        for (number, button) in buttons.enumerated() {
+            let isCitation = context.items[number].citation != nil
+            button.contentTintColor = .labelColor
+            button.wantsLayer = true
+            button.effectiveAppearance.performAsCurrentDrawingAppearance {
+                let selection = NSColor(RemileStyle.accent).withAlphaComponent(isCitation ? 0.26 : 0.18)
+                button.layer?.backgroundColor = (number == index ? selection : .clear).cgColor
+            }
+            button.layer?.cornerRadius = 4
+        }
+        if let scroll = buttons[index].enclosingScrollView {
+            scroll.layoutSubtreeIfNeeded()
+            buttons[index].scrollToVisible(buttons[index].bounds)
+        }
         let item = context.items[index]
+        if let citation = item.citation, let citationFooter {
+            for (field, text) in zip(citationFooter.arrangedSubviews, [item.label, citation.key, citation.source]) {
+                (field as? NSTextField)?.stringValue = text
+            }
+        }
+        citationFooter?.isHidden = item.citation == nil
         let text = item.detail ?? ""
-        detail?.stringValue = text; detail?.toolTip = text
+        footerText?.stringValue = text
+        footerText?.toolTip = text
         showMathPreview(item.mathPreviewTemplate)
     }
 
@@ -227,12 +420,12 @@ enum EditorCompletion {
         guard let footer else { return }
         if let template, template == previewedTemplate, mathPreview?.superview === footer {
             mathPreview?.isHidden = false
-            detail?.isHidden = true
+            footerText?.isHidden = true
             return
         }
         guard let template, let markup = try? MathMarkup.render(template, display: true) else {
             mathPreview?.isHidden = true
-            detail?.isHidden = false
+            footerText?.isHidden = citationFooter?.isHidden == false
             return
         }
         let web: CompletionMathPreview
@@ -262,7 +455,7 @@ enum EditorCompletion {
         previewedTemplate = template
         web.display(html)
         web.isHidden = false
-        detail?.isHidden = true
+        footerText?.isHidden = true
     }
 
     private func install(_ view: NSView, in container: NSView) {
@@ -296,7 +489,8 @@ enum EditorCompletion {
         prepare = nil
         failure = nil
         buttons = []
-        detail = nil
+        footerText = nil
+        citationFooter = nil
         footer = nil
         mathPreview = nil
         previewedTemplate = nil
@@ -305,7 +499,7 @@ enum EditorCompletion {
 
 private extension EditorCompletion.Item {
     var mathPreviewTemplate: String? {
-        guard detail == nil, annotation == nil else { return nil }
+        guard citation == nil, detail == nil else { return nil }
         return MathCompletion.previewTemplate(label)
     }
 }
@@ -330,4 +524,12 @@ private final class CompletionMathPreview: WKWebView, WKNavigationDelegate {
 /// Labels keep the whole completion row clickable.
 private final class CompletionRowLabel: NSTextField {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+private final class CompletionRowIcon: NSImageView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+private final class CompletionListView: NSView {
+    override var isFlipped: Bool { true }
 }

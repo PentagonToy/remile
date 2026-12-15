@@ -34,10 +34,16 @@ struct WriterSurface: NSViewRepresentable {
     private var storedDictionary = ""
     private var dictionary = EditorDictionary("")
     private var spelling = true
+    let assistance: EditorAssistance
+    private let completionFile = FileManager.default.temporaryDirectory
+        .appendingPathComponent("remile-copilot/Writer-\(UUID().uuidString).md")
     var exporting = false
     override var isFlipped: Bool { true }
     var currentPage: Int { sheets.firstIndex(where: { $0.frame.intersects(visibleRect) }) ?? 0 }
-    init(model: WriterModel) { self.model = model; super.init(frame: .zero); wantsLayer = true; registerForDraggedTypes([.fileURL, .png, .tiff]) }
+    init(model: WriterModel, assistance: EditorAssistance? = nil) {
+        self.model = model; self.assistance = assistance ?? EditorAssistance()
+        super.init(frame: .zero); wantsLayer = true; registerForDraggedTypes([.fileURL, .png, .tiff])
+    }
     required init?(coder: NSCoder) { nil }
     func rebuild() {
         let range = model.activeText?.selectedRange()
@@ -55,6 +61,8 @@ struct WriterSurface: NSViewRepresentable {
         }
     }
     func suspend() {
+        assistance.cancel()
+        if CopilotExtension.enabled { CopilotExtension.shared.closeDocument(file: completionFile, latex: false) }
         pendingPagination?.cancel()
         pendingPagination = nil
         model.activeText = nil
@@ -91,6 +99,7 @@ struct WriterSurface: NSViewRepresentable {
         text.textContainerInset = .zero; text.isVerticallyResizable = false; text.isHorizontallyResizable = false
         text.typingAttributes = model.attributes
         configureSpelling(text)
+        configureCompletion(text)
         return text
     }
 
@@ -103,9 +112,28 @@ struct WriterSurface: NSViewRepresentable {
     }
 
     func configureSpelling(_ view: NSTextView) {
+        view.layoutManager?.delegate = EditorSpellingMarks.paper
         if view.isContinuousSpellCheckingEnabled != spelling { view.isContinuousSpellCheckingEnabled = spelling }
         if view.isGrammarCheckingEnabled != spelling { view.isGrammarCheckingEnabled = spelling }
         NSSpellChecker.shared.setIgnoredWords(dictionary.words, inSpellDocumentWithTag: view.spellCheckerDocumentTag)
+    }
+
+    func configureCompletion(_ view: WriterCompletionText) {
+        view.completionCanvas = self
+        view.isAutomaticTextCompletionEnabled = false
+        view.inlinePredictionType = .no
+        view.appearance = NSAppearance(named: .aqua)
+    }
+
+    func scheduleCompletion(in view: WriterCompletionText) {
+        guard !model.loading, !exporting, view.window?.firstResponder === view else { return }
+        assistance.schedule(view, file: completionFile, latex: false)
+    }
+
+    func refreshCompletion() {
+        guard assistance.preferencesChanged(), let view = window?.firstResponder as? WriterCompletionText,
+              view.completionCanvas === self else { return }
+        scheduleCompletion(in: view)
     }
 
     func recheckSpelling(_ view: NSTextView) {
@@ -262,7 +290,11 @@ struct WriterSurface: NSViewRepresentable {
         }
     }
     func textDidBeginEditing(_ notification: Notification) { if let view = notification.object as? NSTextView { model.activeText = view; model.choose(nil) } }
-    func textViewDidChangeSelection(_ notification: Notification) { if let view = notification.object as? NSTextView { model.activeText = view; model.reflectStyle(view) } }
+    func textViewDidChangeSelection(_ notification: Notification) {
+        if let view = notification.object as? NSTextView {
+            model.activeText = view; model.reflectStyle(view); assistance.selectionChanged(view)
+        }
+    }
     func textDidChange(_ notification: Notification) {
         model.choose(nil); model.changed()
         guard pendingPagination == nil else { return }
@@ -292,6 +324,7 @@ struct WriterSurface: NSViewRepresentable {
         }
     }
     func pdf() throws -> Data {
+        assistance.cancel()
         paginate()
         guard let container = sheets.last?.texts.last?.textContainer, NSMaxRange(model.layout.glyphRange(for: container)) >= model.layout.numberOfGlyphs else { throw ReferenceFailure("Shorten this document before exporting.") }
         exporting = true; defer { exporting = false; shapeViews.values.forEach { $0.needsDisplay = true } }
@@ -307,7 +340,28 @@ struct WriterSurface: NSViewRepresentable {
 }
 
 
-@MainActor final class WriterBodyText: NSTextView {
+@MainActor class WriterCompletionText: NSTextView {
+    weak var completionCanvas: WriterCanvas?
+
+    override func didChangeText() {
+        super.didChangeText()
+        completionCanvas?.scheduleCompletion(in: self)
+    }
+    func acceptCompletion() -> Bool { completionCanvas?.assistance.accept(self) == true }
+    override func insertTab(_ sender: Any?) {
+        if !acceptCompletion() { super.insertTab(sender) }
+    }
+    override func cancelOperation(_ sender: Any?) {
+        if completionCanvas?.assistance.cancel() != true { super.cancelOperation(sender) }
+    }
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned { completionCanvas?.assistance.cancel() }
+        return resigned
+    }
+}
+
+@MainActor final class WriterBodyText: WriterCompletionText {
     weak var model: WriterModel?
     private var ownsEditGroup = false
     private func beginEditGroup() {
@@ -522,10 +576,12 @@ struct WriterSurface: NSViewRepresentable {
         guard editor == nil, let model else { return }; original = model.objects
         let frame = editingCell.map { cellFrame(object, index: $0).insetBy(dx: 5, dy: 4) } ?? bounds.insetBy(dx: 20, dy: 18)
         let view = WriterBoxText(frame: frame); view.string = editingCell.map { object.cells[$0] } ?? object.text; view.font = object.textFont
+        view.textContainer?.replaceLayoutManager(EditorSpellingLayout())
         view.textColor = WriterPalette.colour(object.hex); view.backgroundColor = .white; view.drawsBackground = false
         view.isRichText = false; view.allowsUndo = false; view.delegate = self; view.textContainerInset = .zero
         view.alignment = NSTextAlignment(rawValue: object.alignment) ?? .left
         model.canvas?.configureSpelling(view)
+        model.canvas?.configureCompletion(view)
         if object.kind == .table {
             view.tab = { [weak self] backwards in
                 guard let self, let cell = self.editingCell, let object = self.object else { return }
@@ -538,6 +594,9 @@ struct WriterSurface: NSViewRepresentable {
         view.finished = { [weak self] in self?.finishText() }; editor = view; addSubview(view); window?.makeFirstResponder(view)
     }
     func textDidChange(_ notification: Notification) { guard var item = object, let editor else { return }; if let cell = editingCell, item.cells.indices.contains(cell) { item.cells[cell] = String(editor.string.prefix(2_000)) } else { item.text = String(editor.string.prefix(10_000)) }; model?.update(item, undoable: false) }
+    func textViewDidChangeSelection(_ notification: Notification) {
+        if let editor { model?.canvas?.assistance.selectionChanged(editor) }
+    }
     func updateSpelling() {
         guard let editor, let canvas = model?.canvas else { return }
         canvas.configureSpelling(editor)
@@ -549,10 +608,13 @@ struct WriterSurface: NSViewRepresentable {
     private func finishText() { guard let view = editor else { return }; editor = nil; editingCell = nil; view.finished = nil; view.removeFromSuperview(); model?.finishDrag(from: original); needsDisplay = true }
 }
 
-@MainActor final class WriterBoxText: NSTextView {
+@MainActor final class WriterBoxText: WriterCompletionText {
     var finished: (() -> Void)?
     var tab: ((Bool) -> Void)?
-    override func insertTab(_ sender: Any?) { if let tab { tab(false) } else { super.insertTab(sender) } }
+    override func insertTab(_ sender: Any?) {
+        if let tab { if !acceptCompletion() { tab(false) } }
+        else { super.insertTab(sender) }
+    }
     override func insertBacktab(_ sender: Any?) { if let tab { tab(true) } else { super.insertBacktab(sender) } }
     override func resignFirstResponder() -> Bool { let result = super.resignFirstResponder(); if result { finished?() }; return result }
 }

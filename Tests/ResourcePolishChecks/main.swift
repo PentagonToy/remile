@@ -199,8 +199,8 @@ Task { @MainActor in
         func hit(_ path: String, _ excerpt: String) -> LibraryHit { LibraryHit(path: path, folderID: "fixture", page: 1, excerpt: excerpt, score: 1) }
         home.results = [hit("/a.tex", "first"), hit("/b.tex", "second")]
         check(home.resultGroups.count == 2 && home.rankedHits.count == 2, "Search retains grouped and ranked views of the same results")
-        home.documentFilter = "a.tex"
-        check(home.resultGroups.count == 1 && home.rankedHits.count == 1, "Changing the document filter invalidates both result views")
+        home.applySearchFilter(.init(fileName: "a.tex"))
+        check(home.resultGroups.isEmpty && home.rankedHits.isEmpty, "Changing the search scope clears results from the previous scope")
         home.results = [hit("/a.tex", "updated")]
         check(home.resultGroups[0].hits[0].excerpt == "updated", "Replacing an excerpt under the same hit ID invalidates derived results")
         let cacheRoot = output.appendingPathComponent("cache"), allocated = TeXCache.allocate("LaTeX", under: cacheRoot)

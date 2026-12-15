@@ -12,7 +12,7 @@ import XCTest
             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
             "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Name) /Rect [72 650 300 675] /V () /DA (/Helv 12 Tf 0 g) /AP << /N 8 0 R >> >>",
             "<< /Type /Annot /Subtype /Widget /FT /Btn /T (Approved) /Rect [72 610 90 628] /V /Off /AS /Off /AP << /N << /Yes 9 0 R /Off 10 0 R >> >> >>",
-            "<< /Type /Annot /Subtype /Widget /FT /Ch /T (Level) /Rect [72 570 200 595] /Opt [(One) (Two)] /V (One) /DA (/Helv 12 Tf 0 g) /AP << /N 8 0 R >> >>",
+            "<< /Type /Annot /Subtype /Widget /FT /Ch /Ff 131072 /T (Level) /Rect [72 570 200 595] /Opt [(One) (Two)] /V (One) /I [0] /DA (/Helv 12 Tf 0 g) /AP << /N 8 0 R >> >>",
             blank,
             "<< /Type /XObject /Subtype /Form /BBox [0 0 18 18] /Length 14 >>\nstream\n0 0 18 18 re f\n\nendstream",
             "<< /Type /XObject /Subtype /Form /BBox [0 0 18 18] /Length 4 >>\nstream\nq Q\n\nendstream"
@@ -83,6 +83,34 @@ import XCTest
         XCTAssertTrue(CGPDFArrayGetDictionary(try XCTUnwrap(annotations), 0, &annotation))
         XCTAssertTrue(CGPDFDictionaryGetDictionary(try XCTUnwrap(annotation), "AP", &appearance))
         XCTAssertTrue(CGPDFDictionaryGetStream(try XCTUnwrap(appearance), "N", &stream))
+        try assertPortableWidgets(at: url, checked: true, choiceIndex: 1)
+
+        try field("Name", in: session.document).widgetStringValue = "Updated without touching the other widgets"
+        XCTAssertTrue(reader.save())
+        try assertPortableWidgets(at: url, checked: true, choiceIndex: 1)
+
+        try field("Approved", in: session.document).buttonWidgetState = .offState
+        try field("Level", in: session.document).widgetStringValue = "One"
+        XCTAssertTrue(reader.save())
+        try assertPortableWidgets(at: url, checked: false, choiceIndex: 0)
+    }
+
+    private func assertPortableWidgets(at url: URL, checked: Bool, choiceIndex: Int) throws {
+        let file = try PDFReplyWriter.File(Data(contentsOf: url))
+        let page = try XCTUnwrap(file.pages().first)
+        let widgets = try file.annotations(on: page).map(file.object)
+        let button = try XCTUnwrap(widgets.first { $0["FT"]?.name == "Btn" })
+        let state = checked ? "Yes" : "Off"
+        XCTAssertEqual(button["V"]?.name, state)
+        XCTAssertEqual(button["AS"]?.name, state)
+        let appearance = try file.resolved(XCTUnwrap(button["AP"]))
+        let normal = try file.resolved(XCTUnwrap(appearance["N"]))
+        for state in ["Yes", "Off"] {
+            let stream = try file.resolved(XCTUnwrap(normal[state]))
+            XCTAssertEqual(stream["Subtype"]?.name, "Form")
+        }
+        let choice = try XCTUnwrap(widgets.first { $0["FT"]?.name == "Ch" })
+        XCTAssertEqual(choice["I"]?.array?.compactMap(\.integer), [choiceIndex])
     }
     func testReplacingDocumentDetachesOldWidgetObservers() async throws {
         let session = PDFSession(), bytes = fixture()

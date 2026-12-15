@@ -375,15 +375,15 @@ struct TeXFileTree: NSViewRepresentable {
 
         @objc private func newFile() {
             let parent = context?.folder == true ? context?.file ?? "" : ((context?.file ?? "") as NSString).deletingLastPathComponent
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in self?.project.newFile(in: parent) }
+            DispatchQueue.main.async { [weak self] in self?.project.newFile(in: parent) }
         }
         @objc private func newFolder() {
             let parent = context?.folder == true ? context?.file ?? "" : ((context?.file ?? "") as NSString).deletingLastPathComponent
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in self?.project.newFolder(in: parent) }
+            DispatchQueue.main.async { [weak self] in self?.project.newFolder(in: parent) }
         }
         @objc private func newCollection() {
             let parent = context?.group
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in self?.project.addCollection(parent: parent) }
+            DispatchQueue.main.async { [weak self] in self?.project.addCollection(parent: parent) }
         }
         @objc private func copyPath() { let paths = selectedPaths.map(TeXFileSystem.reference); NSPasteboard.general.clearContents(); NSPasteboard.general.setString(paths.joined(separator: "\n"), forType: .string) }
         @objc private func duplicateFiles() { project.duplicate(selectedPaths) }

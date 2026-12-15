@@ -311,13 +311,12 @@ final class ReadingSession: ObservableObject {
 }
 
 struct ReadingShell: View {
-    @AppStorage(AnimationPolicy.preference) private var animations = true
     @ObservedObject var home: HomeModel
     @ObservedObject var reader: ReadingSession
     @ObservedObject private var overleaf: OverleafLibrary
     @ObservedObject private var network = NetworkAccessState.shared
     @ObservedObject private var libraryReader: ReadingSession
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @RemileMotionDisabled private var reduceMotion
     @State private var showsConnectionNotice = false
     @State private var displayedWorkspace = false
     @State private var texWindowTitle: (id: UUID, title: String)?
@@ -430,7 +429,7 @@ struct ReadingShell: View {
 
     private var offlineAwareContent: some View {
         workspaceContent
-        .animation(reduceMotion || !animations ? nil : RemileMotion.navigation, value: home.focus)
+        .animation(reduceMotion ? nil : RemileMotion.navigation, value: home.focus)
         .frame(minWidth: 560, minHeight: 450)
         .background(RemileStyle.background)
         .overlay {
@@ -459,6 +458,7 @@ struct ReadingShell: View {
 
     var body: some View {
         offlineAwareContent
+        .focusedSceneValue(\.workspaceHome, home)
         .alert("Unable to open document", isPresented: Binding(get: { (home.showsEditor || home.showsLibraryDocument) && home.error != nil }, set: { if !$0 { home.error = nil } })) {
             Button("OK") { home.error = nil }
         } message: { Text(home.error ?? "") }

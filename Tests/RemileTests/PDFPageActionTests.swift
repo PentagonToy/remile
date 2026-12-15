@@ -158,6 +158,76 @@ import SwiftUI
         XCTAssertEqual(restored.point.y, position.point.y, accuracy: 2)
         XCTAssertEqual(view.scaleFactor, 1.25, accuracy: 0.001)
     }
+    func testTeXSyncCentersPDFTextAcrossPagesAndFallsBackToLine() async throws {
+        _ = NSApplication.shared
+        let bytes = NSMutableData()
+        var box = CGRect(x: 0, y: 0, width: 612, height: 792)
+        let context = CGContext(consumer: CGDataConsumer(data: bytes)!, mediaBox: &box, nil)!
+        let phrase = "Mapping a phrase onto a PDF page"
+        for _ in 0..<2 {
+            context.beginPDFPage(nil)
+            context.textPosition = CGPoint(x: 70, y: 680)
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: phrase, attributes: [.font: NSFont.systemFont(ofSize: 18)]))
+            CTLineDraw(line, context)
+            context.endPDFPage()
+        }
+        context.closePDF()
+        let document = try XCTUnwrap(PDFDocument(data: bytes as Data))
+        let page = try XCTUnwrap(document.page(at: 1))
+        let controller = TeXPDFController()
+        let view = TeXPreviewPDFView(frame: NSRect(x: 40, y: 40, width: 520, height: 600))
+        view.displayMode = .singlePageContinuous
+        view.autoScales = true
+        view.navigation = controller
+        controller.attach(view)
+        controller.show(.init(location: .init(page: 2, x: 70, y: 112)))
+        view.document = document
+
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 720),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView?.addSubview(view)
+        window.orderBack(nil)
+        defer { controller.detach(); window.close() }
+        window.contentView?.layoutSubtreeIfNeeded()
+        view.layoutDocumentView()
+        view.layout()
+
+        let clip = try XCTUnwrap(view.documentView?.enclosingScrollView?.contentView)
+        let word = try XCTUnwrap(page.selection(for: NSRange(location: 0, length: 7)))
+        let target = word.bounds(for: page)
+        func distanceFromCenter() -> CGFloat {
+            abs(clip.convert(view.convert(target, from: page), from: view).midY - clip.bounds.midY)
+        }
+        if AnimationPolicy.enabled() {
+            let start = clip.bounds.minY
+            XCTAssertGreaterThan(distanceFromCenter(), 10)
+            let firstFrame = ContinuousClock.now + .seconds(3)
+            while clip.bounds.minY == start, ContinuousClock.now < firstFrame {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertNotEqual(clip.bounds.minY, start)
+            XCTAssertGreaterThan(distanceFromCenter(), 10)
+        }
+        let settle = ContinuousClock.now + .seconds(3)
+        while (distanceFromCenter() > 2 || controller.page != 2), ContinuousClock.now < settle {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertLessThanOrEqual(distanceFromCenter(), 2)
+        let midpoint = view.convert(NSPoint(x: clip.bounds.midX, y: clip.bounds.midY), from: clip)
+        XCTAssertTrue(view.page(for: midpoint, nearest: false) === page)
+        XCTAssertEqual(controller.page, 2)
+        XCTAssertEqual(view.highlightedSelections?.first?.string, phrase)
+        controller.show(.init(location: .init(page: 2, x: target.midX, y: box.maxY - target.midY,
+                                              hint: .init(text: phrase, offset: 0))))
+        XCTAssertEqual(view.highlightedSelections?.first?.string, "Mapping")
+        let beforeTurning = clip.bounds.minY
+        view.changePage(forward: false)
+        if AnimationPolicy.enabled() { XCTAssertEqual(clip.bounds.minY, beforeTurning) }
+        for _ in 0..<100 where controller.page != 1 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(controller.page, 1)
+    }
+
     func testFitUsesRotatedPageGeometry() {
         let view = PDFView(frame: NSRect(x: 0, y: 0, width: 1000, height: 600))
         let doc = document(); doc.page(at: 0)!.rotation = 90; view.document = doc
@@ -268,6 +338,8 @@ import SwiftUI
 
         session.query = "  NEEDLE  "
         session.search()
+        session.moveSearchMatch(1)
+        session.moveSearchMatch(1)
         for _ in 0..<250 where session.searching { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertFalse(session.searching)
         XCTAssertTrue(session.resultLimitReached)
@@ -276,6 +348,13 @@ import SwiftUI
         XCTAssertEqual(updates.filter { $0 > 0 }.first, 1)
         XCTAssertEqual(updates.filter { $0 > 0 }.count, 33)
         let first = try XCTUnwrap(session.matches.first)
+        XCTAssertEqual(session.searchMatchID, session.matches.dropFirst().first?.id, "Two quick commands advance to the second result")
+        session.moveSearchMatch(-1)
+        XCTAssertEqual(session.searchMatchID, first.id)
+        session.moveSearchMatch(1)
+        XCTAssertEqual(session.searchMatchID, session.matches.dropFirst().first?.id)
+        session.moveSearchMatch(-1)
+        XCTAssertEqual(session.searchMatchID, first.id)
         let excerpt = session.excerpt(for: first)
         XCTAssertEqual(String(excerpt.characters).trimmingCharacters(in: .whitespacesAndNewlines), "needle Exact")
         let marked = excerpt.runs.filter { $0.swiftUI.backgroundColor != nil }

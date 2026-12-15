@@ -11,10 +11,9 @@ struct PDFWorkspace: View {
     let updateDocument: (Data) -> Void
     @StateObject private var session = PDFSession()
     @StateObject private var sidebarPresentation = PDFSidebarPresentation()
-    @AppStorage(AnimationPolicy.preference) private var animations = true
     @StateObject private var assistant = DocumentAssistant()
     @StateObject private var presentation = Presentation()
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @RemileMotionDisabled private var reduceMotion
     @AppStorage("assistant.provider") private var assistantProvider = "Apple Intelligence"
     @MainActor private final class Presentation: ObservableObject {
         let pdfCanvas = PDFCanvasReuse<PDFSelectionView>()
@@ -44,7 +43,7 @@ struct PDFWorkspace: View {
         _presentation = StateObject(wrappedValue: state)
     }
 
-    var body: some View {
+    private var workspaceContent: some View {
         VStack(spacing: 0) {
             readingHeader
             if let readingSession { PDFFileNotice(reader: readingSession) }
@@ -59,6 +58,16 @@ struct PDFWorkspace: View {
             PDFDocumentTabs(reader: readingSession?.allowsWindowTabs == true ? readingSession : nil)
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
         .focusedSceneValue(\.pdfSlideAction, pdfTabVisible && session.document.map { !$0.isLocked && $0.pageCount > 0 } == true ? presentSlides : nil)
+    }
+
+    private var pdfActions: WorkspaceActions? {
+        guard pdfTabVisible, session.document?.isLocked == false else { return nil }
+        return WorkspaceActions(find: find, findAllowsReplace: false)
+    }
+
+    var body: some View {
+        workspaceContent
+        .focusedSceneValue(\.workspaceActions, pdfActions)
         .onAppear {
             readingSession?.pdfSession = session
             readingSession?.pdfInspection = { [weak session = session] page, find, render in
@@ -79,7 +88,7 @@ struct PDFWorkspace: View {
             if !session.query.isEmpty { session.search() }
         }
         .onChange(of: session.showsSidebar, initial: true) { _, shown in
-            sidebarPresentation.setShown(shown, animated: !reduceMotion && animations)
+            sidebarPresentation.setShown(shown, animated: !reduceMotion)
         }
         .onChange(of: showsAnnotationPanel) { _, shown in
             if shown { session.loadComments() }
@@ -103,8 +112,8 @@ struct PDFWorkspace: View {
             if visible { readingSession?.checkPDFFile(); revealLibraryPage() }
             else { readingSession?.cancelPDFRefresh() }
         }
-        .onChange(of: session.query) { session.search() }
-        .onChange(of: session.caseSensitive) { session.search() }
+        .onChange(of: session.query) { session.searchIfChanged() }
+        .onChange(of: session.caseSensitive) { session.searchIfChanged() }
         .onChange(of: session.pendingAnnotationRevision) { readingSession?.objectWillChange.send() }
         .onChange(of: session.committedData) { _, bytes in if let bytes { assistant.cancel(); updateDocument(bytes) } }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("remile.print"))) { event in if event.object as? ReadingSession === readingSession { session.printDocument() } }
@@ -123,7 +132,7 @@ struct PDFWorkspace: View {
             if sidebarPresentation.mounted {
                 sidebar.opacity(sidebarPresentation.visible ? 1 : 0)
                     .offset(x: sidebarPresentation.visible ? 0 : -PDFSidebarPresentation.offset)
-                    .animation(reduceMotion || !animations ? nil : PDFSidebarPresentation.animation, value: sidebarPresentation.visible)
+                    .animation(reduceMotion ? nil : PDFSidebarPresentation.animation, value: sidebarPresentation.visible)
                     .onAppear { sidebarPresentation.appeared() }
             }
         }, content: { readingAndAsk })
@@ -240,7 +249,8 @@ struct PDFWorkspace: View {
 
             }
             if !compact { ReaderZoomControls(zoom: zoom).disabled(session.showsOverview) }
-            Button { session.sidebar = .search; session.showsSidebar = true; searchFocused = true } label: { SymbolIcon(systemName: "magnifyingglass") }.accessibilityLabel("Find in document").remileHelp("Find in document").keyboardShortcut("f")
+            Button { find(.showFindInterface) } label: { SymbolIcon(systemName: "magnifyingglass") }
+                .accessibilityLabel("Find in document").remileHelp("Find in document · ⌘F")
             if compact || readingSession != nil {
                 PDFDocumentMenu(reader: readingSession, zoom: zoom, compact: compact, showsOverview: session.showsOverview)
             }
@@ -373,26 +383,48 @@ struct PDFWorkspace: View {
         let matchesByPage = Dictionary(grouping: session.matches, by: \.page)
         return VStack(alignment: .leading, spacing: 10) {
             TextField("Find in this PDF", text: $session.query).textFieldStyle(.roundedBorder)
-                .focused($searchFocused).onAppear { searchFocused = true }
+                .focused($searchFocused).onAppear { searchFocused = true }.onSubmit { session.moveSearchMatch(1) }
             Toggle("Match case", isOn: $session.caseSensitive).toggleStyle(.checkbox)
             if session.searching { ProgressView("Searching…").controlSize(.small) }
             Text(session.resultLimitReached ? "First \(PDFSession.searchMatchLimit) matches · refine your search" : "\(session.matches.count) matches").font(RemileType.caption).foregroundStyle(.secondary)
             if !session.query.isEmpty && !session.searching && session.matches.isEmpty {
                 Text("No matching text. Scanned pages may need OCR.").font(RemileType.callout).foregroundStyle(.secondary)
             }
-            List {
-                ForEach(matchesByPage.keys.sorted(), id: \.self) { page in
-                    let matches = matchesByPage[page, default: []]
-                    Section("Page \(page) · \(matches.count)") {
-                        ForEach(matches) { match in
-                            Button { session.reveal(match) } label: {
-                                Text(session.excerpt(for: match)).lineLimit(4).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 5)
-                            }.buttonStyle(.plain)
+            ScrollViewReader { scroll in
+                List {
+                    ForEach(matchesByPage.keys.sorted(), id: \.self) { page in
+                        let matches = matchesByPage[page, default: []]
+                        Section("Page \(page) · \(matches.count)") {
+                            ForEach(matches) { match in
+                                Button { session.reveal(match) } label: {
+                                    Text(session.excerpt(for: match)).lineLimit(4).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading).padding(5)
+                                        .background(session.searchMatchID == match.id ? RemileStyle.accent.opacity(0.14) : Color.clear,
+                                                    in: RoundedRectangle(cornerRadius: RemileRadius.control))
+                                        .contentShape(Rectangle())
+                                }.buttonStyle(.plain).accessibilityAddTraits(session.searchMatchID == match.id ? .isSelected : []).id(match.id)
+                            }
                         }
                     }
-                }
-            }.listStyle(.plain).scrollContentBackground(.hidden)
+                }.listStyle(.plain).scrollContentBackground(.hidden)
+                .onChange(of: session.searchMatchID) { _, id in if let id { scroll.scrollTo(id) } }
+            }
         }.padding(.horizontal, 16).padding(.top, 10)
+    }
+
+    private func find(_ action: NSTextFinder.Action) {
+        switch action {
+        case .showFindInterface:
+            session.sidebar = .search
+            session.showsSidebar = true
+            searchFocused = true
+        case .nextMatch, .previousMatch:
+            if session.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { find(.showFindInterface) }
+            else { session.moveSearchMatch(action == .nextMatch ? 1 : -1) }
+        case .setSearchString:
+            session.useSelectionForSearch()
+            find(.showFindInterface)
+        default: break
+        }
     }
 
     private var highlightsPanel: some View {

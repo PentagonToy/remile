@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 struct LibrarySearchView: View {
     @AppStorage("assistant.provider") private var assistantProvider = "Apple Intelligence"
@@ -10,16 +11,20 @@ struct LibrarySearchView: View {
     var goHome: (() -> Void)? = nil
     private var assistant: DocumentAssistant { model.assistant }
     @StateObject private var citationState = CitationState()
-    private final class CitationState: ObservableObject { @Published var paneReset = UUID(); @Published var references = false; @Published var focus: AssistantCitation?; @Published var selectedPassages: [AssistantPassage] = []; @Published var compactPreview = false; @Published var settingsPresented = false }
+    private final class CitationState: ObservableObject { @Published var paneReset = UUID(); @Published var references = false; @Published var focus: AssistantCitation?; @Published var selectedPassages: [AssistantPassage] = []; @Published var settingsPresented = false }
     @AppStorage(SearchScope.bibliographyPreference) private var includeBibliography = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @RemileMotionDisabled private var reduceMotion
+    @FocusState private var queryFocused: Bool
+    @State private var filtersPresented = false
+    @State private var filterDraft = LibrarySearchFilter()
 
     private var selection: Binding<String?> {
         Binding(get: { model.selectedHit?.id }, set: { id in selectResult(model.results.first { $0.id == id }) })
     }
     var body: some View {
-        searchContent.focusedSceneValue(\.workspaceActions, WorkspaceActions(ask: toggleAssistant, references: { citationState.references = true }, restorePanes: { citationState.paneReset = UUID() }))
-        .sheet(isPresented: $model.libraryPresented) { LibraryManager(model: model) }
+        searchContent.focusedSceneValue(\.workspaceActions, WorkspaceActions(ask: toggleAssistant, references: { citationState.references = true },
+            restorePanes: { citationState.paneReset = UUID() }, find: find, findAllowsReplace: false, findAllowsSelection: false))
+        .sheet(isPresented: $model.libraryPresented) { LibraryManager(model: model, open: open) }
             .sheet(isPresented: $citationState.references) { ReferencePicker(format: .markdown) }
             .sheet(isPresented: $citationState.settingsPresented) { searchSettings }
             .onChange(of: boostingEnabled) { model.invalidateSearch() }
@@ -27,16 +32,16 @@ struct LibrarySearchView: View {
             .onChange(of: assistantProvider) { model.invalidateSearch() }
             .onChange(of: offerCorrections) { model.invalidateSearch() }
             .onChange(of: includeBibliography) { model.invalidateSearch() }
-            .onChange(of: model.resultOrder) { model.filterDocuments() }
+            .onChange(of: model.resultOrder) { model.retainVisibleSearchSelection() }
             .onAppear { model.resumeSearch() }
             .onDisappear {
                 model.cancelExploration()
                 if model.askPresented { assistant.cancel() }
             }
             .onChange(of: model.exploring) { if model.exploring { assistant.cancel() } }
-            .onChange(of: model.query) { assistant.cancel(); citationState.focus = nil; citationState.selectedPassages = []; citationState.compactPreview = false }
+            .onChange(of: model.query) { assistant.cancel(); citationState.focus = nil; citationState.selectedPassages = []; model.showsCompactSearchPreview = false }
             .onChange(of: model.libraryRevision) { assistant.cancel(); citationState.focus = nil; citationState.selectedPassages = [] }
-            .onChange(of: model.documentFilter) { model.filterDocuments(); assistant.cancel(); citationState.focus = nil }
+            .onChange(of: model.searchFilter) { assistant.cancel(); citationState.focus = nil; citationState.selectedPassages = [] }
             .onChange(of: model.resultIDs) { assistant.cancel(); citationState.focus = nil }
             .onChange(of: model.selectedHit?.path) { citationState.selectedPassages = [] }
             .onChange(of: model.selectedHit?.id) { _, id in selectedHitChanged(id) }
@@ -47,24 +52,32 @@ struct LibrarySearchView: View {
             header.background(RemileStyle.editorBar)
             GeometryReader { geometry in
                 if model.searching || model.exploring {
-                    SearchWaitingView(startedAt: model.searchStartedAt).frame(width: geometry.size.width, height: geometry.size.height)
+                    SearchWaitingView(startedAt: model.searchStartedAt) {
+                        model.cancelExploration()
+                        queryFocused = true
+                    }.frame(width: geometry.size.width, height: geometry.size.height)
                 } else if model.summary.folders.isEmpty {
                     previewAndAsk
                 } else if geometry.size.width < 780 {
                     let canPreview = model.selectedHit != nil || model.askPresented
                     VStack(spacing: 0) {
                         if canPreview {
-                            RemileSegmentedControl(title: "Search pane", selection: $citationState.compactPreview, options: [false, true], label: { $0 ? "Preview" : "Results" }).padding(10)
+                            RemileSegmentedControl(title: "Search pane", selection: $model.showsCompactSearchPreview, options: [false, true], label: { $0 ? "Preview" : "Results" }).padding(10)
                         }
                         ZStack {
-                            if canPreview && citationState.compactPreview {
+                            if canPreview && model.showsCompactSearchPreview {
                                 previewAndAsk.modifier(RemileNavigationContent()).transition(RemileMotion.arrival)
                             } else {
                                 sidebar.modifier(RemileNavigationContent()).transition(RemileMotion.arrival)
                             }
-                        }.animation(reduceMotion ? nil : RemileMotion.navigation, value: citationState.compactPreview)
+                        }.animation(reduceMotion ? nil : RemileMotion.navigation, value: model.showsCompactSearchPreview)
                     }
-                } else { ReaderSplit(sizing: .results, minimum: 260, maximum: 520, minimumContent: model.askPresented ? 600 : 420, label: "search results", revealToken: citationState.paneReset.uuidString, paneSurface: RemileStyle.sidebar, pane: { sidebar }, content: { previewAndAsk }) }
+                } else {
+                    ReaderSplit(sizing: .results, minimum: 260, maximum: 520, minimumContent: model.askPresented ? 600 : 420,
+                                label: "search results", revealToken: citationState.paneReset.uuidString,
+                                paneSurface: RemileStyle.sidebar, overlaysBoundary: true,
+                                pane: { sidebar }, content: { previewAndAsk })
+                }
             }
         }
     }
@@ -116,10 +129,10 @@ struct LibrarySearchView: View {
 
     private var header: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: RemileControl.spacing) { homeButton; Text("Search").font(RemileType.heading); queryField; aiActions; libraryButton }
+            HStack(spacing: RemileControl.spacing) { homeButton; Text("Search").font(RemileType.heading); queryField; searchFilters; aiActions; libraryButton }
             VStack(spacing: 10) {
                 HStack { homeButton; Text("Search").font(RemileType.heading); Spacer(); libraryButton }
-                HStack(spacing: RemileControl.spacing) { queryField; aiActions.labelStyle(.iconOnly) }
+                HStack(spacing: RemileControl.spacing) { queryField; searchFilters; aiActions.labelStyle(.iconOnly) }
             }
         }.font(RemileType.control).buttonStyle(RemileToolStyle()).labelStyle(.iconOnly).padding(.horizontal, 16).padding(.vertical, 6)
     }
@@ -132,7 +145,7 @@ struct LibrarySearchView: View {
             HStack(spacing: RemileControl.spacing) {
                 SymbolIcon(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField("Search your library", text: $model.query).textFieldStyle(.plain)
-                    .onChange(of: model.query) { model.editSearch() }.onSubmit { model.search(immediate: true) }
+                    .focused($queryFocused).onChange(of: model.query) { model.editSearch() }.onSubmit { model.search() }
                 if model.searching || model.exploring { ProgressView().controlSize(.small) }
                 if !model.query.isEmpty {
                     Button { model.query = "" } label: { SymbolIcon(systemName: "xmark.circle.fill") }
@@ -140,15 +153,56 @@ struct LibrarySearchView: View {
                 }
             }.font(RemileType.control).padding(.horizontal, 10).frame(minWidth: 180, minHeight: 32).background(RemileStyle.surface, in: RoundedRectangle(cornerRadius: 9))
     }
+
+    private var filterDescription: String {
+        let scope = model.searchFilter
+        let folder = model.summary.folders.first { $0.id == scope.folderID }?.name ?? "All folders"
+        var terms = [folder]
+        if scope.kind != .all { terms.append(scope.kind.rawValue) }
+        if !scope.fileName.isEmpty { terms.append(scope.fileName) }
+        if scope.requireAllWords { terms.append("All words") }
+        return terms.joined(separator: " · ")
+    }
+
+    private var searchFilters: some View {
+        Button {
+            filterDraft = model.searchFilter
+            filtersPresented = true
+        } label: {
+            HStack(spacing: 5) {
+                SymbolIcon(systemName: model.searchFilter.isActive ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease")
+                if model.searchFilter.isActive {
+                    Text(filterDescription).lineLimit(1).truncationMode(.tail).frame(maxWidth: 105)
+                }
+            }.foregroundStyle(model.searchFilter.isActive ? RemileStyle.accent : RemileStyle.ink)
+        }.accessibilityLabel("Search filters").accessibilityValue(filterDescription)
+            .remileHelp("Search filters · " + filterDescription)
+            .disabled(model.summary.folders.isEmpty)
+            .popover(isPresented: $filtersPresented, arrowEdge: .bottom) {
+                SearchFilterEditor(draft: $filterDraft, folders: model.summary.folders,
+                                   hasActiveFilters: model.searchFilter.isActive, apply: applyFilters)
+            }
+    }
+
+    private func applyFilters() {
+        if model.applySearchFilter(filterDraft) { filtersPresented = false }
+    }
+    private func find(_ action: NSTextFinder.Action) {
+        switch action {
+        case .showFindInterface: queryFocused = true
+        case .nextMatch: model.moveResult(1)
+        case .previousMatch: model.moveResult(-1)
+        default: break
+        }
+    }
     private var aiActions: some View {
             HStack(spacing: RemileControl.spacing) {
             AIToolGroup {
             if model.exploring { Button("Stop", action: model.cancelExploration) }
-            else { Button { model.explore() } label: { SymbolLabel("Explore", systemImage: "sparkle.magnifyingglass") }.disabled(model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.summary.folders.isEmpty || assistantProvider == "Off" || network.offline).remileHelp("Find related concepts · " + assistantProvider) }
+            else { Button { model.explore() } label: { SymbolLabel("Explore", systemImage: "sparkle.magnifyingglass") }.disabled(model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.summary.folders.isEmpty || model.searchFilter.requireAllWords || assistantProvider == "Off" || network.offline).remileHelp(model.searchFilter.requireAllWords ? "Clear Require all words to explore related concepts" : "Find related concepts · " + assistantProvider) }
             AIProviderButton()
             }
             WorkspaceAskButton(isPresented: model.askPresented, action: toggleAssistant)
-            WorkspaceReferenceButton { citationState.references = true }
             }
     }
     private var libraryButton: some View {
@@ -157,11 +211,15 @@ struct LibrarySearchView: View {
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("\(model.summary.folders.count) \(model.summary.folders.count == 1 ? "folder" : "folders")")
-                Spacer()
-                Text("\(max(0, model.summary.documents - model.summary.failed)) indexed")
+                if model.searchFilter.isActive {
+                    Text(filterDescription).lineLimit(2).remileHelp(filterDescription)
+                    Spacer(minLength: 0)
+                } else {
+                    Text("\(model.summary.folders.count) \(model.summary.folders.count == 1 ? "folder" : "folders")")
+                    Spacer()
+                    Text("\(max(0, model.summary.documents - model.summary.failed)) indexed")
+                }
             }.font(RemileType.caption).foregroundStyle(.secondary).padding(.horizontal, 14).padding(.top, 14)
-                .lineLimit(1)
             if model.indexing {
                 if let progress = model.progress, !progress.preparingSearch, progress.total > 0 {
                     ProgressView(value: Double(progress.completed), total: Double(max(1, progress.total))).padding(.horizontal, 14)
@@ -178,7 +236,7 @@ struct LibrarySearchView: View {
             if !model.exploredQueries.isEmpty {
                 HStack {
                     SymbolLabel("Related results", systemImage: "sparkles").remileHelp(model.exploredQueries.joined(separator: " · "))
-                    Spacer(); Button("Search again") { model.search(immediate: true) }.buttonStyle(.plain)
+                    Spacer(); Button("Search again") { model.search() }.buttonStyle(.plain)
                 }.font(RemileType.caption).foregroundStyle(.secondary).padding(.horizontal, 14)
             }
             if model.boostApplied {
@@ -189,7 +247,7 @@ struct LibrarySearchView: View {
             if !model.spellingSuggestions.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Did you mean?").font(RemileType.caption).foregroundStyle(.secondary)
-                    ForEach(model.spellingSuggestions, id: \.self) { suggestion in Button(suggestion) { model.query = suggestion; model.search(immediate: true) }.buttonStyle(.bordered) }
+                    ForEach(model.spellingSuggestions, id: \.self) { suggestion in Button(suggestion) { model.query = suggestion; model.search() }.buttonStyle(.bordered) }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14)
             }
             if let error = model.queryError { Text(error).font(RemileType.caption).foregroundStyle(.secondary).padding(.horizontal, 14) }
@@ -202,11 +260,14 @@ struct LibrarySearchView: View {
             } else if model.results.isEmpty {
                 ContentUnavailableView {
                     Label {
-                        Text(model.indexing ? "Indexing…" : "No matches")
+                        Text(model.indexing ? "Indexing…" : model.searchFilter.isActive ? "No matches in this scope" : "No matches")
                     } icon: {
                         SymbolIcon(systemName: "magnifyingglass", slot: RemileSymbol.emptySlot, pointSize: RemileSymbol.emptySize)
                     }
-                } actions: { Button("Check Library") { model.libraryPresented = true } }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                } actions: {
+                    if model.searchFilter.isActive { Button("Clear filters") { model.applySearchFilter(.init()) } }
+                    else { Button("Check Library") { model.libraryPresented = true } }
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 Text("\(model.resultGroups.count) \(model.resultGroups.count == 1 ? "document" : "documents") · \(model.visibleHits.count) \(model.visibleHits.count == 1 ? "match" : "matches")")
                     .font(RemileType.caption).foregroundStyle(.secondary).lineLimit(1).padding(.horizontal, 14)
@@ -217,9 +278,9 @@ struct LibrarySearchView: View {
                     Spacer(minLength: 4)
                     if model.boosting { ProgressView().controlSize(.mini).accessibilityLabel("Refining search") }
                     if model.searchOffset > 0 || model.searchHasMore {
-                        Button { model.changeSearchPage(false) } label: { SymbolIcon(systemName: "chevron.left") }.disabled(model.searchOffset == 0 || model.boosting).accessibilityLabel("Previous results")
+                        Button { model.changeSearchPage(false) } label: { SymbolIcon(systemName: "chevron.left") }.disabled(model.searchOffset == 0).accessibilityLabel("Previous results")
                         Text("Page \(model.searchOffset / 200 + 1)").monospacedDigit().lineLimit(1)
-                        Button { model.changeSearchPage(true) } label: { SymbolIcon(systemName: "chevron.right") }.disabled(!model.searchHasMore || model.boosting).accessibilityLabel("Next results")
+                        Button { model.changeSearchPage(true) } label: { SymbolIcon(systemName: "chevron.right") }.disabled(!model.searchHasMore).accessibilityLabel("Next results")
                     }
                 }.font(RemileType.caption).foregroundStyle(.secondary).padding(.horizontal, 14)
                 if model.resultGroups.isEmpty {
@@ -234,13 +295,14 @@ struct LibrarySearchView: View {
                                         VStack(alignment: .leading, spacing: 4) {
                                             Text(entry.hit.name).font(RemileType.callout).lineLimit(2)
                                             Text(entry.hit.location).font(RemileType.caption).foregroundStyle(.secondary).lineLimit(1)
+                                            resultExcerpt(entry.hit)
                                         }
                                     }.frame(maxWidth: .infinity, alignment: .leading).padding(8).scrollContentGutter()
                                         .background(model.selectedHit?.id == entry.id ? RemileStyle.accent.opacity(0.13) : Color.clear, in: RoundedRectangle(cornerRadius: 7))
                                         .contentShape(Rectangle()).onTapGesture { selectResult(entry.hit) }.tag(entry.id)
                                         .remileHelp(entry.hit.excerpt).accessibilityElement(children: .ignore)
-                                        .accessibilityLabel("Rank \(entry.rank), \(entry.hit.name), \(entry.hit.location)")
-                                        .contextMenu { revealInFinder(entry.hit.path) }
+                                        .accessibilityLabel("Rank \(entry.rank), \(entry.hit.name), \(entry.hit.location), \(entry.hit.excerpt)")
+                                        .contextMenu { resultMenu(entry.hit) }
                                 }
                             } else {
                             ForEach(model.resultGroups) { group in
@@ -248,16 +310,19 @@ struct LibrarySearchView: View {
                                     if expanded { model.expandedDocuments.insert(group.path) } else { model.expandedDocuments.remove(group.path) }
                                 })) {
                                     ForEach(group.hits) { hit in
-                                        HStack {
-                                            Text(hit.location).font(.callout.weight(model.selectedHit?.id == hit.id ? .semibold : .regular))
-                                            Spacer()
-                                            if let rank = group.rank(for: hit) { rankBadge(rank) }
-                                            if model.selectedHit?.id == hit.id { SymbolIcon(systemName: "arrow.right").foregroundStyle(RemileStyle.accent) }
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            HStack {
+                                                Text(hit.location).font(.callout.weight(model.selectedHit?.id == hit.id ? .semibold : .regular))
+                                                Spacer()
+                                                if let rank = group.rank(for: hit) { rankBadge(rank) }
+                                                if model.selectedHit?.id == hit.id { SymbolIcon(systemName: "arrow.right").foregroundStyle(RemileStyle.accent) }
+                                            }
+                                            resultExcerpt(hit)
                                         }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.vertical, 7)
                                             .background(model.selectedHit?.id == hit.id ? RemileStyle.accent.opacity(0.13) : Color.clear, in: RoundedRectangle(cornerRadius: 7))
                                             .contentShape(Rectangle()).onTapGesture { selectResult(hit) }.tag(hit.id)
-                                            .remileHelp(hit.excerpt).accessibilityElement(children: .ignore).accessibilityLabel("\(hit.name), \(hit.location), relevance position \(group.rank(for: hit) ?? 0)")
-                                            .contextMenu { revealInFinder(hit.path) }
+                                            .remileHelp(hit.excerpt).accessibilityElement(children: .ignore).accessibilityLabel("\(hit.name), \(hit.location), rank \(group.rank(for: hit) ?? 0), \(hit.excerpt)")
+                                            .contextMenu { resultMenu(hit) }
                                     }
                                 } label: {
                                     Button { selectResult(group.hits.first) } label: {
@@ -270,31 +335,26 @@ struct LibrarySearchView: View {
                                                     rankBadge(group.bestRank, best: true)
                                                 }
                                                 Text("\(group.hits.count) \(group.hits.count == 1 ? "match" : "matches") · \(group.hits.first?.isMarkdown == true ? "Markdown" : "PDF")").font(RemileType.caption).foregroundStyle(.secondary)
+                                                if !model.expandedDocuments.contains(group.path), let first = group.hits.first {
+                                                    resultExcerpt(first)
+                                                }
                                             }
                                             Spacer(minLength: 0)
                                         }.padding(.vertical, 8).scrollContentGutter().contentShape(Rectangle())
                                     }.buttonStyle(.plain).remileHelp(group.path).accessibilityLabel("\(group.name), best relevance position \(group.bestRank), \(group.hits.count) matches")
-                                        .contextMenu { revealInFinder(group.path) }
+                                        .contextMenu {
+                                            if let hit = group.hits.first { resultMenu(hit) }
+                                        }
                                 }
                             }
                             }
                         }.listStyle(.plain).scrollContentBackground(.hidden)
                             .animation(reduceMotion ? nil : RemileMotion.disclosure, value: model.expandedDocuments)
-                            .onChange(of: model.selectedHit?.id) { _, id in
+                            .onChange(of: model.selectedHit?.id, initial: true) { _, id in
                                 if let id { DispatchQueue.main.async { proxy.scrollTo(id, anchor: .center) } }
                             }
                     }
                 }
-                HStack(spacing: 8) {
-                    SymbolIcon(systemName: "line.3.horizontal.decrease").foregroundStyle(.secondary)
-                    TextField("Filter documents", text: $model.documentFilter).textFieldStyle(.plain)
-                    if !model.documentFilter.isEmpty {
-                        Button { model.documentFilter = "" } label: { SymbolIcon(systemName: "xmark.circle.fill") }
-                            .buttonStyle(RemileToolStyle()).accessibilityLabel("Clear document filter").remileHelp("Clear document filter")
-                    }
-                }.padding(.horizontal, 10).frame(minHeight: RemileControl.toolHit)
-                    .background(RemileStyle.surface, in: RoundedRectangle(cornerRadius: 8)).padding([.horizontal, .bottom], 10)
-
             }
             Divider()
             Button { citationState.settingsPresented = true } label: {
@@ -306,31 +366,34 @@ struct LibrarySearchView: View {
         guard let duration = model.searchDuration else { return "Index coverage" }
         return "Index coverage · " + String(format: "%.2f s", duration)
     }
-    private func selectResult(_ hit: LibraryHit?) { model.selectResult(hit); if hit != nil { citationState.compactPreview = true } }
+    @ViewBuilder private func resultExcerpt(_ hit: LibraryHit) -> some View {
+        if !hit.excerpt.isEmpty {
+            Text(hit.excerpt).font(RemileType.caption).foregroundStyle(RemileStyle.ink.opacity(0.75)).lineLimit(2)
+        }
+    }
+    private func selectResult(_ hit: LibraryHit?) { model.selectResult(hit); if hit != nil { model.showsCompactSearchPreview = true } }
     private var preview: some View {
-        VStack(spacing: 0) {
-            if let position = model.resultPosition {
-                HStack {
-                    Text("Result \(position + 1) of \(model.visibleHits.count)").font(RemileType.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    Button { model.moveResult(-1) } label: { SymbolIcon(systemName: "chevron.up") }.disabled(position == 0).remileHelp("Previous result").accessibilityLabel("Previous result")
-                    Button { model.moveResult(1) } label: { SymbolIcon(systemName: "chevron.down") }.disabled(position + 1 == model.visibleHits.count).remileHelp("Next result").accessibilityLabel("Next result")
-                }.padding(.horizontal, 16).padding(.vertical, 8)
-                Divider()
-            }
+        let navigation = model.resultPosition.map {
+            SearchResultNavigation(position: $0, count: model.visibleHits.count, move: model.moveResult)
+        }
+        return Group {
             if let hit = model.selectedHit, hit.isMarkdown {
-                SearchMarkdownPreview(hit: hit, query: hit.matchQuery ?? model.query, revision: model.libraryRevision, open: open, citation: activeCitation)
+                SearchMarkdownPreview(hit: hit, query: hit.matchQuery ?? model.query, revision: model.libraryRevision,
+                                      open: open, citation: activeCitation, resultNavigation: navigation)
             } else { SearchPDFPreview(hit: model.selectedHit, query: model.selectedHit?.matchQuery ?? model.query, revision: model.libraryRevision, open: open, revealID: model.resultRevealID, citation: activeCitation, askSelection: { context in
                 guard let hit = model.selectedHit else { return }
                 assistant.cancel(); citationState.selectedPassages = context.passages(path: hit.path)
                 if assistant.question.isEmpty { assistant.question = "Explain the selected passage." }
                 model.askPresented = true
-            }, editing: model.pdfSearchEditing) }
+            }, editing: model.pdfSearchEditing, resultNavigation: navigation) }
         }.frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func revealInFinder(_ path: String) -> some View {
-        Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
+    @ViewBuilder private func resultMenu(_ hit: LibraryHit) -> some View {
+        if !hit.isMarkdown {
+            SearchOpenPDFButton(hit: hit, query: hit.matchQuery ?? model.query, open: open)
+        }
+        Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: hit.path)]) }
     }
     private func rankBadge(_ rank: Int, best: Bool = false) -> some View {
         Text(best ? "Best #\(rank)" : "#\(rank)")
@@ -353,8 +416,42 @@ struct LibrarySearchView: View {
 
     private func toggleAssistant() {
         if model.askPresented { assistant.cancel() }
-        else { citationState.compactPreview = true }
+        else { model.showsCompactSearchPreview = true }
         model.askPresented.toggle()
     }
 
+}
+
+struct SearchFilterEditor: View {
+    @Binding var draft: LibrarySearchFilter
+    let folders: [LibraryFolder]
+    let hasActiveFilters: Bool
+    let apply: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Search filters").font(RemileType.heading)
+            Picker("Folder", selection: $draft.folderID) {
+                Text("All folders").tag(nil as String?)
+                ForEach(folders) { folder in
+                    Text(folders.contains { $0.id != folder.id && $0.name == folder.name } ? folder.path : folder.name)
+                        .tag(Optional(folder.id)).help(folder.path)
+                }
+            }
+            LabeledContent("File name") {
+                TextField("File name contains", text: $draft.fileName, prompt: Text("Contains any text"))
+                    .labelsHidden().textFieldStyle(.roundedBorder).onSubmit(apply)
+            }
+            Picker("Format", selection: $draft.kind) {
+                ForEach(LibrarySearchFilter.Kind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            Toggle("Require all words", isOn: $draft.requireAllWords)
+            HStack {
+                Button("Clear filters") { draft = .init(); apply() }.disabled(!draft.isActive && !hasActiveFilters)
+                Spacer()
+                Button("Apply", action: apply).buttonStyle(RemileActionStyle(emphasis: .primary)).keyboardShortcut(.defaultAction)
+            }
+        }.font(RemileType.control).labelStyle(.titleAndIcon).buttonStyle(RemileActionStyle())
+            .padding(18).frame(width: 310).background(RemileStyle.background).tint(RemileStyle.accent)
+    }
 }

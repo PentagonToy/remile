@@ -13,41 +13,8 @@ enum ReferenceRelevance {
             terms = ReferenceRelevance.tokens(title + " " + self.abstract).reduce(into: [:]) { $0[$1, default: 0] += 1 }
         }
     }
-    enum Intent: String, Sendable {
-        case background, foundation, method, comparison, unclear
-        var title: String {
-            switch self { case .background: "Background"; case .foundation: "Fact or mechanism"; case .method: "Method or tool"; case .comparison: "Comparison"; case .unclear: "Context" }
-        }
-    }
-    struct Assessment: Sendable {
-        let label: String
-        let basis: String
-        let intents: [Intent]
-        let matched: [String]
-        let excerpt: String
-        var note: String {
-            if intents.contains(.comparison) { return "Check values, units and conditions in the original." }
-            if intents.contains(.foundation) { return "Check the claim and conditions in the original." }
-            if intents.contains(.method) { return "Check the original method and version." }
-            return "Topic similarity does not verify the claim."
-        }
-    }
-    struct Context: Sendable {
-        let terms: [String]
-        let intents: [Intent]
-        init(_ text: String) {
-            let text = ReferenceRelevance.plain(String(text.suffix(1200)))
-            terms = Array(Set(ReferenceRelevance.tokens(text))).sorted().prefix(64).map { $0 }
-            let folded = text.lowercased()
-            // Overlapping rhetorical cues, not scientific judgements or an exhaustive taxonomy.
-            var purposes: [Intent] = []
-            func has(_ expression: String) -> Bool { folded.range(of: expression, options: .regularExpression) != nil }
-            if has(#"\b(recent|trend|increasing|increasingly|review|widespread|widely)\w*\b"#) { purposes.append(.background) }
-            if has(#"\b(mechanism|reactivity|reaction|ignition|pressure|temperature|cause|because|due|weak|strong)\w*\b"#) { purposes.append(.foundation) }
-            if has(#"\b(using|used|use|implement|algorithm|software|solver|tool|based|modelled|modeled)\w*\b"#) { purposes.append(.method) }
-            if has(#"\b(compar|validat|benchmark|agreement|agree|error|outperform|accuracy|higher|lower|measured)\w*\b"#) { purposes.append(.comparison) }
-            intents = purposes.isEmpty ? [.unclear] : purposes
-        }
+    static func contextTerms(_ text: String) -> [String] {
+        Array(Set(tokens(String(text.suffix(1200)))).sorted().prefix(64))
     }
     private static let stop = Set("a an and are as at be been being by can could did do does for from had has have how if in into is it its may more most of on or our should so than that the their these they this those through to using use used uses was we were which while with would study studies research results method methods show shows suggest suggests observed observation observations well known much many also respectively et al recently".split(separator: " ").map(String.init))
     private static let commands = try! NSRegularExpression(pattern: #"\\(?:cite|citep|citet|parencite|textcite|autocite|footcite|smartcite|nocite|ref|label)\*?(?:\[[^\]]*\])*\{[^}]*\}|\\[A-Za-z]+\*?"#)
@@ -71,7 +38,7 @@ enum ReferenceRelevance {
         let title = normalise(a.title), author = normalise(a.contributors)
         return title.count >= 20 && title == normalise(b.title) && !author.isEmpty && a.usesEditors == b.usesEditors && author == normalise(b.contributors) && !a.year.isEmpty && a.year == b.year
     }
-    static func plain(_ value: String) -> String {
+    private static func plain(_ value: String) -> String {
         let value = commands.stringByReplacingMatches(in: value, range: NSRange(value.startIndex..., in: value), withTemplate: " ")
         return value.replacingOccurrences(of: "~", with: " ").replacingOccurrences(of: "{", with: " ").replacingOccurrences(of: "}", with: " ")
     }
@@ -108,26 +75,14 @@ enum ReferenceRelevance {
         }
         return String(text.suffix(1200)).trimmingCharacters(in: .whitespacesAndNewlines)
     }
-    static func score(_ document: Document, context: Context, frequencies: [String: Int], count: Int) -> Double {
-        guard context.terms.count >= 2 else { return 0 }
+    static func score(_ document: Document, contextTerms: [String], frequencies: [String: Int], count: Int) -> Double {
+        guard contextTerms.count >= 2 else { return 0 }
         var score = 0.0
-        for term in context.terms {
+        for term in contextTerms {
             guard let frequency = document.terms[term] else { continue }
             let idf = log(1 + Double(count + 1) / Double((frequencies[term] ?? 0) + 1))
             score += idf * (document.title.contains(term) ? 2 : 1) * Double(frequency) / (Double(frequency) + 0.5 + Double(document.terms.count) / 150)
         }
         return score
-    }
-    static func assess(_ document: Document, context: Context) -> Assessment? {
-        guard context.terms.count >= 2 else { return nil }
-        let matched = context.terms.filter { document.terms[$0] != nil }
-        let coverage = Double(matched.count) / Double(context.terms.count)
-        let substantive = matched.filter { !$0.hasPrefix("#") }
-        let label = substantive.count >= 2 && coverage >= 0.35 ? "Topic match" : matched.isEmpty ? "No clear match" : "Limited overlap"
-        let sentences = document.abstract.components(separatedBy: CharacterSet(charactersIn: ".!?\n")).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        let wanted = Set(context.terms)
-        let best = sentences.map { (text: $0, matches: Set(tokens($0)).intersection(wanted).count) }.max { $0.matches < $1.matches }
-        let excerpt = best.map { $0.matches > 0 ? $0.text : "" } ?? ""
-        return Assessment(label: label, basis: document.abstract.isEmpty ? "Title only" : "Title and abstract", intents: context.intents, matched: matched, excerpt: String(excerpt.prefix(220)))
     }
 }

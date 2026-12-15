@@ -7,10 +7,6 @@ enum RemileStyle {
     static let editorBar = Color.green
     static func divider(_ contrast: ColorSchemeContrast) -> Color { .white }
 }
-enum RemileMotion {
-    static let panel = Animation.spring(response: 0.36)
-    static let feedback = Animation.easeOut(duration: 0.12)
-}
 struct SymbolIcon: View {
     let systemName: String
     var body: some View { Image(systemName: systemName) }

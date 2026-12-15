@@ -193,6 +193,28 @@ final class EditorEditMarksTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: firstRoot.appendingPathComponent(StorageLocation.overleafMarksFolder).path))
     }
 
+    func testSharedCLIMarksKeepLegacyMixedOriginsOutOfTheOverlay() throws {
+        let root = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data(#"{"schema":1}"#.utf8).write(to: root.appendingPathComponent("remile-storage.json"))
+        let machine = UUID().uuidString
+        let project = "project"
+        let file = "main.tex"
+        let source = "First edit and second edit"
+        let legacy = EditorEditMarks.Store(directory: root.appendingPathComponent(StorageLocation.overleafMarksFolder)
+            .appendingPathComponent(machine).appendingPathComponent(SourceDigest.sha256(project)))
+        let oldRange = (source as NSString).range(of: "First edit")
+        let newRange = (source as NSString).range(of: "second edit")
+        let key = URL(fileURLWithPath: "/" + file)
+        legacy.save(for: key, text: source, ranges: [oldRange])
+
+        let cli = EditorEditMarks.Shared(root: root, machine: machine, project: project)
+        XCTAssertNil(cli.ownSnapshot(for: file))
+        cli.save(EditorEditMarks.Snapshot(source: source, ranges: [newRange]), for: file)
+        XCTAssertEqual(cli.ownSnapshot(for: file)?.restore(in: source), [newRange])
+        XCTAssertEqual(legacy.read(for: key)?.restore(in: source), [oldRange])
+    }
+
     private func makeFolder() throws -> URL {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("EditMarks-" + UUID().uuidString).resolvingSymlinksInPath()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

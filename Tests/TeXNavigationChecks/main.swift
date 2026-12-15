@@ -27,12 +27,17 @@ Task { @MainActor in
     let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 640, height: 720), styleMask: [.titled], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false; window.contentView!.addSubview(view); window.orderBack(nil)
     window.contentView!.layoutSubtreeIfNeeded(); view.layoutDocumentView(); view.layout()
-    let deadline = Date().addingTimeInterval(5)
-    while view.currentPage !== document.page(at: 1), Date() < deadline { await Task.yield(); view.layout() }
-    expect(view.currentPage === document.page(at: 1), "A jump requested before attachment is applied after PDF layout")
     let page = document.page(at: 1)!, selected = page.selection(for: NSRange(location: 0, length: 7))!
-    view.setCurrentSelection(selected, animate: false); view.go(to: selected.bounds(for: page), on: page); view.layoutDocumentView()
+    let scroll = view.documentView!.enclosingScrollView!
+    let clip = scroll.contentView
     let bounds = selected.bounds(for: page)
+    func verticalDistanceFromCenter() -> CGFloat {
+        clip.convert(view.convert(bounds, from: page), from: view).midY - clip.bounds.midY
+    }
+    let deadline = Date().addingTimeInterval(5)
+    while abs(verticalDistanceFromCenter()) > 2, Date() < deadline { try? await Task.sleep(for: .milliseconds(15)) }
+    expect(abs(verticalDistanceFromCenter()) <= 2, "A jump requested before attachment centers the intended page after layout")
+    view.setCurrentSelection(selected, animate: false); view.go(to: selected.bounds(for: page), on: page); view.layoutDocumentView()
     let point = view.convert(CGPoint(x: bounds.midX, y: bounds.midY), from: page)
     let location = view.convert(point, to: nil)
     func event(_ point: CGPoint, count: Int = 2, number: Int? = nil, type: NSEvent.EventType = .leftMouseDown) -> NSEvent {

@@ -1,51 +1,118 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="180 70 270 80" width="100%" height="100%">
-  <!-- Harbour Minimal Vector - Dark Mode Variant -->
-  <g transform="translate(0, 0)">
-    
-    <!-- Wave Line 1 (Far Left to Mid Right) -->
-    <path d="M 60,118 Q 78,114 96,120 T 132,120 T 168,118 T 204,122 T 240,120 T 276,121 T 312,120 T 348,121 T 384,120 T 420,112 T 435,110" 
-          fill="none" stroke="#2c3a47" stroke-width="2" stroke-linecap="round"/>
-
-    <!-- Wave Line 2 (Under Boat Accent) -->
-    <path d="M 118,135 Q 140,132 160,138 T 210,136 T 260,137 T 310,135 T 360,137 T 380,136" 
-          fill="none" stroke="#2c3a47" stroke-width="2" stroke-linecap="round"/>
-
-    <!-- Boat Structure -->
-    <!-- Boat Hull Fill (Dark Slate Navy) -->
-    <path d="M 226,108 C 235,118 275,128 322,123 C 324,122 325,116 324,101 C 290,111 255,111 226,108 Z" 
-          fill="#1c2631"/>
-
-    <!-- Boat Top Rim/Inner Cream Highlight Line (Crucial Original Detail) -->
-    <path d="M 226,108 C 255,111 290,111 324,101 C 322,106 310,110 290,111 C 265,111 240,110 226,108 Z" 
-          fill="#f4f0ea"/>
-
-    <!-- Boat Hull Outline -->
-    <path d="M 226,108 C 235,120 275,128 322,123" 
-          fill="none" stroke="#f4f0ea" stroke-width="1.2" stroke-linecap="round"/>
-
-    <!-- Connecting Rope (Warm Golden Line) -->
-    <path d="M 322,103 Q 342,118 367,100" 
-          fill="none" stroke="#e5a93c" stroke-width="2" stroke-linecap="round"/>
-
-    <!-- Bollard / Wooden Dock Post -->
-    <!-- Post Body -->
-    <path d="M 367,93 C 367,90 375,90 375,93 L 375,124 C 375,126 367,126 367,124 Z" 
-          fill="#2c3a47" stroke="#f4f0ea" stroke-width="1"/>
-    
-    <!-- Post Gold Rope Bands -->
-    <line x1="366" y1="100" x2="376" y2="100" stroke="#e5a93c" stroke-width="2.2" stroke-linecap="round"/>
-    <line x1="366" y1="104" x2="376" y2="104" stroke="#e5a93c" stroke-width="2.2" stroke-linecap="round"/>
-
-    <!-- Pier/Dock Horizon Line -->
-    <path d="M 375,112 L 435,110" fill="none" stroke="#2c3a47" stroke-width="2" stroke-linecap="round"/>
-
-    <!-- Minimal Lighthouse -->
-    <!-- Base Body -->
-    <polygon points="383,96 392,96 394,111 381,111" fill="#2c3a47"/>
-    <!-- Yellow Light Section -->
-    <rect x="383.5" y="89" width="8" height="7" fill="#e5a93c" rx="0.5"/>
-    <!-- Roof Cap -->
-    <polygon points="382,89 393,89 387.5,82" fill="#2c3a47"/>
-
+<svg xmlns="http://www.w3.org/2000/svg" width="280" height="280" viewBox="0 0 280 280">
+  <title>remile. Harbour</title>
+  <desc>A lighthouse beyond a stone breakwater and quay, under a crescent moon.</desc>
+  <defs>
+    <clipPath id="art-dark-clip">
+      <rect width="280" height="280" rx="8"/>
+    </clipPath>
+    <linearGradient id="art-dark-sky" x1="0%" y1="10%" x2="95%" y2="62%">
+      <stop stop-color="#1B222B"/>
+      <stop offset="1" stop-color="#253644"/>
+    </linearGradient>
+    <linearGradient id="art-dark-sea" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop stop-color="#243745"/>
+      <stop offset=".26" stop-color="#304957"/>
+      <stop offset=".51" stop-color="#304957"/>
+      <stop offset="1" stop-color="#1B222B"/>
+    </linearGradient>
+    <linearGradient id="art-dark-swell">
+      <stop stop-color="#506E7D" stop-opacity="0"/>
+      <stop offset=".33" stop-color="#506E7D" stop-opacity=".72"/>
+      <stop offset=".74" stop-color="#506E7D" stop-opacity=".5"/>
+      <stop offset="1" stop-color="#506E7D" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="art-dark-foam">
+      <stop stop-color="#758E9C" stop-opacity="0"/>
+      <stop offset=".25" stop-color="#758E9C" stop-opacity=".48"/>
+      <stop offset=".72" stop-color="#758E9C" stop-opacity=".43"/>
+      <stop offset="1" stop-color="#758E9C" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="art-dark-beam" gradientUnits="userSpaceOnUse" x1="137" x2="230" y1="58" y2="58">
+      <stop stop-color="#D6B777" stop-opacity="0"/>
+      <stop offset=".2" stop-color="#D6B777" stop-opacity=".01"/>
+      <stop offset=".51" stop-color="#D6B777" stop-opacity=".15"/>
+      <stop offset="1" stop-color="#FACA84" stop-opacity=".74"/>
+    </linearGradient>
+    <linearGradient id="art-dark-quiet" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop stop-color="#1B222B" stop-opacity="0"/>
+      <stop offset=".75" stop-color="#1B222B"/>
+    </linearGradient>
+  </defs>
+  <g clip-path="url(#art-dark-clip)">
+    <rect width="280" height="280" fill="url(#art-dark-sky)"/>
+    <g transform="translate(0 28)">
+      <g fill="#e4d7b9">
+        <circle cx="25" cy="23" r=".7" opacity=".58"/>
+        <circle cx="43" cy="44" r=".47" opacity=".38"/>
+        <circle cx="102" cy="17" r=".58" opacity=".51"/>
+        <circle cx="128" cy="34" r=".83" opacity=".71"/>
+        <circle cx="157" cy="11" r=".47" opacity=".44"/>
+        <circle cx="182" cy="25" r=".65" opacity=".60"/>
+        <circle cx="216" cy="17" r=".52" opacity=".50"/>
+        <circle cx="259" cy="30" r=".73" opacity=".64"/>
+      </g>
+      <path d="M0 0C-7 5-7 14-1 19C4 24 11 23 16 18C6 19-1 11 0 0Z" transform="translate(69 24) scale(.74)" fill="#CED4D9" opacity=".72"/>
+      <path d="M229 58L137 45V67L230 59Z" fill="url(#art-dark-beam)"/>
+      <path d="M0 79Q27 75 47 81T89 81T141 84T209 78L280 80V98H0Z" fill="#304A5A" opacity=".27"/>
+      <path d="M0 89Q41 87 76 89T154 89T223 86T280 88V252H0Z" fill="url(#art-dark-sea)"/>
+      <path d="M184 94L201 86L211 85L225 81L238 82L250 77L265 75L280 67V93L257 96Z" fill="#405560"/>
+      <path d="M184 94L209 86L224 81L235 82L224 87L209 91ZM242 87L254 78L270 74L280 68V79Z" fill="#64737B"/>
+      <path d="M221 94L240 86L261 81L280 77V94L256 97Z" fill="#2A3E4B"/>
+      <g transform="translate(230 58) scale(.36) translate(-1104 -100)">
+        <path d="M1114 157H1150L1158 162V172L1117 174Z" fill="#7d858a"/>
+        <path d="M1116 156L1149 155 1159 162H1117Z" fill="#172130"/>
+        <path d="M1117 162H1158V167H1118Z" fill="#c7c0b3"/>
+        <path d="M1094 111h21l7 58-35 2Z" fill="#c7c0b3"/>
+        <path d="M1094 111h7l-4 60h-10Z" fill="#ead8bd"/>
+        <path d="M1109 111h6l7 58-11 1Z" fill="#7d858a"/>
+        <path d="M1093 115l22-1v1.4l-22 1.5Z" fill="#7d858a"/>
+        <path d="M1103 139h2.5v7h-2.5Z M1104 159h2.4v7h-2.4Z" fill="#172130"/>
+        <path d="M1091 108h26l2 3h-30Z" fill="#172130"/>
+        <path d="M1090 106h28v2.5h-28Z" fill="#52606a"/>
+        <path d="M1093 92h22v14h-22Z" fill="#172130"/>
+        <path d="M1094.5 94h19v10.5h-19Z" fill="#eab675"/>
+        <path d="M1095 94h4.5v10h-4.5Z M1104.5 94h3.8v10h-3.8Z" fill="#fff0bd"/>
+        <path d="M1099 93.5h1.1v12h-1.1Z M1104 93.5h1.05v12h-1.05Z M1109 93.5h1v12h-1Z" fill="#172130"/>
+        <path d="M1089 92.5l15-12 15 12Z" fill="#172130"/>
+        <path d="M1089 92.5l15-12-3.7 12Z" fill="#323b44"/>
+        <path d="M1103.4 78h1.2v3.5h-1.2Z" fill="#172130"/>
+        <path d="M1089.5 103.5h29m-28.6 0v5m4-5v5m21.5-5v5m3-5v5" fill="none" stroke="#52606a" stroke-width=".8"/>
+      </g>
+      <g fill="url(#art-dark-foam)">
+        <path d="M-12 103C34 100 59 103 91 101S146 102 174 99S233 101 287 98C249 101 208 104 173 102S129 105 91 104S31 106-12 103Z"/>
+        <path d="M5 123C44 120 62 125 96 122S142 116 171 118S236 117 285 112C238 121 198 122 170 120S131 123 96 125S49 124 5 123Z"/>
+        <path d="M2 142C45 138 61 141 88 140S144 135 174 138S232 136 277 133C228 141 198 143 174 141S115 144 87 143S39 143 2 142Z"/>
+      </g>
+      <g fill="url(#art-dark-swell)">
+        <path d="M-7 113C30 112 58 110 92 112S147 106 174 108S225 106 281 105C234 110 204 112 175 111S130 114 92 115S31 113-7 113Z" opacity=".72"/>
+        <path d="M-7 132C32 130 63 134 92 131S137 126 165 130S216 127 279 125C229 132 197 135 166 133S119 135 92 134S30 134-7 132Z"/>
+        <path d="M25 151C51 148 72 149 101 148S144 145 174 147S214 143 257 145C220 147 200 151 172 149S130 153 101 151S50 152 25 151Z" opacity=".52"/>
+      </g>
+      <path d="M205 102Q218 100 234 101M213 105Q230 103 249 104M224 109Q235 107 243 108" fill="none" stroke="#BD9B65" stroke-width=".92" stroke-linecap="round" opacity=".68"/>
+      <path d="M-4 107L40 103L78 98L104 92L123 94L124 103L105 111L71 120L30 127L-4 128Z" fill="#2A3E4B"/>
+      <path d="M-4 105L41 100L77 95L105 88L123 91L124 96L104 102L74 109L39 114L-4 119Z" fill="#64737B"/>
+      <path d="M-4 118L39 113L73 108L103 101L123 95L124 103L104 110L73 117L38 125L-4 130Z" fill="#405560"/>
+      <path d="M-4 118L40 113L73 108L104 101L123 95" fill="none" stroke="#87949A" stroke-width="1"/>
+      <path d="M7 118L9 126M24 116L27 124M43 113L46 120M62 110L66 118M81 106L85 114M100 102L105 110" fill="none" stroke="#364B57" stroke-width="1" opacity=".6"/>
+      <path d="M280 109L248 110L220 112L194 115L170 122L161 130L167 138L206 137L247 132L280 128Z" fill="#2A3E4B"/>
+      <path d="M280 104L249 105L218 107L193 110L172 117L161 125L176 129L206 127L249 122L280 117Z" fill="#64737B"/>
+      <path d="M161 125L177 129L205 126L248 121L280 116V128L249 132L207 137L168 138L161 133Z" fill="#405560"/>
+      <path d="M160 125L177 129L206 126L249 121L280 116" fill="none" stroke="#87949A" stroke-width="1.15"/>
+      <path d="M172 129L174 138M194 127L196 137M219 124L222 135M247 121L250 131M269 118L272 128" fill="none" stroke="#364B57" stroke-width="1" opacity=".66"/>
+      <g transform="translate(184 107)">
+        <path d="M-5 16L4 14L11 17L0 19Z" fill="#2A3E4B" opacity=".72"/>
+        <path d="M-2 2L5 2L5 15Q1 17-2 15Z" fill="#2A3E4B"/>
+        <path d="M-2 2Q2-1 5 2Q2 5-2 2Z" fill="#87949A"/>
+        <path d="M-1 5Q2 6 4 5" fill="none" stroke="#BD9B65" stroke-width="1" opacity=".8"/>
+      </g>
+      <g transform="translate(234 98)">
+        <path d="M-5 16L4 14L11 17L0 19Z" fill="#2A3E4B" opacity=".72"/>
+        <path d="M-2 2L5 2L5 15Q1 17-2 15Z" fill="#2A3E4B"/>
+        <path d="M-2 2Q2-1 5 2Q2 5-2 2Z" fill="#87949A"/>
+        <path d="M-1 5Q2 6 4 5" fill="none" stroke="#BD9B65" stroke-width="1" opacity=".8"/>
+      </g>
+      <path d="M168 142Q199 142 224 138T278 132M11 132Q45 131 68 123M208 146Q226 145 245 142" fill="none" stroke="#506E7D" stroke-width="1" stroke-linecap="round" opacity=".47"/>
+      <rect y="141" width="280" height="111" fill="url(#art-dark-quiet)"/>
+    </g>
   </g>
 </svg>

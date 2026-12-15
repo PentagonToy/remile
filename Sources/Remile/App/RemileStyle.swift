@@ -80,14 +80,13 @@ struct RemileNavigationContent: ViewModifier {
 
 struct ReaderAppearanceModifier: ViewModifier {
     @AppStorage(ReaderAppearance.preference) private var appearance = ReaderAppearance.system.rawValue
-    @AppStorage(AnimationPolicy.preference) private var animations = true
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @RemileMotionDisabled private var reduceMotion
     func body(content: Content) -> some View {
         content.preferredColorScheme((ReaderAppearance(rawValue: appearance) ?? .system).scheme)
             .tint(RemileStyle.accent).foregroundStyle(RemileStyle.ink).font(RemileType.control)
             .buttonStyle(RemileActionStyle()).labelStyle(SymbolLabelStyle()).controlSize(.regular)
             .transaction { transaction in
-                if !animations || reduceMotion { transaction.animation = nil; transaction.disablesAnimations = true }
+                if reduceMotion { transaction.animation = nil; transaction.disablesAnimations = true }
             }
             .onAppear { ReaderAppearance.apply(appearance) }
             .onChange(of: appearance) { _, value in ReaderAppearance.apply(value) }
@@ -134,17 +133,6 @@ enum RemileRadius {
     static let grip: CGFloat = 3
 }
 
-enum RemileMotion {
-    static let feedback = Animation.easeOut(duration: 0.12)
-    static let disclosure = Animation.timingCurve(0.22, 0.7, 0.25, 1, duration: 0.18)
-    static let panel = Animation.timingCurve(0.22, 0.7, 0.25, 1, duration: 0.24)
-    static let navigation = Animation.timingCurve(0.22, 0.7, 0.25, 1, duration: 0.22)
-    static let tour = Animation.timingCurve(0.22, 0.7, 0.25, 1, duration: 0.6)
-
-    // Expensive outgoing document views can dismantle immediately.
-    static let arrival = AnyTransition.asymmetric(insertion: .opacity, removal: .identity)
-}
-
 enum PageFit {
     case page, width, height
 
@@ -158,7 +146,7 @@ enum PageFit {
 }
 
 struct RemilePressStyle: ButtonStyle {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @RemileMotionDisabled private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.contentShape(Rectangle())
             .opacity(configuration.isPressed ? 0.88 : 1)
@@ -174,7 +162,7 @@ enum DocumentTone {
 
 struct RemileToolStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @RemileMotionDisabled private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(RemileType.control).imageScale(.medium).symbolRenderingMode(.monochrome).frame(minWidth: RemileControl.toolHit, minHeight: RemileControl.toolHit).contentShape(.interaction, Rectangle())
             .background(configuration.isPressed ? RemileStyle.ink.opacity(0.09) : Color.clear, in: RoundedRectangle(cornerRadius: RemileRadius.control))

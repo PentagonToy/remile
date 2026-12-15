@@ -10,7 +10,16 @@ enum ReferenceBibTeX {
         result.originalCitation = source
         return result
     }
+    struct Entry {
+        let record: ReferenceRecord
+        let range: NSRange
+    }
+
     static func parse(_ source: String) throws -> [ReferenceRecord] {
+        try entries(source).map(\.record)
+    }
+
+    static func entries(_ source: String) throws -> [Entry] {
         guard source.utf8.count <= 4_000_000 else { throw ReferenceFailure("Use a bibliography smaller than 4 MB.") }
         var reader = Parser(source)
         return try reader.read()
@@ -48,7 +57,7 @@ enum ReferenceBibTeX {
         mutating func skip() {
             while let c = current {
                 if c.isWhitespace { index += 1 }
-                else if c == "%" { while let c = current, c != "\n" { index += 1 } }
+                else if c == "%" { while let c = current, !c.isNewline { index += 1 } }
                 else { break }
             }
         }
@@ -100,8 +109,9 @@ enum ReferenceBibTeX {
             while current == "#" { index += 1; result += try atom(); skip() }
             return result
         }
-        mutating func read() throws -> [ReferenceRecord] {
-            var records: [ReferenceRecord] = [], keys: Set<String> = []
+        mutating func read() throws -> [Entry] {
+            var records: [Entry] = [], keys: Set<String> = []
+            var previousEnd = 0, offset = 0
             while true {
                 skip(); guard current != nil else { break }
                 guard current == "@" else { throw ReferenceFailure("Paste BibTeX entries beginning with @, or add the reference manually.") }
@@ -126,7 +136,11 @@ enum ReferenceBibTeX {
                     try expect("="); record.fields[field] = try value(); skip()
                     if current == "," { index += 1 } else if current != closing { throw ReferenceFailure("Add a comma between BibTeX fields.") }
                 }
-                record.originalCitation = String(chars[start..<index]); records.append(record)
+                record.originalCitation = String(chars[start..<index])
+                offset += String(chars[previousEnd..<start]).utf16.count
+                let length = record.originalCitation.utf16.count
+                records.append(Entry(record: record, range: NSRange(location: offset, length: length)))
+                offset += length; previousEnd = index
                 guard records.count <= 10_000 else { throw ReferenceFailure("Import at most 10,000 references at once.") }
             }
             guard !records.isEmpty else { throw ReferenceFailure("No BibTeX references were found.") }

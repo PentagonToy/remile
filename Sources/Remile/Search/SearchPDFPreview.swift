@@ -199,33 +199,40 @@ struct SearchPDFPreview: View {
     var revealID: UUID? = nil
     var citation: AssistantCitation? = nil
     var askSelection: ((PDFSelectionContext) -> Void)? = nil
+    let resultNavigation: SearchResultNavigation?
     @StateObject private var presentation = Presentation()
     private final class Presentation: ObservableObject { @Published var translation: SelectionTranslation? }
     @StateObject private var model = SearchPDFModel()
     @AppStorage(HighlightColor.preference) private var highlightColor: HighlightColor = .yellow
     @StateObject private var zoom = ReaderZoom()
     init(hit: LibraryHit?, query: String, revision: UUID, open: @escaping (URL) -> Void, revealID: UUID? = nil, citation: AssistantCitation? = nil,
-         askSelection: ((PDFSelectionContext) -> Void)? = nil, editing: SearchPDFModel? = nil) {
+         askSelection: ((PDFSelectionContext) -> Void)? = nil, editing: SearchPDFModel? = nil,
+         resultNavigation: SearchResultNavigation? = nil) {
         self.hit = hit; self.query = query; self.revision = revision; self.open = open; self.revealID = revealID; self.citation = citation; self.askSelection = askSelection
+        self.resultNavigation = resultNavigation
         _model = StateObject(wrappedValue: editing ?? SearchPDFModel())
     }
     var body: some View {
         VStack(spacing: 0) {
             if let hit {
-                VStack(spacing: 10) {
+                VStack(spacing: 4) {
                     HStack(alignment: .top, spacing: 12) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(hit.name).font(RemileType.heading).lineLimit(2).multilineTextAlignment(.leading).remileHelp(hit.name)
-                            Text("Page \(hit.page)").font(RemileType.caption).foregroundStyle(.secondary)
-                        }.frame(maxWidth: .infinity, alignment: .leading)
+                        Text(hit.name).font(RemileType.heading).lineLimit(2).multilineTextAlignment(.leading).remileHelp(hit.name)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                            .contextMenu { SearchOpenPDFButton(hit: hit, query: query, open: open) }
                         ReferenceSaveButton(source: URL(fileURLWithPath: hit.path)).id(hit.path + revision.uuidString)
-                        Button("Open PDF") {
-                            ReaderNavigation.shared.reveal(hit, query: query)
-                            open(URL(fileURLWithPath: hit.path))
-                        }.fixedSize()
+                    }
+                    HStack {
+                        Group {
+                            if let resultNavigation { resultNavigation.metadata(hit.location) }
+                            else { Text(hit.location) }
+                        }.font(RemileType.caption).foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                        if let resultNavigation { resultNavigation }
                     }
                     HStack(spacing: 12) {
-                        ReaderZoomControls(zoom: zoom)
+                        ReaderZoomControls(zoom: zoom, zoomCommandsInMenu: true)
                         Spacer(minLength: 0)
                         if model.protection.requiresConsent { PDFProtectionButton(protection: model.protection, unlock: model.requestEditingUnlock) }
                         if model.hasPendingEdits {
@@ -253,6 +260,8 @@ struct SearchPDFPreview: View {
                 }
             } else { RemileEmptyState(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Search your library" : "Select a result", systemImage: "doc.text.magnifyingglass").frame(maxWidth: .infinity, maxHeight: .infinity) }
         }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .focusedSceneValue(\.searchPDFZoom, hit != nil && model.document != nil && !model.loading
+                ? { zoom.step($0, fine: true) } : nil)
             .task(id: DocumentRequest(hitID: hit?.id, revision: revision)) { model.show(hit, revision: revision) }
             .onDisappear { model.close() }
             .modifier(SelectionTranslationModifier(request: $presentation.translation))
@@ -270,6 +279,19 @@ struct SearchPDFPreview: View {
         }, translate: { context in
             guard context.document === model.document else { return }; presentation.translation = SelectionTranslation(text: context.text)
         }, canAnnotate: { _ in !model.saving })
+    }
+}
+
+struct SearchOpenPDFButton: View {
+    let hit: LibraryHit
+    let query: String
+    let open: (URL) -> Void
+
+    var body: some View {
+        Button("Open PDF") {
+            ReaderNavigation.shared.reveal(hit, query: query)
+            open(URL(fileURLWithPath: hit.path))
+        }
     }
 }
 

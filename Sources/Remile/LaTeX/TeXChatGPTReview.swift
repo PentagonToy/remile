@@ -112,7 +112,6 @@ struct TeXChatGPTReview: View {
             guard !needsRecompile, project.buffers == state.buffers, project.log == state.log, project.main == state.main else { throw ChatGPTIdentity.Failure("Recompile to check the current source.") }
             let after = try edit.applying(to: state.before)
             guard project.applyTool(file: state.file, before: state.before, after: after, name: "ChatGPT LaTeX fix") else { throw ChatGPTIdentity.Failure(project.message ?? "Could not apply this edit.") }
-            project.markExternalEdit(file: state.file, before: state.before, after: after)
             project.compile(); dismiss()
         } catch {
             state.edit = nil

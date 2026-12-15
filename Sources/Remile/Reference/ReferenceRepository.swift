@@ -374,7 +374,7 @@ struct ReferenceRepository: Sendable {
                 guard let index = records.firstIndex(where: { $0.id == change.id }), records[index].revision == change.before.revision, records[index].trashed == nil else { throw ReferenceFailure("A reference changed. Review metadata again before applying.") }
                 _ = try destination(records[index].collectionID ?? records[index].library)
                 records[index].fields = change.after.fields; records[index].type = change.after.type
-                if records[index].remarkable?.generatedKey == change.before.key, records[index].citationKeyLocked != true,
+                if change.after.fields["pii"] == nil, records[index].remarkable?.generatedKey == change.before.key, records[index].citationKeyLocked != true,
                     ReferenceKind.classify(records[index]) != .note, !records[index].contributors.isEmpty, !records[index].year.isEmpty {
                     let desired = (keyRule ?? .current).key(for: records[index])
                     let library = records[index].library
@@ -419,8 +419,11 @@ struct ReferenceRepository: Sendable {
         }
     }
     func attachmentURL(_ attachment: ReferenceAttachment) -> URL { root.appendingPathComponent(attachment.relativePath) }
-    private func destination(_ id: UUID) throws -> ReferenceLibrary {
-        guard let library = try libraries().first(where: { $0.id == id && $0.trashed == nil }) else { throw ReferenceFailure("Choose an active library.") }
+    struct InactiveLibrary: LocalizedError {
+        var errorDescription: String? { "Choose an active library." }
+    }
+    func destination(_ id: UUID) throws -> ReferenceLibrary {
+        guard let library = try libraries().first(where: { $0.id == id && $0.trashed == nil }) else { throw InactiveLibrary() }
         return library
     }
     @discardableResult func add(_ drafts: [ReferenceRecord], libraryID: UUID = ReferenceLibrary.primaryID) throws -> [ReferenceRecord] {
@@ -503,6 +506,26 @@ struct ReferenceRepository: Sendable {
     }
     /// Inputs are copied into managed storage. Originals and existing attachments are never replaced.
     @discardableResult func importFiles(_ urls: [URL], attachingTo target: UUID? = nil, expected: UUID? = nil, libraryID: UUID = ReferenceLibrary.primaryID, matchingExisting: Bool = false, rejectAmbiguous: Bool = false, recognisedPDFs: [URL: ReferenceRecognition.PreparedPDF] = [:]) throws -> [ReferenceRecord] {
+        try importWithResult(urls, attachingTo: target, expected: expected, libraryID: libraryID, matchingExisting: matchingExisting,
+                             rejectAmbiguous: rejectAmbiguous, recognisedPDFs: recognisedPDFs).records
+    }
+
+    struct ImportResult: Sendable {
+        var records: [ReferenceRecord] = []
+        var added = 0
+        var attached = 0
+        var alreadyAttached = 0
+
+        var message: String {
+            var parts: [String] = []
+            if added > 0 { parts.append(added == 1 ? "1 reference added" : "\(added) references added") }
+            if attached > 0 { parts.append(attached == 1 ? "1 PDF attached" : "\(attached) PDFs attached") }
+            if alreadyAttached > 0 { parts.append(alreadyAttached == 1 ? "1 PDF already attached" : "\(alreadyAttached) PDFs already attached") }
+            return parts.isEmpty ? "No references found in the selected files." : parts.joined(separator: " · ")
+        }
+    }
+
+    func importWithResult(_ urls: [URL], attachingTo target: UUID? = nil, expected: UUID? = nil, libraryID: UUID = ReferenceLibrary.primaryID, matchingExisting: Bool = false, rejectAmbiguous: Bool = false, recognisedPDFs: [URL: ReferenceRecognition.PreparedPDF] = [:]) throws -> ImportResult {
         guard !urls.isEmpty, urls.count <= 100, urls.allSatisfy(\.isFileURL) else { throw ReferenceFailure("Choose up to 100 PDF or BibTeX files.") }
         let destinationLibrary = try destination(libraryID)
         var created: [URL] = []
@@ -512,7 +535,15 @@ struct ReferenceRepository: Sendable {
                     guard let record = records.first(where: { $0.id == target && $0.trashed == nil }), record.revision == expected else { throw ReferenceFailure("The reference changed. Select it again before adding files.") }
                     guard urls.allSatisfy({ $0.pathExtension.lowercased() == "pdf" }) else { throw ReferenceFailure("Drop PDFs onto a reference. Import BibTeX into the library.") }
                 }
-                var imported: [ReferenceRecord] = [], total = 0
+                var result = ImportResult(), total = 0
+                func attach(_ attachment: ReferenceAttachment, to record: inout ReferenceRecord) {
+                    if record.attachments.contains(where: { $0.sha256 == attachment.sha256 }) {
+                        result.alreadyAttached += 1
+                    } else {
+                        record.attachments.append(attachment)
+                        result.attached += 1
+                    }
+                }
                 for url in urls {
                     try Task.checkCancellation()
                     let scope = url.startAccessingSecurityScopedResource(); defer { if scope { url.stopAccessingSecurityScopedResource() } }
@@ -524,7 +555,9 @@ struct ReferenceRepository: Sendable {
                         guard size <= 4_000_000 else { throw ReferenceFailure("Use a bibliography smaller than 4 MB.") }
                         let data = try Data(contentsOf: url)
                         guard let source = String(data: data, encoding: .utf8) else { throw ReferenceFailure("Save BibTeX as UTF-8 before importing.") }
-                        imported += try append(ReferenceBibTeX.parse(source).map { var record = $0; record.libraryID = destinationLibrary.parentID ?? destinationLibrary.id; record.collectionID = destinationLibrary.parentID == nil ? nil : destinationLibrary.id; return record }, to: &records)
+                        let added = try append(ReferenceBibTeX.parse(source).map { var record = $0; record.libraryID = destinationLibrary.parentID ?? destinationLibrary.id; record.collectionID = destinationLibrary.parentID == nil ? nil : destinationLibrary.id; return record }, to: &records)
+                        result.records += added
+                        result.added += added.count
                     } else if ext == "pdf" {
                         let data = try Data(contentsOf: url, options: .mappedIfSafe)
                         guard data.count <= 200_000_000, let pdf = PDFDocument(data: data), !pdf.isLocked, pdf.pageCount > 0 else { throw ReferenceFailure("Choose an unlocked, readable PDF.") }
@@ -538,10 +571,12 @@ struct ReferenceRepository: Sendable {
                         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
                         }
                         if let target, let index = records.firstIndex(where: { $0.id == target }) {
-                            if !records[index].attachments.contains(where: { $0.sha256 == attachment.sha256 }) { records[index].attachments.append(attachment) }; records[index].revision = UUID(); records[index].modified = Date()
+                            attach(attachment, to: &records[index])
+                            records[index].revision = UUID(); records[index].modified = Date()
                         } else {
-                            let recognised = recognisedPDFs[url].flatMap { $0.digest == attachment.sha256 ? $0.draft : nil }
-                            let fields = recognised?.fields ?? ReferencePDFMetadata.fields(pdf, fallback: url.deletingPathExtension().lastPathComponent)
+                            let draft = recognisedPDFs[url].flatMap { $0.digest == attachment.sha256 ? $0.draft : nil }
+                                ?? ReferencePDFMetadata.extract(pdf, fallback: url.deletingPathExtension().lastPathComponent).draft
+                            let fields = draft.fields
                             let library = destinationLibrary.parentID ?? destinationLibrary.id
                             let doi = ReferenceDuplicates.normaliseDOI(fields["doi"] ?? "")
                             let matches = records.indices.filter { index in
@@ -553,19 +588,25 @@ struct ReferenceRepository: Sendable {
                             }
                             if rejectAmbiguous, matches.count > 1 { throw ReferenceFailure("Several references match. Resolve them in Reference first.") }
                             if matchingExisting, matches.count == 1, let index = matches.first {
-                                if !records[index].attachments.contains(where: { $0.sha256 == attachment.sha256 }) { records[index].attachments.append(attachment) }
-                                for (key, value) in fields where records[index].fields[key]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false { records[index].fields[key] = value }
-                                records[index].revision = UUID(); records[index].modified = Date(); imported.append(records[index])
+                                attach(attachment, to: &records[index])
+                                if ReferenceKind.classify(draft) != .manual {
+                                    for (key, value) in fields where records[index].fields[key]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false { records[index].fields[key] = value }
+                                }
+                                records[index].revision = UUID(); records[index].modified = Date(); result.records.append(records[index])
                             } else {
-                                var record = ReferenceRecord(); record.libraryID = library; record.collectionID = destinationLibrary.parentID == nil ? nil : destinationLibrary.id; record.attachments = [attachment]; record.fields = fields; if fields["entrysubtype"] == "preprint" { record.type = "misc" } else if let recognised { record.type = recognised.type }
-                                if let degree = ReferenceKind.thesisKind(fields["type"] ?? "") { record = degree.applying(to: record) }
-                                record.key = uniqueKey((keyRule ?? .current).key(for: record), in: records.filter { $0.library == record.library }); records.append(record); imported.append(record)
+                                var record = ReferenceRecord(type: draft.type, fields: fields)
+                                record.libraryID = library
+                                record.collectionID = destinationLibrary.parentID == nil ? nil : destinationLibrary.id
+                                record.attachments = [attachment]
+                                record.key = uniqueKey((keyRule ?? .current).key(for: record), in: records.filter { $0.library == record.library }); records.append(record)
+                                result.records.append(record)
+                                result.added += 1
                             }
                         }
                     } else { throw ReferenceFailure("Reference accepts PDF and BibTeX files.") }
                 }
-                if let target, let record = records.first(where: { $0.id == target }) { return [record] }
-                return imported
+                if let target, let record = records.first(where: { $0.id == target }) { result.records = [record] }
+                return result
             }
         } catch {
             for url in created { try? FileManager.default.removeItem(at: url) }

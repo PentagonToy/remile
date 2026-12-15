@@ -24,20 +24,17 @@ Task { @MainActor in
         }
         let first = await complete(source)
         check(first?.items.first?.referenceID == saved.id, "Context may rank a relevant library source above unrelated project entries")
-        check(first?.items.first?.annotation == "Topic match", "The editor receives a concise assessment annotation")
-        check(first?.items.first?.detail?.contains("Title and abstract") == true, "The editor discloses its source basis")
-        check(first?.items.first?.detail?.contains("does not verify") == false, "Method context uses the more specific source reminder")
-        check(first?.items.first?.detail?.contains("original method") == true, "Method context asks for source verification")
+        check(first?.items.first?.label == saved.displayTitle && first?.items.first?.citation?.source == "Library", "Context changes ordering while candidates carry bibliographic metadata")
         for _ in 0..<12 { _ = await complete(source) }
         check(session.libraryLoads == 1 && session.bibliographyPreparations == 1, "Typing reuses both prepared indexes")
         let plain = await complete(#"\cite{"#)
-        check(plain?.items.first?.referenceID == nil && plain?.items.first?.annotation == nil, "Without a sentence the original project-first completion remains")
+        check(plain?.items.first?.referenceID == nil && plain?.items.first?.label == "Observations of distant galaxies", "Without a sentence the original project-first completion remains")
         var revised = saved; revised.fields["abstract"] = "Observations of distant galaxies."
         revised.fields["title"] = "Astronomical observations of distant galaxies"
         _ = try repository.update(revised, expected: saved.revision)
         let refreshed = await complete(source)
         check(session.libraryLoads == 2, "A catalogue revision refreshes the library index on the next request")
-        check(refreshed?.items.first?.detail?.contains("Astronomical observations") == false, "Stale topical metadata no longer leads the list")
+        check(refreshed?.items.first?.label != saved.displayTitle, "Stale topical metadata no longer leads the list")
         let cancellation = Task { await complete(source) }; cancellation.cancel()
         check(await cancellation.value == nil, "Cancelled completion does not deliver a stale result")
         session.release()

@@ -73,11 +73,15 @@ enum ReferenceText {
     private static func uncachedShortAuthors(_ source: String) -> String {
         let names = authors(source)
         guard let first = names.first else { return "" }
-        let name: String
-        if first.hasPrefix("{"), first.hasSuffix("}") { name = display(first) }
-        else if let comma = first.firstIndex(of: ",") { name = display(String(first[..<comma])) }
-        else { name = display(first).split(whereSeparator: \.isWhitespace).last.map(String.init) ?? "" }
-        return name + (names.count > 1 ? " et al." : "")
+        return familyName(first) + (names.count > 1 ? " et al." : "")
+    }
+    static func firstAuthorFamily(in source: String) -> String {
+        authors(source).first.map(familyName) ?? ""
+    }
+    private static func familyName(_ name: String) -> String {
+        if name.hasPrefix("{"), name.hasSuffix("}") { return display(name) }
+        if let comma = name.firstIndex(of: ",") { return display(String(name[..<comma])) }
+        return display(name).split(whereSeparator: \.isWhitespace).last.map(String.init) ?? ""
     }
     static func abstract(_ source: String) -> String {
         let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)

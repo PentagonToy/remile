@@ -18,6 +18,18 @@ Home puts recent documents, creation and document tools in one place. Filter rec
 
 Keep your sources in [Reference](reference.md), ready when you need a citation.
 
+Use the **Workspace** menu to switch from the keyboard. To change the shortcuts below, open **Settings → Advanced → Shortcuts**. Select a shortcut, press the new key combination and choose **Save**. Choose **Restore Default Shortcuts** to reset all seven.
+
+| Destination | Shortcut |
+| --- | --- |
+| Home | ⇧⌘H |
+| Search Library | ⇧⌘F |
+| Reference Workspace | ⌥⌘R |
+| Overleaf | ⌥⌘O |
+| Extensions | ⌥⌘X |
+| Resume Editor | ⌥⌘E |
+| Resume Library Document | ⌥⌘P |
+
 Open **User guide** from Home or Help for workspace links. Choose **Take a tour** to walk through Home again.
 
 Not sure about an icon? [Find its meaning in the button guide](buttons.md).

@@ -2,7 +2,7 @@ import Foundation
 
 /// Snapshot copying is shared by compilation and source export. Original files are never changed.
 enum TeXSourceSnapshot {
-    enum Mode { case regular, projectCheck, embeddedCheck }
+    enum Mode { case regular, projectCheck, embeddedCheck, usageReview }
 
     static func write(root: URL, buffers: [String: String], to destination: URL, mode: Mode = .regular) throws {
         let manager = FileManager.default
@@ -28,6 +28,7 @@ enum TeXSourceSnapshot {
         guard mode != .regular else { return false }
         let ext = url.pathExtension.lowercased()
         if mode == .embeddedCheck, ["bib", "bbl", "bst"].contains(ext) { return true }
+        if mode == .usageReview, ["bbl", "blg", "acn", "acr", "alg", "glo", "gls", "glg"].contains(ext) { return true }
         return ["aux", "bcf", "blg", "toc", "out", "lof", "lot", "fls", "fdb_latexmk", "log"].contains(ext)
             || url.lastPathComponent.hasSuffix(".run.xml") || url.lastPathComponent.hasSuffix(".synctex.gz")
     }

@@ -21,7 +21,6 @@
         "Sources/Remile/Overleaf/OverleafLibraryWorkspace.swift",
         "Sources/Remile/Overleaf/OverleafProjects.swift",
         "Sources/Remile/Overleaf/OverleafReviewPanel.swift",
-        "Sources/Remile/Search/LibraryManager.swift",
         "Sources/Remile/Search/SearchPDFPreview.swift"
       ]
     },
@@ -158,8 +157,7 @@
         "Sources/Remile/Overleaf/OverleafLibraryWorkspace.swift",
         "Sources/Remile/Overleaf/OverleafViews.swift",
         "Sources/Remile/PDF/PDFPageOCR.swift",
-        "Sources/Remile/Reference/ReferenceCleanupReview.swift",
-        "Sources/Remile/Search/LibraryManager.swift"
+        "Sources/Remile/Reference/ReferenceCleanupReview.swift"
       ]
     },
     {
@@ -184,9 +182,10 @@
         "Sources/Remile/Home/CombineWorkspace.swift",
         "Sources/Remile/LaTeX/TeXWorkspace.swift",
         "Sources/Remile/Markdown/EditorFind.swift",
+        "Sources/Remile/Overleaf/OverleafLibraryWorkspace.swift",
         "Sources/Remile/Overleaf/OverleafViews.swift",
         "Sources/Remile/PDF/PDFWorkspace.swift",
-        "Sources/Remile/Search/LibrarySearchView.swift"
+        "Sources/Remile/Search/SearchPreviewSplit.swift"
       ]
     },
     {
@@ -208,6 +207,7 @@
         "Sources/Remile/Assistant/AIControls.swift",
         "Sources/Remile/Convert/ConvertWorkspace.swift",
         "Sources/Remile/Reference/ReferenceCleanupReview.swift",
+        "Sources/Remile/Reference/ReferenceHarbour.swift",
         "Sources/Remile/Reference/ReferencePreview.swift",
         "Sources/Remile/Search/LibrarySearchView.swift"
       ]
@@ -218,7 +218,7 @@
         "Sources/Remile/Home/CombineWorkspace.swift",
         "Sources/Remile/Markdown/EditorFind.swift",
         "Sources/Remile/PDF/PDFWorkspace.swift",
-        "Sources/Remile/Search/LibrarySearchView.swift"
+        "Sources/Remile/Search/SearchPreviewSplit.swift"
       ]
     },
     {
@@ -337,14 +337,16 @@
         "Sources/Remile/Overleaf/OverleafLibraryWorkspace.swift",
         "Sources/Remile/PDF/PDFDocumentMenu.swift",
         "Sources/Remile/Reference/ReferencePaperSearch.swift",
-        "Sources/Remile/Reference/ReferencePublisherAccess.swift"
+        "Sources/Remile/Reference/ReferencePublisherAccess.swift",
+        "Sources/Remile/Search/LibraryManager.swift"
       ]
     },
     {
       "name": "exclamationmark.circle",
       "sources": [
         "Sources/Remile/Overleaf/OverleafViews.swift",
-        "Sources/Remile/PDF/PDFWorkspace.swift"
+        "Sources/Remile/PDF/PDFWorkspace.swift",
+        "Sources/Remile/Search/LibraryManager.swift"
       ]
     },
     {
@@ -401,8 +403,7 @@
     {
       "name": "folder.badge.plus",
       "sources": [
-        "Sources/Remile/Reference/ReferenceWorkspace.swift",
-        "Sources/Remile/Search/LibraryManager.swift"
+        "Sources/Remile/Reference/ReferenceWorkspace.swift"
       ]
     },
     {
@@ -539,6 +540,7 @@
         "Sources/Remile/Markdown/MarkdownWorkspace.swift",
         "Sources/Remile/PDF/PDFWorkspace.swift",
         "Sources/Remile/Reference/ReferenceWorkspace.swift",
+        "Sources/Remile/Search/LibraryManager.swift",
         "Sources/Remile/Search/LibrarySearchView.swift"
       ]
     },
@@ -553,9 +555,7 @@
     {
       "name": "minus.circle",
       "sources": [
-        "Sources/Remile/Markdown/EditorDictionary.swift",
-        "Sources/Remile/Markdown/MarkdownTableEditor.swift",
-        "Sources/Remile/Search/LibraryManager.swift"
+        "Sources/Remile/Markdown/EditorDictionary.swift"
       ]
     },
     {
@@ -623,6 +623,7 @@
         "Sources/Remile/Home/CombineWorkspace.swift",
         "Sources/Remile/LaTeX/TeXFileTabs.swift",
         "Sources/Remile/LaTeX/TeXProjectSidebar.swift",
+        "Sources/Remile/Markdown/EditorCompletion.swift",
         "Sources/Remile/Overleaf/OverleafAccountManager.swift",
         "Sources/Remile/Overleaf/OverleafLibraryWorkspace.swift",
         "Sources/Remile/Overleaf/OverleafReviewPanel.swift",
@@ -778,6 +779,7 @@
       "name": "text.book.closed",
       "sources": [
         "Sources/Remile/Markdown/EditorWritingReview.swift",
+        "Sources/Remile/Reference/ReferenceKind.swift",
         "Sources/Remile/Reference/ReferenceSaveButton.swift",
         "Sources/Remile/Reference/ReferenceSavePanel.swift"
       ]

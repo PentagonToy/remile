@@ -16,12 +16,18 @@ For an existing entry with one author, **Update metadata…** can recover the re
 
 | Action | Source | How changes are applied |
 | --- | --- | --- |
-| **Automatic PDF import lookup** | A detected DOI or arXiv ID in an imported PDF that needs metadata. | Check the identifier and apply the citation-key rule to a new reference after filling its fields. Keep an existing reference's key. |
-| **Update metadata…** | Attached PDFs, then online lookup by DOI, arXiv ID or one exact title match. | Review the changes for one or more selected references, then apply the checked rows together. |
+| **Automatic PDF import lookup** | A detected DOI, arXiv ID or publisher item identifier (PII) in a PDF that needs metadata. | Check the identifier and apply the citation-key rule to a new reference after filling its fields. Keep an existing reference's key. |
+| **Update metadata…** | Attached PDFs, then online lookup by DOI, arXiv ID, PII, ISBN or title. | Review the changes for one or more selected references, then apply the checked rows together. |
 
 **Update metadata…** reads attached PDFs when offline. Online, remile sends the identifier or title to the lookup service to fill missing fields and abstracts. PDF files stay on this Mac.
 
+For books, remile checks the first three PDF pages for an ISBN. It checks valid ISBNs against Open Library and can also look them up in Crossref. If the ISBN is missing or unreadable, a matching printed title, contributors and edition can identify a book in Open Library. Ambiguous editions are left for review.
+
+For manuals, remile checks the first page for a guide or manual title, a named organisation and a release or edition. It uses those cover details for a new Manual entry and exports it as `@manual`. For an existing PDF reference, **Update metadata…** shows a cover-based correction unchecked and keeps the citation key. A PDF with no clear type is imported as Other.
+
 When the DOI matches, **Update metadata…** also shows proposed corrections to existing titles, contributors and publication details. These proposals open unchecked. Select the rows you want to apply.
+
+Some older PDFs put a PII in the title field. remile reads the printed title and journal details, then checks an online result against the PDF before filling missing fields. Corrections in **Update metadata…** open unchecked and keep the existing citation key.
 
 When a PDF has a recognisable repository cover, remile checks the following pages for the article title and journal DOI. It also checks the article’s first-page footer when the cover and article titles agree. Search indexes the article under its title and keeps the original PDF page numbers.
 
@@ -109,32 +115,18 @@ The book button in LaTeX, Overleaf, Markdown and Search opens the reference pick
 
 In TeX, type `\cite{` to search keys, titles, authors, years and stored abstracts. Without a useful sentence context, project bibliography entries appear before library entries. With context, related sources can appear first. Explicit key prefixes retain priority. Arrow keys select a suggestion, Return or Tab inserts the key, and Escape dismisses. No AI request or PDF analysis runs while typing.
 
-See [Read citation hints](../reference.md#read-citation-hints) for the meaning of Topic match, Limited overlap, No clear match and the source-basis labels. Strong topic overlap is not proof of support, and missing overlap is not proof of irrelevance.
-
-### Citation purpose hints
-
-The engine looks for English cues in the sentence. These are possible, overlapping uses, not a complete classification of scientific citations or a judgement about the source.
-
-| Hint | Possible use | Check in the original source |
-| --- | --- | --- |
-| **Background** | Introduce a field or describe a trend. | Whether the cited work shows the trend you describe. |
-| **Fact or mechanism** | Establish a fact, mechanism or premise. | The actual claim and its physical or experimental conditions. |
-| **Method or tool** | Name an algorithm, model or software. | The original method, relevant implementation and version. |
-| **Comparison** | Compare results with measurements or benchmarks. | Values, units, uncertainty and matching conditions. |
-| **Context** | No clear purpose cue was found. | The passage relevant to your sentence. |
-
-For example, an ML paper may be useful background without supporting a claim about hydrogen ignition. A paper mentioning the right fuels can still use different pressures, temperatures or mechanisms. The hints help you choose what to read. They do not settle those differences.
+Candidate rows show titles, contributors and years. A gold plus marks an addition to the current citation. See [How citation suggestions are ordered](../reference.md#how-citation-suggestions-are-ordered).
 
 ### What matching uses
 
-A short excerpt comes from the stored abstract, not a generated summary. If a project entry omits its abstract, a selected library can supply one after an identifier match or an exact match of title, contributor names and roles, and year. A key alone is insufficient. This does not rewrite the project entry.
+If a project entry omits its abstract, a selected library can supply one for matching after an identifier match or an exact match of title, contributor names and roles, and year. The project entry keeps its original metadata.
 
 <details>
 <summary>Matching limits and resource use</summary>
 
 The engine uses local word overlap, limited abbreviation expansion and exact numeric tokens. It does not resolve contradictions, convert units, verify historical trends across papers or infer experimental agreement. A matching number is not a validated result.
 
-H₂, H2 and hydrogen share a term, as do NH₃, NH3 and ammonia. Water and ammonium remain distinct. Recognised phrases and their abbreviations, such as machine learning and ML, count once rather than adding duplicate terms. Numeric matches alone cannot produce Topic match. These are explicit lexical rules, not chemical or scientific reasoning.
+H₂, H2 and hydrogen share a term, as do NH₃, NH3 and ammonia. Water and ammonium remain distinct. Recognised phrases and their abbreviations, such as machine learning and ML, count once rather than adding duplicate terms. Numeric tokens can help distinguish otherwise similar methods and versions.
 
 Indexes are reused while writing and refreshed after a catalogue or library-selection change. Retrieval reads up to 2,000 title characters and 12,000 abstract characters per record. Stored metadata and inserted bibliography entries retain their full text. No model, vector database, network request or PDF scan is required while typing.
 
@@ -148,7 +140,7 @@ Right-click a citation and choose View reference source to inspect metadata and 
 
 Select text on a PDF page and choose Save selected passage to retain its reference ID, PDF hash, page, text range and extracted text. Selecting the passage returns to its source. A missing or changed attachment cannot serve as verified evidence. Saving does not insert manuscript text or assess whether it supports a claim.
 
-In Search, Save reference beside Open collects the PDF into a selected Reference library. The original file and search position are retained. A unique matching record is reused. Resolve ambiguous duplicates before collecting again.
+In Search, **Save reference** beside the PDF title collects the PDF into a selected Reference library. The original file and search position are retained. A unique matching record is reused. Resolve ambiguous duplicates before collecting again.
 
 ## CLI
 

@@ -2,6 +2,18 @@ import Foundation
 
 /// Local TeX notation to native MathML; deliberately no scripting or remote typesetter.
 enum MathMarkup {
+    static let mathEnvironments: Set<String> = [
+        "matrix", "pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix", "aligned", "align", "align*",
+        "alignedat", "alignat", "alignat*", "split", "equation", "equation*", "gather", "gather*",
+        "cases", "gathered", "smallmatrix", "array", "multline", "multline*",
+    ]
+    static let completionTemplates: Set<String> = {
+        let names = Set(Parser.symbols.keys).union(Parser.spaces.keys)
+        let bare = names.filter { $0.allSatisfy { $0.isASCII && $0.isLetter } }
+        let grouped = Set(Parser.accents.keys).union(Parser.annotatedArrows.keys)
+        return Set(bare.map { "\\" + $0 }).union(grouped.map { "\\" + $0 + "{}" })
+    }()
+
     static func completionPreview(_ command: String) -> String? {
         guard command.first == "\\" else { return nil }
         switch command {
@@ -150,6 +162,9 @@ enum MathMarkup {
             let name = String(characters[start..<position])
             if let style = Style(rawValue: name) { return Node(xml: "", style: style) }
             if let arrow = Self.annotatedArrows[name] { return try annotatedArrow(arrow) }
+            if let mark = Self.accents[name] {
+                return Node(xml: "<mover accent=\"true\">\(try atom(single: true).xml)<mo>\(mark)</mo></mover>")
+            }
             if let value = Self.symbols[name] {
                 return Node(xml: "<\(value.1)>\(escape(value.0))</\(value.1)>", limits: Self.limitOperators.contains(name))
             }
@@ -233,10 +248,6 @@ enum MathMarkup {
             case "mathrm", "mathbf", "mathit", "mathbb", "mathcal", "mathscr", "mathsf", "mathtt", "mathfrak", "boldsymbol", "bm":
                 let variant = ["mathrm": "normal", "mathbf": "bold", "mathit": "italic", "mathbb": "double-struck", "mathcal": "script", "mathscr": "script", "mathsf": "sans-serif", "mathtt": "monospace", "mathfrak": "fraktur", "boldsymbol": "bold-italic", "bm": "bold-italic"][name]!
                 return Node(xml: "<mstyle mathvariant=\"\(variant)\">\(try atom(single: true).xml)</mstyle>")
-            case "hat", "widehat", "bar", "overline", "vec", "tilde", "widetilde", "dot", "ddot",
-                 "dddot", "ddddot", "breve", "check", "acute", "grave", "mathring":
-                let mark = Self.accents[name]!
-                return Node(xml: "<mover accent=\"true\">\(try atom(single: true).xml)<mo>\(mark)</mo></mover>")
             case "underline": return Node(xml: "<munder accentunder=\"true\">\(try atom(single: true).xml)<mo>¯</mo></munder>")
             case "overrightarrow", "overleftarrow", "overleftrightarrow",
                  "underrightarrow", "underleftarrow", "underleftrightarrow":
@@ -307,8 +318,7 @@ enum MathMarkup {
             return text
         }
         mutating func matrix(name: String) throws -> Node {
-            let names = ["matrix", "pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix", "aligned", "align", "align*", "alignedat", "alignat", "alignat*", "split", "equation", "equation*", "gather", "gather*", "cases", "gathered", "smallmatrix", "array", "multline", "multline*"]
-            guard names.contains(name) else { throw Failure.command("begin{\(name)}") }
+            guard MathMarkup.mathEnvironments.contains(name) else { throw Failure.command("begin{\(name)}") }
             let usesColumnCount = ["alignedat", "alignat", "alignat*"].contains(name)
             if name == "alignedat" || name == "aligned" || name == "gathered" || name == "array" {
                 spaces()

@@ -7,10 +7,10 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
     private(set) var scroll: NSScrollView?
     private(set) var textView: NSTextView?
     weak var writingReview: EditorWritingReview?
-    var writingRanges: [NSRange] = [] { didSet { scheduleStyle() } }
+    var writingIssues: [EditorWritingReview.Issue] = [] { didSet { scheduleStyle() } }
     var texTheme: TeXEditorTheme?
     var completionFile: URL?
-    var externalRanges: [NSRange] = [] { didSet { if oldValue != externalRanges { scheduleStyle() } } }
+    var externalRanges: [NSRange] = [] { didSet { if showExternalEdits, oldValue != externalRanges { scheduleStyle() } } }
     var showExternalEdits = false { didSet { if oldValue != showExternalEdits { scheduleStyle() } } }
     var syncToPreview: ((Int) -> Void)?
     var sourceSyncHint: TeXSync.TextHint? {
@@ -23,6 +23,13 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
     var citationFailure: ((String) -> Void)?
     private let completion = EditorCompletionPanel()
     private var completionTask: Task<Void, Never>?
+    private struct PendingTeXAcceptance {
+        let source: String
+        let selection: NSRange
+        let event: NSEvent
+        var following: [NSEvent] = []
+    }
+    private var pendingTeXAcceptance: PendingTeXAcceptance?
     // Keep an empty next slot out of the source until another citation is entered.
     private var citationContinuation: (source: String, selection: NSRange)?
     private var pendingFind: NSTextFinder.Action?
@@ -37,15 +44,19 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
     private var documentID: String?
     let mathPreview = TeXMathPreviewState()
     private var equationPreviewEnabled = true
+    private var equationCaretReveal: Task<Void, Never>?
     private var pairing = false
     private let assistance = EditorAssistance()
     private var flashTask: Task<Void, Never>?
     private var flashRange = NSRange(location: 0, length: 0)
     private var flashColour = RemileStyle.amber
-    private var pendingLocation: (Int, String)?
+    private var pendingLocation: (line: Int, text: String)?
+    private var pendingSyncLocation: TeXSync.SourceLocation?
     var changed: (String) -> Void = { _ in }
     private var styling: Task<Void, Never>?
     private var styledRange = NSRange(location: 0, length: 0)
+    private var styleInvalidated = true
+    private var storageObserver: NSObjectProtocol?
     private var scrollObserver: NSObjectProtocol?
     private var settingsObserver: NSObjectProtocol?
     private var networkObserver: AnyCancellable?
@@ -60,8 +71,11 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
     func makeView() -> NSScrollView {
         if let scroll { scroll.removeFromSuperview(); return scroll }
         let scroll = NSScrollView(); scroll.borderType = .noBorder; scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true; scroll.findBarPosition = .belowContent
+        scroll.contentView = SourceEditorClipView(frame: scroll.contentView.frame)
         scroll.clipsToBounds = true
         let view = MarkdownSourceTextView(frame: .zero)
+        view.textContainer?.replaceLayoutManager(EditorSpellingLayout())
+        view.layoutManager?.delegate = EditorSpellingMarks.source
         view.isRichText = false; view.allowsUndo = true; view.usesFindBar = true; view.isIncrementalSearchingEnabled = true
         view.isAutomaticQuoteSubstitutionEnabled = false; view.isAutomaticDashSubstitutionEnabled = false
         view.isAutomaticTextReplacementEnabled = false; view.isAutomaticSpellingCorrectionEnabled = false
@@ -82,23 +96,43 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
             guard let self, let view else { return false }
             return self.writingReview?.suggestSpelling(range, in: view, editor: self) ?? false
         }
-        view.completionKey = { [weak self] event in
-            guard let self else { return false }
-            if event.keyCode == 53, self.citationContinuation != nil {
+        view.completionKey = { [weak self, weak view] event in
+            guard let self, let view else { return false }
+            if event.keyCode == 53, event.modifierFlags.intersection([.command, .control, .option]).isEmpty {
+                let pending = self.pendingTeXAcceptance
+                let dismissesCompletion = self.completion.visible || pending != nil
+                self.pendingTeXAcceptance = nil
                 self.citationContinuation = nil
                 self.completionTask?.cancel()
+                self.completionTask = nil
+                if dismissesCompletion {
+                    self.completion.dismiss()
+                    for event in pending?.following ?? [] { view.performDefaultKey(event) }
+                    return true
+                }
+            } else if self.pendingTeXAcceptance != nil {
+                self.pendingTeXAcceptance?.following.append(event)
+                return true
             }
             if self.completion.key(event) { return true }
+            if self.acceptTeXBeforePopup(event, in: view) { return true }
             let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
             if self.texTheme != nil, modifiers == .command, event.charactersIgnoringModifiers == "/" { self.toggleComment(); return true }
             return false
         }
-        view.attached = { [weak self] in self?.applyPendingFind(); if self?.pendingCompletion == true { self?.pendingCompletion = false; self?.complete() } }
+        view.attached = { [weak self] in
+            self?.scheduleStyle(viewportOnly: true)
+            self?.applyPendingFind()
+            self?.applyPendingSyncLocation()
+            if self?.pendingCompletion == true { self?.pendingCompletion = false; self?.complete() }
+        }
         view.findAction = { [weak self] in self?.find($0) }
         view.explicitCompletion = { [weak self] in guard let self, self.texTheme != nil else { return false }; self.complete(); return true }
         view.resigned = { [weak self] in
+            self?.pendingTeXAcceptance = nil
             self?.citationContinuation = nil
             self?.completionTask?.cancel()
+            self?.completionTask = nil
             self?.completion.dismiss()
             self?.assistance.cancel()
             if let self, CopilotExtension.enabled {
@@ -111,6 +145,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
             self.scheduleCompletion(explicit: true)
         }
         view.focusChanged = { [weak self] focused in
+            self?.updateBracketMatch(focused: focused)
             if focused { self?.scheduleMathPreview() } else { self?.mathPreview.clear() }
         }
         view.syncSelection = { [weak self] in guard let self else { return }; self.syncToPreview?(self.selectedLine) }
@@ -119,7 +154,19 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         findState.layoutChanged = { [weak self] in self?.updateFindBar() }
         scroll.contentView.postsBoundsChangedNotifications = true
         scrollObserver = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: scroll.contentView, queue: .main) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.dismissDraftNotice(); self?.scheduleStyle(); self?.scroll?.verticalRulerView?.needsDisplay = true }
+            MainActor.assumeIsolated {
+                self?.dismissDraftNotice()
+                self?.scheduleStyle(viewportOnly: true)
+                self?.scroll?.verticalRulerView?.needsDisplay = true
+            }
+        }
+        if let storage = view.textStorage {
+            storageObserver = NotificationCenter.default.addObserver(forName: NSTextStorage.didProcessEditingNotification, object: storage, queue: .main) { [weak self] notification in
+                guard let storage = notification.object as? NSTextStorage, storage.editedMask.contains(.editedCharacters) else { return }
+                MainActor.assumeIsolated {
+                    self?.sourceEdited(in: storage.editedRange, changeInLength: storage.changeInLength)
+                }
+            }
         }
         settingsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in guard let self, let view = self.textView else { return }; self.applyPreferences(view) }
@@ -173,9 +220,13 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         guard let view = textView else { return }
         let sameDocument = documentID == document
         if !sameDocument {
+            equationCaretReveal?.cancel()
+            equationCaretReveal = nil
             dismissDraftNotice()
+            pendingTeXAcceptance = nil
             citationContinuation = nil
             completionTask?.cancel()
+            completionTask = nil
             assistance.cancel()
             writingReview?.dismissSuggestion()
             documentID = document
@@ -192,13 +243,17 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
                 : NSIntersectionRange(view.selectedRange(), NSRange(location: 0, length: (source as NSString).length))
             let origin = scroll?.contentView.bounds.origin ?? .zero
             clearFlash(); completion.dismiss(); assistance.cancel()
+            pendingTeXAcceptance = nil
             view.string = source
             findState.sourceChanged()
             view.setSelectedRange(NSIntersectionRange(selection, NSRange(location: 0, length: (source as NSString).length)))
             scroll?.contentView.scroll(to: origin)
         }
         let palette = texTheme?.palette
-        (view as? MarkdownSourceTextView)?.markdownMode = texTheme == nil
+        if let sourceView = view as? MarkdownSourceTextView, sourceView.markdownMode != (texTheme == nil) {
+            sourceView.markdownMode = texTheme == nil
+            if let scroll { scroll.reflectScrolledClipView(scroll.contentView) }
+        }
         (view as? MarkdownSourceTextView)?.equationTemplatesEnabled = texTheme == nil || mathDocument != nil
         view.setAccessibilityLabel(texTheme == nil ? "Markdown source" : "LaTeX source")
         let theme = texTheme?.rawValue ?? "Markdown"
@@ -223,8 +278,15 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         }
         applyPreferences(view)
         if needsStyle { hasStyled = true; scheduleStyle() }
-        if let pending = pendingLocation { pendingLocation = nil; reveal(line: pending.0, text: pending.1) }
-        if !sameDocument || needsStyle { scheduleMathPreview() }
+        if let pending = pendingLocation {
+            pendingLocation = nil
+            reveal(line: pending.line, text: pending.text)
+        }
+        applyPendingSyncLocation()
+        if !sameDocument || needsStyle {
+            updateBracketMatch()
+            scheduleMathPreview()
+        }
     }
     func textDidChange(_ notification: Notification) {
         dismissDraftNotice()
@@ -232,6 +294,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         guard let view = textView else { return }
         if !continuesCitation(in: view) { citationContinuation = nil }
         fadeFlash(); changed(view.string); scroll?.verticalRulerView?.needsDisplay = true; scheduleStyle(); if !findState.visible { scheduleCompletion(); assistance.schedule(view, file: completionFile, latex: texTheme != nil) }
+        updateBracketMatch()
         scheduleMathPreview()
     }
 
@@ -281,15 +344,6 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         if spellingSource != source { spellingSource = source; spellingExcluded = EditorSpellcheck.excluded(source) }
         return spellingExcluded
     }
-    func table() -> MarkdownTable? { guard let view = textView else { return nil }; return MarkdownTable.parse(view.string, selection: view.selectedRange()) ?? MarkdownTable.empty(at: view.selectedRange()) }
-    func applyTable(_ table: MarkdownTable, expected: String) -> Bool {
-        guard let view = textView, view.string == expected else { return false }
-        let text = view.string as NSString
-        let before = table.range.location > 0 && text.character(at: table.range.location - 1) != 10 ? "\n" : ""
-        let after = NSMaxRange(table.range) < text.length && text.character(at: NSMaxRange(table.range)) != 10 ? "\n" : ""
-        apply(.init(range: table.range, text: before + table.markdown + after, selection: NSRange(location: table.range.location + (before as NSString).length, length: 0)), name: "Edit Table")
-        return true
-    }
     func selectWritingIssue(_ range: NSRange, source: String) {
         guard let view = textView, view.string == source, NSMaxRange(range) <= (source as NSString).length else { return }
         view.window?.makeFirstResponder(view); view.setSelectedRange(range); view.scrollRangeToVisible(range)
@@ -300,6 +354,8 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
     }
     func suspend() {
         dismissDraftNotice()
+        pendingSyncLocation = nil
+        pendingTeXAcceptance = nil
         citationContinuation = nil
         completionTask?.cancel()
         completionTask = nil
@@ -310,6 +366,8 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         assistance.cancel()
         writingReview?.dismissSuggestion()
         findState.close()
+        equationCaretReveal?.cancel()
+        equationCaretReveal = nil
         mathPreview.clear()
         spellingSource = ""
         spellingExcluded = []
@@ -319,15 +377,31 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
     func pasteMarkdown() { (textView as? MarkdownSourceTextView)?.pasteMarkdown(nil) }
     func textViewDidChangeSelection(_ notification: Notification) {
         if let view = textView, !continuesCitation(in: view) { citationContinuation = nil }
-        completion.dismiss(); if focusMode { scheduleStyle() }; if let view = textView { assistance.selectionChanged(view) }
+        if texTheme == nil || findState.visible || textView.map({ completion.isRefreshing(afterEditIn: $0) }) != true { completion.dismiss() }
+        if focusMode { scheduleStyle() }; if let view = textView { assistance.selectionChanged(view) }
+        updateBracketMatch()
         scheduleMathPreview()
     }
+
+    private func updateBracketMatch(focused: Bool? = nil) {
+        guard let view = textView as? MarkdownSourceTextView else { return }
+        let selection = view.selectedRange()
+        guard texTheme != nil, focused ?? (view.window?.firstResponder === view),
+              selection.length == 0, !view.hasMarkedText(), let storage = view.textStorage else {
+            view.bracketMatch = nil
+            return
+        }
+        view.bracketMatch = EditorBracketMatch.find(in: storage.string as NSString, at: selection.location)
+    }
+
     private var mathDocument: String? {
         guard texTheme != nil, let documentID, (documentID as NSString).pathExtension.lowercased() == "tex" else { return nil }
         return documentID
     }
     private func scheduleMathPreview() {
         guard equationPreviewEnabled, let document = mathDocument, let view = textView else { return }
+        if mathPreview.overlaySize != .zero, mathPreview.content?.document == document,
+           view.window?.firstResponder === view { revealCaretAboveEquationPreview() }
         mathPreview.schedule(in: view, document: document)
     }
     private func continuesCitation(in view: NSTextView) -> Bool {
@@ -337,61 +411,160 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
 
     private func scheduleCompletion(explicit: Bool = false) {
         completionTask?.cancel()
+        let debounced = !explicit && texTheme == nil
         completionTask = Task { @MainActor [weak self] in
-            if !explicit { do { try await Task.sleep(for: .milliseconds(160)) } catch { return } }
-            guard !Task.isCancelled, let self, let view = self.textView,
-                  view.window?.firstResponder === view, !view.hasMarkedText() else { return }
+            if debounced { do { try await Task.sleep(for: .milliseconds(160)) } catch { return } }
+            guard !Task.isCancelled, let self else { return }
+            guard let view = self.textView, view.window?.firstResponder === view, !view.hasMarkedText() else {
+                self.completionTask = nil
+                self.pendingTeXAcceptance = nil
+                return
+            }
             let source = view.string, selection = view.selectedRange()
             let appending = self.continuesCitation(in: view)
             let custom = self.texTheme == nil ? nil : await self.citationCompletion?(source, selection, appending)
-            guard !Task.isCancelled, view.string == source, view.selectedRange() == selection,
-                  !appending || self.continuesCitation(in: view) else { return }
+            guard !Task.isCancelled else { return }
+            self.completionTask = nil
+            guard view.window?.firstResponder === view, !view.hasMarkedText(), view.string == source,
+                  view.selectedRange() == selection, !appending || self.continuesCitation(in: view) else {
+                self.pendingTeXAcceptance = nil
+                self.completion.dismiss()
+                return
+            }
+            if let pending = self.pendingTeXAcceptance, let sourceView = view as? MarkdownSourceTextView {
+                self.pendingTeXAcceptance = nil
+                if pending.source == source, pending.selection == selection {
+                    let context = custom ?? EditorCompletion.context(source, selection: selection, tex: true)
+                    if let context, let item = context.exactArgumentCommand(in: source) {
+                        self.acceptTeXCommand(item, range: context.range)
+                    } else {
+                        self.completion.dismiss()
+                        sourceView.performDefaultKey(pending.event)
+                    }
+                    for event in pending.following { sourceView.keyDown(with: event) }
+                    return
+                }
+            }
             if self.texTheme != nil, ReferenceCitationCompletion.prefix(source, selection: selection) != nil, custom == nil { self.completion.dismiss(); return }
             self.completion.show(in: view, tex: self.texTheme != nil, custom: custom, prepare: self.prepareCitation, failure: self.citationFailure, explicit: explicit)
             if self.completion.visible { self.assistance.cancel() }
         }
     }
-    private func scheduleStyle() {
-        styling?.cancel()
+
+    private func acceptTeXBeforePopup(_ event: NSEvent, in view: MarkdownSourceTextView) -> Bool {
+        guard texTheme != nil, completionTask?.isCancelled == false, view.window?.firstResponder === view, !view.hasMarkedText(),
+              [36, 48].contains(event.keyCode), event.modifierFlags.intersection([.shift, .command, .control, .option]).isEmpty else { return false }
+        let source = view.string, selection = view.selectedRange()
+        guard selection.length == 0, selection.location > 0 else { return false }
+        if citationCompletion == nil, let context = EditorCompletion.context(source, selection: selection, tex: true),
+           let item = context.exactArgumentCommand(in: source) {
+            completionTask?.cancel()
+            completionTask = nil
+            acceptTeXCommand(item, range: context.range)
+            return true
+        }
+        let text = source as NSString, start = max(0, selection.location - 240)
+        let suffix = text.substring(with: NSRange(location: start, length: selection.location - start))
+        let line = suffix.components(separatedBy: "\n").last ?? ""
+        guard citationCompletion != nil, EditorCompletion.commandRange(line, text: text, cursor: selection.location) != nil else { return false }
+        pendingTeXAcceptance = .init(source: source, selection: selection, event: event)
+        return true
+    }
+
+    private func acceptTeXCommand(_ item: EditorCompletion.Item, range: NSRange) {
+        completion.dismiss()
+        assistance.cancel()
+        let destination = range.location + (item.caret ?? item.insertion.utf16.count)
+        apply(.init(range: range, text: item.insertion, selection: NSRange(location: destination, length: 0)), name: "Complete TeX")
+    }
+    private func sourceEdited(in edit: NSRange, changeInLength delta: Int) {
+        // TextKit moves temporary attributes with the edit. Track their new extent for removal.
+        if styledRange.length > 0, edit.location <= NSMaxRange(styledRange) {
+            let previousEnd = NSMaxRange(edit) - delta
+            if previousEnd < styledRange.location {
+                styledRange.location += delta
+            } else {
+                let start = min(styledRange.location, edit.location)
+                let end = max(NSMaxRange(styledRange) + delta, NSMaxRange(edit))
+                styledRange = NSRange(location: start, length: end - start)
+            }
+        }
+        (scroll?.verticalRulerView as? EditorLineRuler)?.sourceChanged()
+        scheduleStyle()
+    }
+
+    private func scheduleStyle(viewportOnly: Bool = false) {
+        if !viewportOnly { styleInvalidated = true }
+        guard styling == nil else { return }
+        // Coalesce queued updates without waiting for scrolling to stop.
         styling = Task { @MainActor [weak self] in
-            do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
-            self?.highlightVisibleText()
+            guard let self else { return }
+            self.styling = nil
+            self.highlightVisibleText()
         }
     }
+
     /// Temporary layout attributes preserve canonical source, selection and native Undo.
     private func highlightVisibleText() {
-        guard let view = textView, !view.hasMarkedText(), let layout = view.layoutManager, let container = view.textContainer else { return }
-        let text = view.string as NSString
-        guard text.length > 0 else { return }
-        let glyphs = layout.glyphRange(forBoundingRect: view.visibleRect, in: container)
+        guard let view = textView, !view.hasMarkedText(), let layout = view.layoutManager,
+              let container = view.textContainer, let storage = view.textStorage else { return }
+        let length = storage.length
+        guard length > 0 else { styledRange = NSRange(location: 0, length: 0); return }
+        let origin = view.textContainerOrigin
+        let rect = view.visibleRect.offsetBy(dx: -origin.x, dy: -origin.y)
+        let glyphs = layout.glyphRange(forBoundingRect: rect, in: container)
         let visible = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
-        let start = max(0, visible.location - 1000), end = min(text.length, NSMaxRange(visible) + 2000)
-        let range = NSRange(location: start, length: min(30_000, max(0, end - start)))
-        let old = NSIntersectionRange(styledRange, NSRange(location: 0, length: text.length))
-        layout.removeTemporaryAttribute(.foregroundColor, forCharacterRange: old)
-        layout.removeTemporaryAttribute(.underlineStyle, forCharacterRange: old)
-        layout.removeTemporaryAttribute(.underlineColor, forCharacterRange: old)
+        guard visible.length > 0 else { return }
+        let nearStart = max(0, visible.location - 256)
+        let nearEnd = min(length, NSMaxRange(visible) + 256)
+        if !styleInvalidated, styledRange.location <= nearStart, NSMaxRange(styledRange) >= nearEnd { return }
+
+        let text = storage.string as NSString
+        let start = max(0, visible.location - 1_500)
+        let end = min(length, NSMaxRange(visible) + 1_500)
+        let buffered = NSRange(location: start, length: end - start)
+        let lines = text.lineRange(for: buffered)
+        let range = lines.length <= max(30_000, buffered.length) ? lines : buffered
+        let old = NSIntersectionRange(styledRange, NSRange(location: 0, length: length))
+        if old.length > 0 {
+            layout.removeTemporaryAttribute(.foregroundColor, forCharacterRange: old)
+            layout.removeTemporaryAttribute(.underlineStyle, forCharacterRange: old)
+            layout.removeTemporaryAttribute(.underlineColor, forCharacterRange: old)
+            layout.removeTemporaryAttribute(EditorSpellingMarks.reviewSpelling, forCharacterRange: old)
+        }
         styledRange = range
-        if let palette = texTheme?.palette {
-            for token in TeXSyntax.tokens(view.string, range: range) {
+        styleInvalidated = false
+        let source = text.substring(with: range)
+        let local = NSRange(location: 0, length: (source as NSString).length)
+        let palette = texTheme?.palette
+        if let palette {
+            for token in TeXSyntax.tokens(source, range: local) {
                 let colour: NSColor
                 switch token.kind { case .command: colour = palette.command; case .punctuation: colour = palette.punctuation; case .comment: colour = palette.comment }
-                layout.addTemporaryAttribute(.foregroundColor, value: colour, forCharacterRange: token.range)
+                let span = NSRange(location: range.location + token.range.location, length: token.range.length)
+                layout.addTemporaryAttribute(.foregroundColor, value: colour, forCharacterRange: span)
             }
         } else {
-        for regex in Self.markdownPatterns {
-            for match in regex.matches(in: view.string, range: range) { layout.addTemporaryAttribute(.foregroundColor, value: NSColor(RemileStyle.accent), forCharacterRange: match.range) }
-        }
+            let accent = NSColor(RemileStyle.accent)
+            for regex in Self.markdownPatterns {
+                for match in regex.matches(in: source, range: local) {
+                    let span = NSRange(location: range.location + match.range.location, length: match.range.length)
+                    layout.addTemporaryAttribute(.foregroundColor, value: accent, forCharacterRange: span)
+                }
+            }
         }
         if focusMode {
             let paragraph = text.paragraphRange(for: NSRange(location: min(view.selectedRange().location, max(0, text.length - 1)), length: 0))
-            let dim = (texTheme?.palette.ink ?? NSColor(RemileStyle.ink)).withAlphaComponent(0.34)
+            let dim = (palette?.ink ?? NSColor(RemileStyle.ink)).withAlphaComponent(0.34)
             if range.location < paragraph.location { layout.addTemporaryAttribute(.foregroundColor, value: dim, forCharacterRange: NSRange(location: range.location, length: min(NSMaxRange(range), paragraph.location) - range.location)) }
             if NSMaxRange(paragraph) < NSMaxRange(range) { let start = max(range.location, NSMaxRange(paragraph)); layout.addTemporaryAttribute(.foregroundColor, value: dim, forCharacterRange: NSRange(location: start, length: NSMaxRange(range) - start)) }
         }
-        for issue in writingRanges {
-            let marked = NSIntersectionRange(issue, range)
-            if marked.length > 0 {
+        for issue in writingIssues {
+            let marked = NSIntersectionRange(issue.range, range)
+            guard marked.length > 0 else { continue }
+            if issue.isSpelling {
+                layout.addTemporaryAttribute(EditorSpellingMarks.reviewSpelling, value: true, forCharacterRange: marked)
+            } else {
                 layout.addTemporaryAttribute(.underlineStyle, value: NSUnderlineStyle.patternDot.rawValue | NSUnderlineStyle.single.rawValue, forCharacterRange: marked)
                 layout.addTemporaryAttribute(.underlineColor, value: NSColor.systemOrange, forCharacterRange: marked)
             }
@@ -399,7 +572,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         if showExternalEdits {
             for external in externalRanges {
                 let marked = NSIntersectionRange(external, range)
-                if marked.length > 0 { layout.addTemporaryAttribute(.foregroundColor, value: NSColor.systemPurple, forCharacterRange: marked) }
+                if marked.length > 0 { layout.addTemporaryAttribute(.foregroundColor, value: palette?.externalEdit ?? NSColor.systemPurple, forCharacterRange: marked) }
             }
         }
     }
@@ -459,7 +632,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         guard let view = textView else { return 0 }
         return (view.string as NSString).substring(to: min(view.selectedRange().location, (view.string as NSString).length)).filter { $0 == "\n" }.count
     }
-    func reveal(line: Int, text selected: String = "") {
+    func reveal(line: Int, text selected: String = "", centered: Bool = false) {
         clearFlash()
         guard let view = textView else { pendingLocation = (line, selected); return }
         let text = view.string as NSString; var index = 0
@@ -469,7 +642,91 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
             let found = text.range(of: selected, options: [], range: NSRange(location: range.location, length: min(4000, text.length - range.location)))
             if found.location != NSNotFound { range = found }
         }
-        view.setSelectedRange(range); view.scrollRangeToVisible(range); view.window?.makeFirstResponder(view)
+        view.setSelectedRange(range)
+        if centered {
+            view.window?.makeFirstResponder(view)
+            center(range, in: view)
+        } else {
+            view.scrollRangeToVisible(range)
+            view.window?.makeFirstResponder(view)
+        }
+    }
+    func revealSync(_ location: TeXSync.SourceLocation) {
+        pendingSyncLocation = location
+        applyPendingSyncLocation()
+    }
+
+    private func applyPendingSyncLocation() {
+        guard let location = pendingSyncLocation, documentID == location.file, textView?.window != nil else { return }
+        pendingSyncLocation = nil
+        if let range = location.range, reveal(range: range, centered: true) { return }
+        reveal(line: location.line, centered: true)
+        flash(line: location.line)
+    }
+
+    func revealCaretAboveEquationPreview() {
+        guard equationCaretReveal == nil, equationPreviewEnabled, let document = mathDocument,
+              let view = textView, mathPreview.content?.document == document else { return }
+        // Selection changes can arrive while TextKit is still processing the edit.
+        // Query and adjust the current caret after that transaction has finished.
+        equationCaretReveal = Task { @MainActor [weak self, weak view] in
+            guard !Task.isCancelled, let self else { return }
+            self.equationCaretReveal = nil
+            guard let view, self.textView === view, view.window?.firstResponder === view,
+                  !view.hasMarkedText(), self.equationPreviewEnabled, self.mathDocument == document,
+                  self.mathPreview.content?.document == document, self.mathPreview.overlaySize != .zero else { return }
+            self.scrollCaretAboveEquationPreview(in: view)
+        }
+    }
+
+    private func scrollCaretAboveEquationPreview(in view: NSTextView) {
+        guard let scroll, let layout = view.layoutManager, let container = view.textContainer,
+              let length = view.textStorage?.length, length > 0 else { return }
+        let clip = scroll.contentView
+        guard clip.bounds.height > 0 else { return }
+
+        let insertion = view.selectedRange().location
+        guard insertion <= length else { return }
+        let offset = min(insertion, length - 1)
+        layout.ensureLayout(forCharacterRange: NSRange(location: offset, length: 1))
+        let line = insertion == length && layout.extraLineFragmentTextContainer === container
+            ? layout.extraLineFragmentRect
+            : layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: offset), effectiveRange: nil)
+        let origin = view.textContainerOrigin
+        let caret = clip.convert(line.offsetBy(dx: origin.x, dy: origin.y), from: view)
+        let padding = view.textContainerInset.height / 2
+        let bottom = caret.maxY + padding
+        var visibleBottom = clip.bounds.maxY
+        let overlay = mathPreview.overlaySize
+        if overlay != .zero, let window = view.window {
+            let screen = view.firstRect(forCharacterRange: NSRange(location: insertion, length: 0), actualRange: nil)
+            let x = clip.convert(window.convertFromScreen(screen), from: nil).midX
+            if abs(x - clip.bounds.midX) <= overlay.width / 2 {
+                visibleBottom -= overlay.height + TeXMathPreviewStrip.bottomInset
+            }
+        }
+        guard bottom > visibleBottom else { return }
+        let proposed = clip.bounds.offsetBy(dx: 0, dy: bottom - visibleBottom)
+        clip.scroll(to: clip.constrainBoundsRect(proposed).origin)
+        scroll.reflectScrolledClipView(clip)
+    }
+
+    private func center(_ range: NSRange, in view: NSTextView) {
+        guard let scroll = view.enclosingScrollView, let layout = view.layoutManager,
+              let container = view.textContainer, let length = view.textStorage?.length, length > 0 else {
+            view.scrollRangeToVisible(range)
+            return
+        }
+        let visibleRange = range.length > 0 ? range : NSRange(location: min(range.location, length - 1), length: 1)
+        layout.ensureLayout(forCharacterRange: visibleRange)
+        let glyphs = layout.glyphRange(forCharacterRange: visibleRange, actualCharacterRange: nil)
+        let bounds = layout.boundingRect(forGlyphRange: glyphs, in: container)
+        let clip = scroll.contentView
+        // Lay out the visible area below the target so AppKit can scroll far enough to center it.
+        layout.ensureLayout(forBoundingRect: bounds.insetBy(dx: 0, dy: -clip.bounds.height / 2), in: container)
+        let origin = view.textContainerOrigin
+        let target = clip.convert(bounds.offsetBy(dx: origin.x, dy: origin.y), from: view)
+        NativeScrollMotion.attach(scroll).scroll(to: target.midY - clip.bounds.height / 2)
     }
     func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
         if texTheme != nil, !textView.hasMarkedText(), affectedCharRange == textView.selectedRange(),
@@ -536,19 +793,39 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
             if texTheme != nil, let change = EditorSourceEditing.indent(textView.string, selection: textView.selectedRange(), reverse: false) { apply(change, name: "Indent"); return true }
         }
         if commandSelector == #selector(NSResponder.insertBacktab(_:)), texTheme != nil, let change = EditorSourceEditing.indent(textView.string, selection: textView.selectedRange(), reverse: true) { apply(change, name: "Outdent"); return true }
-        if commandSelector == #selector(NSResponder.cancelOperation(_:)) { assistance.cancel(); if findState.visible { findState.close(); return true } }
-        guard !textView.hasMarkedText(), commandSelector == #selector(NSResponder.insertNewline(_:)), NSEvent.modifierFlags.intersection([.shift, .command, .option, .control]).isEmpty,
-              let change = MarkdownEditing.newline(textView.string, selection: textView.selectedRange()) else { return false }
-        apply(change, name: "Continue List"); return true
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            let dismissed = assistance.cancel()
+            if findState.visible { findState.close(); return true }
+            if dismissed { return true }
+        }
+        guard commandSelector == #selector(NSResponder.insertNewline(_:)),
+              NSEvent.modifierFlags.intersection([.shift, .command, .option, .control]).isEmpty else { return false }
+        let source = textView.string
+        let selection = textView.selectedRange()
+        if texTheme != nil {
+            guard let change = EditorSourceEditing.newline(source, selection: selection) else { return false }
+            apply(change, name: "Insert New Line")
+        } else {
+            guard let change = MarkdownEditing.newline(source, selection: selection) else { return false }
+            apply(change, name: "Continue List")
+        }
+        return true
     }
     func toggleComment() {
         guard let view = textView, let change = EditorSourceEditing.toggleComment(view.string, selection: view.selectedRange()) else { return }
         apply(change, name: "Toggle Comment")
     }
-    @discardableResult func reveal(range: NSRange, colour: NSColor = RemileStyle.amber, select: Bool = true, deletion: Bool = false) -> Bool {
+    @discardableResult func reveal(range: NSRange, colour: NSColor = RemileStyle.amber, select: Bool = true, deletion: Bool = false, centered: Bool = false) -> Bool {
         guard let view = textView, let layout = view.layoutManager, range.location >= 0, range.length >= 0, NSMaxRange(range) <= (view.string as NSString).length else { return false }
         clearFlash(); flashRange = range; flashColour = colour
-        view.setSelectedRange(select ? range : NSRange(location: range.location, length: 0)); view.scrollRangeToVisible(range); view.window?.makeFirstResponder(view)
+        view.setSelectedRange(select ? range : NSRange(location: range.location, length: 0))
+        if centered {
+            view.window?.makeFirstResponder(view)
+            center(range, in: view)
+        } else {
+            view.scrollRangeToVisible(range)
+            view.window?.makeFirstResponder(view)
+        }
         if deletion, range.length == 0 { (view as? MarkdownSourceTextView)?.reviewDeletionOffset = range.location }
         else if range.length > 0 { layout.addTemporaryAttribute(.backgroundColor, value: flashColour.withAlphaComponent(0.3), forCharacterRange: range) }
         return true
@@ -574,7 +851,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
     private func fadeFlash() {
         if (textView as? MarkdownSourceTextView)?.reviewDeletionOffset != nil { clearFlash(); return }
         guard flashRange.length > 0, flashTask == nil else { return }
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { clearFlash(); return }
+        guard AnimationPolicy.enabled() else { clearFlash(); return }
         let range = flashRange
         flashTask = Task { @MainActor [weak self] in
             for step in 1...18 {
@@ -586,15 +863,70 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
             self?.clearFlash()
         }
     }
-    deinit { if let scrollObserver { NotificationCenter.default.removeObserver(scrollObserver) }; if let settingsObserver { NotificationCenter.default.removeObserver(settingsObserver) } }
+    deinit {
+        for observer in [scrollObserver, storageObserver, settingsObserver].compactMap({ $0 }) {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+}
+
+@MainActor
+private final class SourceEditorClipView: NSClipView {
+    override var documentRect: NSRect {
+        var rect = super.documentRect
+        guard let view = documentView as? MarkdownSourceTextView, !view.markdownMode, bounds.height > 0 else { return rect }
+        let textBottom: CGFloat
+        if view.frame.height > bounds.height {
+            textBottom = view.frame.maxY - view.textContainerInset.height
+        } else if let layout = view.layoutManager, let container = view.textContainer {
+            // TextKit fills the viewport even when a short file uses only a few lines.
+            let lastLine = max(layout.usedRect(for: container).maxY, layout.extraLineFragmentRect.maxY)
+            textBottom = view.frame.minY + view.textContainerOrigin.y + lastLine
+        } else {
+            return rect
+        }
+        // The last line can rest in the upper fifth while leaving the source unchanged.
+        rect.size.height = max(rect.height, textBottom - rect.minY + floor(bounds.height * 0.8))
+        return rect
+    }
 }
 
 /// Native editing, explicit mathematical completion and optional local suggestion lists.
 @MainActor
 final class MarkdownSourceTextView: NSTextView {
     var reviewDeletionOffset: Int? { didSet { needsDisplay = true } }
+    var bracketMatch: EditorBracketMatch? {
+        didSet {
+            guard bracketMatch != oldValue, let layoutManager, let count = textStorage?.length else { return }
+            for index in [oldValue?.bracket, oldValue?.mate, bracketMatch?.bracket, bracketMatch?.mate].compactMap({ $0 }) where index < count {
+                layoutManager.invalidateDisplay(forCharacterRange: NSRange(location: index, length: 1))
+            }
+        }
+    }
+
+    private func drawBracketMatch(in dirtyRect: NSRect) {
+        guard let mark = bracketMatch, let layoutManager, let textContainer, let count = textStorage?.length else { return }
+        let origin = textContainerOrigin
+        let dirty = dirtyRect.offsetBy(dx: -origin.x, dy: -origin.y)
+        let glyphs = layoutManager.glyphRange(forBoundingRect: dirty, in: textContainer)
+        let visible = layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        let ink = mark.mate == nil ? NSColor(RemileStyle.deletion) : NSColor(RemileStyle.accent)
+        ink.setStroke()
+        for index in [mark.bracket, mark.mate].compactMap({ $0 }) where index < count && NSLocationInRange(index, visible) {
+            let glyph = layoutManager.glyphRange(forCharacterRange: NSRange(location: index, length: 1), actualCharacterRange: nil)
+            let rect = layoutManager.boundingRect(forGlyphRange: glyph, in: textContainer)
+                .offsetBy(dx: origin.x, dy: origin.y).insetBy(dx: 0.5, dy: 1)
+            let outline = NSBezierPath(roundedRect: rect, xRadius: 2, yRadius: 2)
+            outline.lineWidth = 1
+            outline.stroke()
+        }
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
+        drawBracketMatch(in: dirtyRect)
         guard let offset = reviewDeletionOffset, offset <= (string as NSString).length, let window else { return }
         // Deleted text is absent from the buffer. Mark its insertion point without changing source or Undo.
         let screen = firstRect(forCharacterRange: NSRange(location: offset, length: 0), actualRange: nil)
@@ -673,6 +1005,9 @@ final class MarkdownSourceTextView: NSTextView {
     override func keyDown(with event: NSEvent) {
         sourceInteraction()
         guard !completionKey(event) else { return }
+        performDefaultKey(event)
+    }
+    func performDefaultKey(_ event: NSEvent) {
         typingMathScript = !markdownMode && (event.characters == "_" || event.characters == "^")
         defer { typingMathScript = false }
         super.keyDown(with: event)

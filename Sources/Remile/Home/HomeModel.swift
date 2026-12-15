@@ -12,6 +12,8 @@ final class HomeModel: ObservableObject {
     @Published private(set) var focus: Focus = .workspace
     @Published private(set) var openingLibraryDocument = false
     private(set) var libraryDocumentOrigin = Page.reference
+    // Keep only the address of a document displaced from the shared reader.
+    private var libraryDocuments: [Page: URL] = [:]
     private var libraryOpenTask: Task<Void, Never>?
 
     var hasEditor: Bool { texProject != nil || reader.url != nil || writer != nil }
@@ -23,8 +25,21 @@ final class HomeModel: ObservableObject {
     var showsLibraryDocument: Bool { !overleaf.browsing && focus == .libraryDocument && libraryReader.url != nil }
     var foregroundReader: ReadingSession { showsLibraryDocument ? libraryReader : reader }
 
+    func activateWorkspace(_ destination: Page) {
+        guard !(showsLibraryDocument && libraryDocumentOrigin == destination),
+              let url = libraryDocuments[destination] else {
+            showWorkspace(destination)
+            return
+        }
+        openLibraryDocument(url, from: destination, returning: true)
+    }
+
     func showWorkspace(_ destination: Page) {
         guard pdfSearchEditing.confirmLeaving() else { return }
+        cancelLibraryOpen()
+        if showsLibraryDocument && libraryDocumentOrigin == destination {
+            libraryDocuments[destination] = nil
+        }
         leaveDocumentFocus()
         page = destination
         focus = .workspace
@@ -32,6 +47,7 @@ final class HomeModel: ObservableObject {
     }
 
     func showOverleaf() {
+        cancelLibraryOpen()
         guard !overleaf.browsing else { return }
         if overleafProject != nil {
             if !showsEditor { resumeEditor() }
@@ -40,6 +56,7 @@ final class HomeModel: ObservableObject {
 
     private func showOverleafLibrary() {
         guard !overleaf.browsing, pdfSearchEditing.confirmLeaving() else { return }
+        cancelLibraryOpen()
         leaveDocumentFocus()
         overleaf.openLibrary()
     }
@@ -52,6 +69,7 @@ final class HomeModel: ObservableObject {
 
     func resumeEditor() {
         guard hasEditor, pdfSearchEditing.confirmLeaving() else { return }
+        cancelLibraryOpen()
         if showsLibraryDocument { leaveDocumentFocus() }
         overleaf.browsing = false
         focus = .editor
@@ -59,9 +77,17 @@ final class HomeModel: ObservableObject {
 
     func resumeLibraryDocument() {
         guard libraryReader.url != nil, pdfSearchEditing.confirmLeaving() else { return }
+        cancelLibraryOpen()
+        showLibraryDocument(from: libraryDocumentOrigin)
+    }
+
+    private func showLibraryDocument(from origin: Page) {
         if showsEditor { leaveDocumentFocus() }
-        overleaf.browsing = false
+        libraryDocumentOrigin = origin
+        libraryDocuments[origin] = libraryReader.url
+        page = origin
         focus = .libraryDocument
+        overleaf.browsing = false
     }
 
     func openReferencePDF(_ url: URL, page: Int) {
@@ -69,35 +95,64 @@ final class HomeModel: ObservableObject {
     }
 
     func openLibraryDocument(_ url: URL, from origin: Page, hit: LibraryHit? = nil) {
+        openLibraryDocument(url, from: origin, hit: hit, returning: false)
+    }
+
+    private func openLibraryDocument(_ url: URL, from origin: Page, hit: LibraryHit? = nil, returning: Bool) {
         guard pdfSearchEditing.confirmLeaving() else { return }
+        cancelLibraryOpen()
+        if returning, libraryReader.url?.standardizedFileURL == url.standardizedFileURL {
+            showLibraryDocument(from: origin)
+            return
+        }
         if reader.url?.standardizedFileURL == url.standardizedFileURL {
             resumeEditor()
             if let hit { ReaderNavigation.shared.reveal(hit, query: "") }
             return
         }
-        libraryOpenTask?.cancel()
         openingLibraryDocument = true
         error = nil
         libraryOpenTask = Task {
             defer { if !Task.isCancelled { openingLibraryDocument = false; libraryOpenTask = nil } }
             do {
-                if url != libraryReader.url {
+                if url.standardizedFileURL != libraryReader.url?.standardizedFileURL {
                     let data = try await Task.detached(priority: .userInitiated) { try StoragePaths.readDocument(url) }.value
                     try Task.checkCancellation()
                     try libraryReader.open(url, data: data, recordRecent: false)
                 }
-                guard libraryReader.url == url else { return }
+                guard libraryReader.url?.standardizedFileURL == url.standardizedFileURL else { return }
+                libraryDocuments[origin] = url
                 libraryDocumentOrigin = origin
-                if !overleaf.browsing && page == origin && focus == .workspace { resumeLibraryDocument() }
+                if returning || (!overleaf.browsing && page == origin && focus == .workspace) {
+                    showLibraryDocument(from: origin)
+                }
                 if let hit { ReaderNavigation.shared.reveal(hit, query: "") }
             } catch is CancellationError {
-            } catch { self.error = error.localizedDescription }
+            } catch {
+                guard !Task.isCancelled else { return }
+                if returning {
+                    libraryDocuments[origin] = nil
+                    showWorkspace(origin)
+                }
+                self.error = error.localizedDescription
+            }
         }
+    }
+
+    private func cancelLibraryOpen() {
+        guard let libraryOpenTask else { return }
+        libraryOpenTask.cancel()
+        self.libraryOpenTask = nil
+        openingLibraryDocument = false
     }
 
     func closeLibraryDocument() {
         let wasVisible = showsLibraryDocument
-        if libraryReader.close(), wasVisible { showWorkspace(libraryDocumentOrigin) }
+        let url = libraryReader.url
+        guard libraryReader.close() else { return }
+        cancelLibraryOpen()
+        libraryDocuments = libraryDocuments.filter { $0.value != url }
+        if wasVisible { showWorkspace(libraryDocumentOrigin) }
     }
     let pdfCanvas = PDFCanvasReuse<PDFSelectionView>()
     let latexCanvas = PDFCanvasReuse<TeXPreviewPDFView>()
@@ -113,12 +168,13 @@ final class HomeModel: ObservableObject {
     @Published var resultOrder = SearchResultOrder.relevance
     @Published var summary = LibrarySummary()
     @Published var query = ""
+    @Published var showsCompactSearchPreview = false
     @Published var results: [LibraryHit] = [] {
         didSet { cachedResultIDs = nil; invalidateResultPresentation() }
     }
     @Published var selectedHit: LibraryHit?
     @Published private(set) var resultRevealID = UUID()
-    @Published var documentFilter = "" { didSet { invalidateResultPresentation() } }
+    @Published private(set) var searchFilter = LibrarySearchFilter()
     @Published var expandedDocuments = Set<String>()
     private var groupedResults: [SearchResultGroup]?
     private var rankedResults: [RankedSearchHit]?
@@ -143,7 +199,7 @@ final class HomeModel: ObservableObject {
     }
     var rankedHits: [RankedSearchHit] {
         if let rankedResults { return rankedResults }
-        let value = RankedSearchHit.make(results, filter: documentFilter); rankedResults = value; return value
+        let value = RankedSearchHit.make(results, offset: searchOffset); rankedResults = value; return value
     }
     var visibleHits: [LibraryHit] {
         if let visibleResults, visibleResults.order == resultOrder { return visibleResults.hits }
@@ -192,16 +248,31 @@ final class HomeModel: ObservableObject {
         let offline: Bool
         let bibliography: Bool
         let corrections: Bool
+        let filter: LibrarySearchFilter
     }
     private var previousSearch: SearchStamp?
     private var currentSearch: SearchStamp {
         SearchStamp(query: query.trimmingCharacters(in: .whitespacesAndNewlines), revision: libraryRevision,
                     provider: UserDefaults.standard.string(forKey: "assistant.provider") ?? "Apple Intelligence",
                     boosting: SearchBoostPolicy.enabled(), offline: NetworkAccess.offline,
-                    bibliography: SearchScope.includesBibliography, corrections: UserDefaults.standard.object(forKey: SearchQuestion.spellingPreference) as? Bool ?? true)
+                    bibliography: SearchScope.includesBibliography, corrections: UserDefaults.standard.object(forKey: SearchQuestion.spellingPreference) as? Bool ?? true,
+                    filter: searchFilter)
     }
 
     var hasSubmittedSearch: Bool { previousSearch == currentSearch && searchDuration != nil }
+
+    @discardableResult
+    func applySearchFilter(_ filter: LibrarySearchFilter) -> Bool {
+        var filter = filter
+        filter.fileName = filter.fileName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if filter == searchFilter { return true }
+        guard pdfSearchEditing.confirmLeaving() else { return false }
+        let shouldSearch = previousSearch?.query == currentSearch.query
+        searchFilter = filter
+        if shouldSearch { search() }
+        else { invalidateSearch() }
+        return true
+    }
 
     /// A draft never starts retrieval. Return is the explicit submission boundary.
     func editSearch() {
@@ -210,7 +281,7 @@ final class HomeModel: ObservableObject {
     func invalidateSearch() {
         guard !pdfSearchEditing.hasPendingEdits else { return }
         cancelExploration(); previousSearch = nil
-        results = []; selectedHit = nil; searchDuration = nil; queryError = nil
+        results = []; selectedHit = nil; showsCompactSearchPreview = false; searchDuration = nil; queryError = nil
         spellingSuggestions = []; exploredQueries = []; boostApplied = false; searchOffset = 0; searchHasMore = false
     }
     /// Returning from a document reuses completed results, selection, order and timing.
@@ -243,6 +314,10 @@ final class HomeModel: ObservableObject {
             for grant in access.values { grant.url.stopAccessingSecurityScopedResource() }
             access = grants
             if summary != updated { summary = updated }
+            if let folderID = searchFilter.folderID, !updated.folders.contains(where: { $0.id == folderID }) {
+                searchFilter.folderID = nil
+                invalidateSearch()
+            }
             if let indexGeneration, indexGeneration != generation {
                 libraryRevision = UUID()
                 invalidateSearch()
@@ -285,13 +360,13 @@ final class HomeModel: ObservableObject {
 
     func reindex(_ folder: LibraryFolder) { refresh(folderID: folder.id, force: true) }
 
-    func refresh(folderID: String? = nil, force: Bool = false) {
+    func refresh(folderID: String? = nil, force: Bool = false, retryFailures: Bool = false) {
         guard !indexing, !summary.folders.isEmpty else { return }
         indexing = true; progress = nil; message = nil
         indexTask = Task {
             do {
-                try await index.refresh(folderID: folderID, force: force) { [weak self] value in await self?.showProgress(value) }
-                message = "Index up to date."
+                try await index.refresh(folderID: folderID, force: force, retryFailures: retryFailures) { [weak self] value in await self?.showProgress(value) }
+                message = retryFailures ? "Finished retrying files." : "Index up to date."
             } catch is CancellationError { message = "Indexing stopped." }
             catch { self.error = error.localizedDescription }
             await load()
@@ -301,23 +376,25 @@ final class HomeModel: ObservableObject {
     private func showProgress(_ value: LibraryProgress) { progress = value }
     func cancelIndexing() { indexTask?.cancel() }
 
-    func search(immediate: Bool = false, offset: Int = 0) {
+    func search(offset: Int = 0) {
         guard offset >= 0, offset <= Int.max - 201 else { return }
+        let submission = currentSearch
+        if (searching || boosting), previousSearch == submission, searchOffset == offset { return }
         guard pdfSearchEditing.confirmLeaving() else { return }
-        previousSearch = currentSearch; searchOffset = offset; searchHasMore = false
+        previousSearch = submission; searchOffset = offset; searchHasMore = false
         searchTask?.cancel()
         let generation = UUID(); searchGeneration = generation
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let started = ProcessInfo.processInfo.systemUptime
         searchStartedAt = Date(); searchDuration = nil
-        results = []; selectedHit = nil; queryError = nil; searching = !text.isEmpty
+        results = []; selectedHit = nil; expandedDocuments = []; queryError = nil; searching = !text.isEmpty
         exploring = false; exploredQueries = []; spellingSuggestions = []; boostApplied = false
         boosting = !text.isEmpty && SearchBoostPolicy.canUse(query: text)
         guard !text.isEmpty else { return }
         let offerCorrections = UserDefaults.standard.object(forKey: SearchQuestion.spellingPreference) as? Bool ?? true
         searchTask = Task {
             do {
-                let response = try await librarySearch(text, offset: offset) { [weak self] base in
+                let response = try await librarySearch(text, offset: offset, filter: submission.filter) { [weak self] base in
                     guard let self, generation == self.searchGeneration else { return }
                     self.results = base.hits; self.searchHasMore = base.hasMore; self.searching = false
                     self.searchDuration = ProcessInfo.processInfo.systemUptime - started
@@ -328,8 +405,8 @@ final class HomeModel: ObservableObject {
                 try Task.checkCancellation()
                 guard generation == searchGeneration else { return }
                 searchDuration = ProcessInfo.processInfo.systemUptime - started
-                results = hits; searchHasMore = response.hasMore; spellingSuggestions = suggestions; searching = false; boosting = false; boostApplied = !response.phrases.isEmpty; expandedDocuments = []
-                if let selected = selectedHit, let retained = hits.first(where: { $0.id == selected.id }) { selectResult(retained) }
+                results = hits; searchHasMore = response.hasMore; spellingSuggestions = suggestions; searching = false; boosting = false; boostApplied = !response.phrases.isEmpty
+                if let selected = selectedHit, let retained = hits.first(where: { $0.id == selected.id }) { selectedHit = retained }
                 else { selectResult(visibleHits.first) }
             } catch is CancellationError { }
             catch {
@@ -341,15 +418,15 @@ final class HomeModel: ObservableObject {
     }
 
     /// The CLI and UI share one engine and policy; a failed or paused boost returns B0.
-    func librarySearch(_ text: String, boost: Bool = true, offset: Int = 0, includeBibliography: Bool = SearchScope.includesBibliography, onBase: ((LibrarySearchPage) -> Void)? = nil) async throws -> (hits: [LibraryHit], phrases: [String], hasMore: Bool) {
-        let original = try await index.rankedPage(text, offset: offset, includeBibliography: includeBibliography)
+    func librarySearch(_ text: String, boost: Bool = true, offset: Int = 0, includeBibliography: Bool = SearchScope.includesBibliography, filter: LibrarySearchFilter = .init(), onBase: ((LibrarySearchPage) -> Void)? = nil) async throws -> (hits: [LibraryHit], phrases: [String], hasMore: Bool) {
+        let original = try await index.rankedPage(text, offset: offset, includeBibliography: includeBibliography, filter: filter)
         try Task.checkCancellation(); onBase?(original)
         guard boost, SearchBoostPolicy.canUse(query: text) else { return (original.hits, [], original.hasMore) }
         do {
             let phrases = try await searchBoost.phrases(for: text)
             try Task.checkCancellation()
             guard !phrases.isEmpty, SearchBoostPolicy.canUse(query: text) else { return (original.hits, [], original.hasMore) }
-            let page = try await index.rankedPage(text, expansions: phrases, offset: offset, includeBibliography: includeBibliography)
+            let page = try await index.rankedPage(text, expansions: phrases, offset: offset, includeBibliography: includeBibliography, filter: filter)
             try Task.checkCancellation()
             guard SearchBoostPolicy.canUse(query: text) else { return (original.hits, [], original.hasMore) }
             return (page.hits, phrases, page.hasMore)
@@ -359,38 +436,47 @@ final class HomeModel: ObservableObject {
         }
     }
     func changeSearchPage(_ forward: Bool) {
-        guard !searching, !boosting, !exploring, hasSubmittedSearch, forward ? searchHasMore : searchOffset > 0 else { return }
-        search(immediate: true, offset: max(0, searchOffset + (forward ? 200 : -200)))
+        guard !searching, !exploring, hasSubmittedSearch, forward ? searchHasMore : searchOffset > 0 else { return }
+        search(offset: max(0, searchOffset + (forward ? 200 : -200)))
     }
 
     func explore() {
+        guard !searchFilter.requireAllWords else { search(); return }
         guard pdfSearchEditing.confirmLeaving() else { return }
-        guard !NetworkAccess.offline else { search(immediate: true); return }
+        guard !NetworkAccess.offline else { search(); return }
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !exploring else { return }
         let engine = AssistantEngine.selected, state = engine.status()
         guard state.ready else { queryError = state.message; return }
         previousSearch = currentSearch; searchOffset = 0; searchHasMore = false
+        let filter = searchFilter
         searchTask?.cancel(); let generation = UUID(); searchGeneration = generation
         let started = ProcessInfo.processInfo.systemUptime
         searchStartedAt = Date(); searchDuration = nil
         exploring = true; searching = false; boosting = false; boostApplied = false; queryError = nil; spellingSuggestions = []
         searchTask = Task {
             do {
-                let original = try await index.search(text)
-                let vocabulary = try await index.explorationVocabulary()
+                let original = try await index.search(text, filter: filter)
+                let vocabulary: [String]
+                if filter.isActive {
+                    var seen = Set<String>()
+                    let words = original.prefix(20).flatMap { SearchLexicon.words($0.excerpt) }
+                    vocabulary = Array(words.filter { $0.count > 2 && seen.insert($0).inserted }.prefix(160))
+                } else {
+                    vocabulary = try await index.explorationVocabulary()
+                }
                 let queries = try await SearchExpansion.plan(query: text, vocabulary: vocabulary, engine: engine)
                 var lists = [(text, original)], used: [String] = []
                 for planned in queries where planned.caseInsensitiveCompare(text) != .orderedSame {
                     try Task.checkCancellation()
-                    var matched = planned, hits = try await index.search(planned)
+                    var matched = planned, hits = try await index.search(planned, filter: filter)
                     if hits.isEmpty, let grounded = SearchExpansion.groundedQuery(planned, vocabulary: vocabulary), grounded != planned {
-                        matched = grounded; hits = try await index.search(grounded)
+                        matched = grounded; hits = try await index.search(grounded, filter: filter)
                     }
                     if !hits.isEmpty && !used.contains(matched) { lists.append((matched, hits)); used.append(matched) }
                 }
                 if used.isEmpty, let grounded = SearchExpansion.groundedQuery(text, vocabulary: vocabulary), grounded.caseInsensitiveCompare(text) != .orderedSame {
-                    let hits = try await index.search(grounded)
+                    let hits = try await index.search(grounded, filter: filter)
                     if !hits.isEmpty { lists.append((grounded, hits)); used.append(grounded) }
                 }
                 try Task.checkCancellation(); guard generation == searchGeneration else { return }
@@ -420,7 +506,7 @@ final class HomeModel: ObservableObject {
         resultRevealID = UUID()
         if let hit { expandedDocuments.insert(hit.path) }
     }
-    func filterDocuments() {
+    func retainVisibleSearchSelection() {
         if resultPosition == nil { selectResult(visibleHits.first) }
     }
     func moveResult(_ delta: Int) {

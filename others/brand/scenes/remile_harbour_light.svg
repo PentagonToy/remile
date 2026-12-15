@@ -1,47 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 200" width="100%" height="100%">
-  <!-- Harbour Minimal Vector - Light Mode Variant (Exact Artwork Replica) -->
-  <g transform="translate(0, 0)">
-    
-    <!-- Wave Line 1 (Far Left to Mid Right) -->
-    <path d="M 60,118 Q 78,114 96,120 T 132,120 T 168,118 T 204,122 T 240,120 T 276,121 T 312,120 T 348,121 T 384,120 T 420,112 T 435,110" 
-          fill="none" stroke="#1c2631" stroke-width="2" stroke-linecap="round"/>
-
-    <!-- Wave Line 2 (Under Boat Accent) -->
-    <path d="M 118,135 Q 140,132 160,138 T 210,136 T 260,137 T 310,135 T 360,137 T 380,136" 
-          fill="none" stroke="#1c2631" stroke-width="2" stroke-linecap="round"/>
-
-    <!-- Boat Structure -->
-    <!-- Boat Hull Fill (Dark Slate Navy) -->
-    <path d="M 226,108 C 235,118 275,128 322,123 C 324,122 325,116 324,101 C 290,111 255,111 226,108 Z" 
-          fill="#1c2631"/>
-
-    <!-- Boat Top Rim/Inner Highlight Line (Cream Trim) -->
-    <path d="M 226,108 C 255,111 290,111 324,101 C 322,106 310,110 290,111 C 265,111 240,110 226,108 Z" 
-          fill="#f4f0ea"/>
-
-    <!-- Connecting Rope (Warm Golden Line) -->
-    <path d="M 322,103 Q 342,118 367,100" 
-          fill="none" stroke="#b8860b" stroke-width="2" stroke-linecap="round"/>
-
-    <!-- Bollard / Wooden Dock Post -->
-    <!-- Post Body -->
-    <path d="M 367,93 C 367,90 375,90 375,93 L 375,124 C 375,126 367,126 367,124 Z" 
-          fill="#1c2631"/>
-    
-    <!-- Post Gold Rope Bands -->
-    <line x1="366" y1="100" x2="376" y2="100" stroke="#b8860b" stroke-width="2.2" stroke-linecap="round"/>
-    <line x1="366" y1="104" x2="376" y2="104" stroke="#b8860b" stroke-width="2.2" stroke-linecap="round"/>
-
-    <!-- Pier/Dock Horizon Line -->
-    <path d="M 375,112 L 435,110" fill="none" stroke="#1c2631" stroke-width="2" stroke-linecap="round"/>
-
-    <!-- Minimal Lighthouse -->
-    <!-- Base Body -->
-    <polygon points="383,96 392,96 394,111 381,111" fill="#1c2631"/>
-    <!-- Gold Light Section -->
-    <rect x="383.5" y="89" width="8" height="7" fill="#b8860b" rx="0.5"/>
-    <!-- Roof Cap -->
-    <polygon points="382,89 393,89 387.5,82" fill="#1c2631"/>
-
+<svg xmlns="http://www.w3.org/2000/svg" width="500" height="200" viewBox="55 12 500 200">
+  <g fill="none" stroke="#8097A1" stroke-width="1.6" stroke-linecap="round">
+    <path d="M161 118 Q188 114 218 119 T280 119 T344 120 T407 117 L440 113"/>
+    <path d="M170 134 Q200 129 229 133 T286 133 T344 133 T403 130" opacity=".72"/>
+  </g>
+  <path d="M373 116 Q391 110 409 111 C422 111 432 107 441 111 Q444 113 447 113 Q429 117 408 118 Q391 120 373 120Z" fill="#8097A1" opacity=".68"/>
+  <g transform="translate(322 103) scale(.82) translate(-322 -103)">
+    <path d="M226 108 C235 118 275 128 322 123 C324 122 325 116 324 101 C290 111 255 111 226 108Z" fill="#D5E0E2"/>
+    <path d="M226 108 C255 111 290 111 324 101 C322 106 310 110 290 111 C265 111 240 110 226 108Z" fill="#495E6D"/>
+    <path d="M226 108 C235 120 275 128 322 123" fill="none" stroke="#495E6D" stroke-width="1.2" stroke-linecap="round"/>
+  </g>
+  <path d="M367 97 Q367 94 371 94 T375 97 V124 Q375 126 371 126 T367 124Z" fill="#D5E0E2" stroke="#495E6D"/>
+  <path d="M323 103 Q342 115 367 102 H376 M367 106 H376" fill="none" stroke="#926B32" stroke-width="2" stroke-linecap="round"/>
+  <g transform="translate(402 73) scale(.63) translate(-1443 -218)" fill="#566873">
+    <path d="M1431 282 L1437 231 H1449 L1455 282Z"/>
+    <path d="M1433 229 H1453 L1443 218Z"/>
+    <rect x="1438" y="231" width="10" height="10" fill="#926B32"/>
   </g>
 </svg>

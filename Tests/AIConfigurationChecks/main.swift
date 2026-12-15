@@ -112,7 +112,7 @@ Task { @MainActor in
         UserDefaults.standard.setVolatileDomain(searchOverrides, forName: UserDefaults.argumentDomain)
         let disabledSearch = try await home.librarySearch(question)
         require(disabledSearch.phrases.isEmpty && disabledSearch.hits.map(\.id) == base.map(\.id), "Turning boosting off keeps the same B0 ranking")
-        home.query = "linear equations"; home.search(immediate: true)
+        home.query = "linear equations"; home.search()
         for _ in 0..<300 { if !home.searching { break }; try await Task.sleep(for: .milliseconds(10)) }
         require(!home.searching && home.searchDuration != nil && home.searchDuration! >= 0, "Completed UI searches record their duration")
         home.resultOrder = .rank
@@ -126,7 +126,7 @@ Task { @MainActor in
         try await Task.sleep(for: .milliseconds(700))
         require(!home.searching && home.searchDuration == nil && home.results.isEmpty, "Editing a draft never starts retrieval or inference")
         home.query = "First question?"; home.search()
-        home.query = ""; home.search(immediate: true)
+        home.query = ""; home.search()
         try await Task.sleep(for: .milliseconds(700))
         require(home.searchDuration == nil && home.results.isEmpty && !home.searching, "Clearing a pending search rejects stale results and timing")
         UserDefaults.standard.setVolatileDomain(originalArguments, forName: UserDefaults.argumentDomain)

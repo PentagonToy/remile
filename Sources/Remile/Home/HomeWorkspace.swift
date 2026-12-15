@@ -7,11 +7,10 @@ struct HomeWorkspace: View {
     var showsNavigation = true
     var tourProgress: WelcomeTourProgress? = nil
     private var tour: WelcomeTourProgress { tourProgress ?? ownedTour }
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @RemileMotionDisabled private var reduceMotion
     @ObservedObject private var overleaf: OverleafLibrary
     @State private var clearHistory = false
     @StateObject private var ownedTour = WelcomeTourProgress()
-    @AppStorage(AnimationPolicy.preference) private var animations = true
 
     init(model: HomeModel, loadOnAppear: Bool = true, tourProgress: WelcomeTourProgress? = nil, showsNavigation: Bool = true) {
         self.model = model
@@ -30,7 +29,7 @@ struct HomeWorkspace: View {
         .modifier(WelcomeTour(enabled: showsNavigation && (loadOnAppear || tourProgress != nil) && model.page == .home
                              && !model.settingsPresented && !model.guidePresented && !overleaf.presented && !overleaf.browsing,
                              openGuide: { model.guidePresented = true }, progress: tour))
-        .animation(reduceMotion || !animations ? nil : RemileMotion.navigation, value: model.page)
+        .animation(reduceMotion ? nil : RemileMotion.navigation, value: model.page)
         .background(RemileStyle.background).tint(RemileStyle.accent)
         .frame(minWidth: showsNavigation ? 560 : nil, minHeight: showsNavigation ? 450 : nil)
         .task { if loadOnAppear { await model.load() } }
@@ -69,12 +68,12 @@ struct HomeWorkspace: View {
                 ExtensionsWorkspace(references: model.references, showReference: { model.showWorkspace(.reference) })
                     .modifier(RemileNavigationContent()).transition(RemileMotion.arrival)
             } else {
-                HomeDashboard(model: model, tour: tour, open: open, copyLocalID: copyLocalID,
+                HomeDashboard(model: model, open: open, copyLocalID: copyLocalID,
                               clearHistory: { clearHistory = true })
                     .modifier(RemileNavigationContent()).transition(RemileMotion.arrival)
             }
         }
-        .animation(reduceMotion || !animations ? nil : RemileMotion.navigation, value: overleaf.browsing)
+        .animation(reduceMotion ? nil : RemileMotion.navigation, value: overleaf.browsing)
     }
 
     private func open(_ url: URL) { model.open(url) }

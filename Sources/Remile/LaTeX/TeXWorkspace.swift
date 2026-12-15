@@ -26,10 +26,12 @@ struct TeXWorkspace: View {
     @StateObject private var zoom = ReaderZoom()
     @StateObject private var preview: TeXPDFController
     @StateObject private var presentation = Presentation()
+    @State private var keyboardPane: KeyboardPane?
+    private enum KeyboardPane { case source, preview }
     private final class Presentation: ObservableObject {
         @Published var paneReset = UUID(); @Published var evidence: ReferenceRecord?; @Published var references = false; @Published var review = false; @Published var writingTool: EditorToolsPanel.Tool?; @Published var notice = false; @Published var renameProject = false; @Published var renameSource = false; @Published var files = false; @Published var pane = "Source" }
     @Environment(\.workspaceForeground) private var workspaceForeground
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @RemileMotionDisabled private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
     @AppStorage("latex.fontSize") private var fontSize = 17
     @AppStorage("latex.lineNumbers") private var lineNumbers = true
@@ -122,6 +124,7 @@ struct TeXWorkspace: View {
 
     private var lifecycleContent: some View {
         workspaceContent
+        .background(WindowResponderObserver(changed: updateKeyboardPane))
         .task(id: workspaceForeground ? EditorWritingReview.Request(file: project.selected, source: project.source.wrappedValue,
                                                                    enabled: spellcheck, language: language, dictionary: dictionary) : nil) {
             guard workspaceForeground else { writing.pauseChecking(); return }
@@ -130,7 +133,7 @@ struct TeXWorkspace: View {
         .onAppear {
             if TeXEditorTheme(rawValue: theme) == nil { theme = TeXEditorTheme.remile.rawValue }
             assistant.useHistory(project.root.path)
-            if let location = project.lastPreviewLocation { project.pdfJump = .init(location: location) }
+            if let location = project.lastPreviewLocation { project.pdfJump = .init(location: location, restoring: true) }
             editor.inspectCitation = { [weak project = project, weak state = presentation] key in
                 guard let project else { return }
                 let buffers = project.buffers, library = ReferenceCitationPreferences.read(project.root.path).library
@@ -144,9 +147,10 @@ struct TeXWorkspace: View {
             }
             editor.citationCompletion = { [weak project = project] source, range, appending in
                 guard let project, !Task.isCancelled else { return nil }
-                if !appending, let local = await project.localCompletion.context(source, selection: range, file: project.selected, paths: project.treeFiles, buffers: project.buffers, main: project.main) { return local }
-                guard !Task.isCancelled else { return nil }
-                return await project.citations.completion(source: source, selection: range, buffers: project.buffers, appending: appending)
+                if appending || ReferenceCitationCompletion.prefix(source, selection: range) != nil {
+                    return await project.citations.completion(source: source, selection: range, buffers: project.buffers, appending: appending)
+                }
+                return await project.localCompletion.context(source, selection: range, file: project.selected, paths: project.treeFiles, buffers: project.buffers, main: project.main)
             }
             editor.prepareCitation = { [weak project = project] item in
                 guard let project else { throw ReferenceFailure("The project is no longer open.") }
@@ -218,11 +222,37 @@ struct TeXWorkspace: View {
         .onReceive(project.$sourceJump) { jump in
             guard let jump else { return }; presentation.pane = "Source"
             editor.update(project.buffers[jump.location.file] ?? "", size: CGFloat(fontSize), serif: false, document: jump.location.file)
+            if jump.synchronizing {
+                editor.revealSync(jump.location)
+                return
+            }
             let colour = jump.highlight == .change ? NSColor(RemileStyle.success) : RemileStyle.amber
             if let range = jump.location.range, editor.reveal(range: range, colour: colour, select: jump.highlight == nil, deletion: jump.highlight == .change && range.length == 0) { }
             else { editor.reveal(line: jump.location.line); if jump.marksLine { editor.flash(line: jump.location.line, colour: colour) } }
         }
     }
+    private func updateKeyboardPane(_ responder: NSView?) {
+        let pane: KeyboardPane?
+        if let responder, let source = editor.textView,
+           !showingAsset, responder === source || source.enclosingScrollView.map({ responder.isDescendant(of: $0) }) == true {
+            pane = .source
+        } else if let responder, let pdf = preview.view, previewToolbarHeight > 0,
+                  responder === pdf || responder.isDescendant(of: pdf) {
+            pane = .preview
+        } else {
+            pane = nil
+        }
+        if keyboardPane != pane { keyboardPane = pane }
+    }
+
+    private func paneToolbar(_ pane: KeyboardPane) -> some View {
+        RemileStyle.editorBar.overlay {
+            if workspaceForeground && keyboardPane == pane {
+                RemileStyle.ink.opacity(contrast == .increased ? 0.14 : 0.07)
+            }
+        }
+    }
+
     @ViewBuilder private func sourcePane(availableHeight: CGFloat) -> some View {
         if project.buffers[project.selected] == nil { TeXAssetPreview(project: project) }
         else { VStack(spacing: 0) {
@@ -235,12 +265,15 @@ struct TeXWorkspace: View {
                     .remileHelp(theme == TeXEditorTheme.paper.rawValue ? "Switch to the default source background" : "Switch to a paper source background")
                 Menu { ForEach([12, 14, 16, 17, 18, 20, 24, 28], id: \.self) { value in Button("\(value) pt") { fontSize = value } } } label: { Text("\(fontSize)").monospacedDigit().font(RemileType.small) }.remileHelp("Text size")
                 Button { project.syncToPDF(line: editor.selectedLine, hint: editor.sourceSyncHint); presentation.pane = "Preview" } label: { SymbolIcon(systemName: "arrow.right") }.disabled(!project.canSync).remileHelp("Show in PDF")
-            }.buttonStyle(RemileToolStyle()).padding(.horizontal, 10).frame(height: RemileControl.toolHit).background(RemileStyle.editorBar)
+            }.buttonStyle(RemileToolStyle()).padding(.horizontal, 10).frame(height: RemileControl.toolHit).background { paneToolbar(.source) }
             MarkdownEditor(source: project.source, controller: editor, size: CGFloat(fontSize), serif: false, texTheme: TeXEditorTheme(rawValue: theme) ?? .remile, documentID: project.selected, completionFile: project.root.appendingPathComponent(project.selected), externalRanges: project.externalEdits[project.selected] ?? [], showExternalEdits: showExternalEdits, writingReview: writing)
-            if equationPreview {
-                TeXMathPreviewStrip(state: editor.mathPreview, document: project.selected,
-                                    paper: theme == TeXEditorTheme.paper.rawValue, availableHeight: availableHeight)
-            }
+                .overlay(alignment: .bottom) {
+                    if equationPreview {
+                        TeXMathPreviewStrip(state: editor.mathPreview, document: project.selected,
+                                            paper: theme == TeXEditorTheme.paper.rawValue, lineNumbers: lineNumbers,
+                                            availableHeight: availableHeight, revealCaret: editor.revealCaretAboveEquationPreview)
+                    }
+                }
         } }
     }
     private var previewPane: some View {
@@ -252,7 +285,7 @@ struct TeXWorkspace: View {
                         Spacer(minLength: 0)
                         ReaderPageControl(current: preview.page, total: preview.pages, go: preview.go)
                         ReaderZoomControls(zoom: zoom)
-                    }.buttonStyle(RemileToolStyle()).padding(.horizontal, 8).frame(height: RemileControl.toolHit).background(RemileStyle.editorBar)
+                    }.buttonStyle(RemileToolStyle()).padding(.horizontal, 8).frame(height: RemileControl.toolHit).background { paneToolbar(.preview) }
                     TeXPDFPreview(document: pdf, zoom: zoom, controller: preview, jump: project.pdfJump)
                 } else {
                     RemileEmptyState("Compile to preview", systemImage: "doc.richtext").frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -284,17 +317,6 @@ struct TeXWorkspace: View {
         project.showsHistory = false; presentation.pane = "Preview"
     }
     private var navigationToken: String { presentation.paneReset.uuidString + String(presentation.review) + project.selected + (project.sourceJump?.id.uuidString ?? "") + (project.pdfJump?.id.uuidString ?? "") + String(project.showsLog) + String(project.showsHistory) }
-    private func noticeTitle(_ message: String) -> String {
-        switch message {
-        case "Check TeX references after moving or renaming a file.": return "Check TeX references"
-        case let value where value.contains("EPS") || value.contains("Ghostscript"): return "Graphics conversion failed"
-        case "Recompile to match source and PDF.": return "Recompile to navigate"
-        case "Compile to enable source/PDF navigation.": return "Compile to navigate"
-        case "Choose another main document before removing this item.": return "Choose another main document"
-        case "The source changed. Prepare this action again.": return "Source changed · try again"
-        default: return message.hasPrefix("Save failed:") ? "Save failed" : message.count <= 32 ? message : "Project notice"
-        }
-    }
     private var toolbar: some View {
         VStack(spacing: 2) {
             GeometryReader { geometry in
@@ -312,7 +334,7 @@ struct TeXWorkspace: View {
                     SymbolIcon(systemName: "wand.and.stars")
                         .frame(width: RemileControl.toolHit, height: RemileControl.toolHit).contentShape(Rectangle())
                 }.accessibilityLabel("Writing tools").remileHelp("Writing tools")
-                Button { showExternalEdits.toggle() } label: { SymbolIcon(systemName: showExternalEdits ? "eye" : "eye.slash") }.remileHelp(RemileHints.edits(showExternalEdits)).accessibilityLabel("Show AI and CLI edits")
+                Button { showExternalEdits.toggle() } label: { SymbolIcon(systemName: showExternalEdits ? "eye" : "eye.slash") }.remileHelp(RemileHints.edits(showExternalEdits)).accessibilityLabel("Show edits applied through the remile CLI")
                 Button { project.captureHistory(file: project.selected); project.showsHistory.toggle(); project.showsLog = false; presentation.pane = "Preview" } label: { SymbolIcon(systemName: "clock.arrow.circlepath") }.remileHelp(RemileHints.history(project.showsHistory))
                 } else {
                     Menu {
@@ -322,7 +344,7 @@ struct TeXWorkspace: View {
                             Divider()
                         }
                         Button("Writing tools…") { presentation.writingTool = .focus }
-                        Button(showExternalEdits ? "Hide AI and CLI edits" : "Show AI and CLI edits") { showExternalEdits.toggle() }
+                        Button(showExternalEdits ? "Hide edits applied through the remile CLI" : "Show edits applied through the remile CLI") { showExternalEdits.toggle() }
                         Button("History") { project.captureHistory(file: project.selected); project.showsHistory.toggle(); project.showsLog = false; presentation.pane = "Preview" }
                     } label: { SymbolIcon(systemName: "ellipsis").frame(width: RemileControl.toolHit, height: RemileControl.toolHit) }
                     .menuStyle(.borderlessButton).tint(RemileStyle.ink).buttonStyle(.plain).menuIndicator(.hidden).accessibilityLabel("Editor options")
@@ -379,7 +401,9 @@ struct TeXWorkspace: View {
             }
             }.frame(height: 32)
         }.font(RemileType.control).buttonStyle(RemileToolStyle()).padding(.horizontal, 12).padding(.vertical, 5)
-            .sheet(item: $presentation.writingTool) { EditorToolsPanel(project: project, tool: $0) }
+            .sheet(item: $presentation.writingTool) { tool in
+                EditorToolsPanel(project: project, tool: tool, sourceUndoManager: { editor.textView?.undoManager })
+            }
     }
 
     private func compileButton(compact: Bool) -> some View {
@@ -455,14 +479,6 @@ struct TeXWorkspace: View {
             .accessibilityElement(children: .contain).accessibilityIdentifier("latex.project-title")
             .accessibilityAction(named: "Rename project") { presentation.renameProject = true }
             .remileHelp(project.displayName + " · double-click to rename")
-    }
-    private var compileErrorHint: String {
-        if project.setupIssue?.managerNeedsUpdate == true { return "TeX Live Manager needs an update. Click for the update command." }
-        if let issue = project.setupIssue { return "Missing TeX dependencies: " + (issue.files.isEmpty ? "Ghostscript" : issue.files.joined(separator: ", ")) + ". Click for setup commands." }
-        let missing = TeXConfiguration.current.missingTools(buffers: project.buffers)
-        if !missing.isEmpty { return "Missing tools: " + missing.joined(separator: ", ") + ". Click for setup help." }
-        let error = TeXDiagnostics.primaryError(project.diagnostics)?.message ?? "Compilation failed."
-        return error + " Click for details."
     }
 }
 

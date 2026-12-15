@@ -166,6 +166,7 @@ final class MarkdownPreviewModel: NSObject, ObservableObject, WKNavigationDelega
     private static func json(_ value: String) -> String { String(data: try! JSONEncoder().encode(value), encoding: .utf8)! }
     private var themeCSS: String {
         """
+        \(RemileScrollbars.webStyle(dark: dark))
         :root{color-scheme:\(dark ? "dark" : "light")}html,body{background:\(RemileStyle.canvasCSS(dark: dark));color:\(RemileStyle.textCSS(dark: dark))}body{font:18px \(serif ? "Georgia,serif" : "-apple-system,BlinkMacSystemFont,sans-serif");line-height:1.65;max-width:\(wide ? "none" : "760px");margin:auto;padding:32px 36px 64px}h1{font-size:2em}h2{font-size:1.6em}h3{font-size:1.3em}code{font:0.9em ui-monospace,monospace}pre{background:\(dark ? "#2b3740" : "#e3dbcf");border-radius:6px;padding:16px;overflow:auto}th{background:\(dark ? "#34424c" : "#e3dbcf")}th,td{border-color:\(dark ? "#596b77" : "#c4bdb3")}math[display=block]{font-size:1.15em}img{max-height:none}.picture-light{display:\(dark ? "none" : "inline")}.picture-dark{display:\(dark ? "inline" : "none")}a{color:\(dark ? "#d6b777" : "#805b24")} .source-anchor{display:block;height:0;scroll-margin-top:24px}
         """
     }

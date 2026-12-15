@@ -11,12 +11,11 @@ struct DecorativeTimeline<Content: View>: View {
     var enabled = true
     var preservesPhase = false
     @ViewBuilder let content: (Date, Bool) -> Content
-    @AppStorage(AnimationPolicy.preference) private var animations = true
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @RemileMotionDisabled private var reduceMotion
     @Environment(\.scenePhase) private var phase
     @Environment(\.controlActiveState) private var focus
     @StateObject private var clock = DecorativeClock()
-    private var moves: Bool { enabled && animations && !reduceMotion && phase == .active && focus == .key }
+    private var moves: Bool { enabled && !reduceMotion && phase == .active && focus == .key }
     var body: some View {
         content(clock.date, moves)
             .onAppear { clock.run(moves, interval: interval, preservesPhase: preservesPhase) }

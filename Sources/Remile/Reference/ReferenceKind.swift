@@ -1,7 +1,7 @@
 import Foundation
 
 enum ReferenceKind: String, CaseIterable {
-    case article, book, newspaper, webpage, conference, report, preprint
+    case article, book, manual, newspaper, webpage, conference, report, preprint
     case mastersThesis = "mastersthesis"
     case doctoralThesis = "phdthesis"
     case note, other
@@ -9,6 +9,7 @@ enum ReferenceKind: String, CaseIterable {
         switch self {
         case .article: return "doc.text"
         case .book: return "book.closed"
+        case .manual: return "text.book.closed"
         case .newspaper: return "newspaper"
         case .webpage: return "globe"
         case .conference: return "doc" // Fallback when the custom podium asset is unavailable.
@@ -23,6 +24,7 @@ enum ReferenceKind: String, CaseIterable {
         switch self {
         case .article: return "Journal article"
         case .book: return "Book"
+        case .manual: return "Manual"
         case .newspaper: return "Newspaper article"
         case .webpage: return "Web page"
         case .conference: return "Conference paper"
@@ -38,6 +40,7 @@ enum ReferenceKind: String, CaseIterable {
         switch self {
         case .article, .newspaper: return "article"
         case .book: return "book"
+        case .manual: return "manual"
         case .webpage: return "online"
         case .conference: return "inproceedings"
         case .report: return "techreport"
@@ -55,6 +58,7 @@ enum ReferenceKind: String, CaseIterable {
         if type == "thesis", let kind = thesisKind(record.fields["type"] ?? "") { return kind }
         if type == "article" { return record.fields["entrysubtype"]?.lowercased() == "newspaper" ? .newspaper : .article }
         if ["book", "inbook", "incollection", "booklet"].contains(type) { return .book }
+        if type == "manual" { return .manual }
         if ["online", "www", "electronic", "webpage", "website", "url"].contains(type) { return .webpage }
         if ["newspaper", "news"].contains(type) { return .newspaper }
         if ["inproceedings", "conference", "proceedings"].contains(type) { return .conference }

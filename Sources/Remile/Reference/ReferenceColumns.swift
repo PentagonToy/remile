@@ -24,7 +24,7 @@ enum ReferenceColumn: String, CaseIterable, Identifiable {
         case .year: return record.year
         case .publisher: return ReferenceText.display(record.fields["publisher"] ?? "")
         case .publication:
-            let fields = ReferenceKind.classify(record) == .webpage
+            let fields = [ReferenceKind.webpage, .manual].contains(ReferenceKind.classify(record))
                 ? ["journal", "booktitle", "publisher", "organization"] : ["journal", "booktitle", "publisher"]
             return fields.compactMap { record.fields[$0] }.map(ReferenceText.display).first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? ""
         case .key: return record.citationKey

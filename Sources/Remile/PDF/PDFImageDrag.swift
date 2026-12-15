@@ -56,7 +56,7 @@ final class PDFImageDrag: NSObject, NSDraggingSource {
             let size = CGSize(width: rect.width * scale, height: rect.height * scale)
             let offset = CGPoint(x: (candidate.start.x - rect.minX) * scale, y: (candidate.start.y - rect.minY) * scale)
             item.setDraggingFrame(CGRect(x: location.x - offset.x, y: location.y - offset.y, width: size.width, height: size.height), contents: image)
-            view.beginDraggingSession(with: [item], event: event, source: self).animatesToStartingPositionsOnCancelOrFail = true
+            view.beginDraggingSession(with: [item], event: event, source: self).animatesToStartingPositionsOnCancelOrFail = AnimationPolicy.enabled()
         } catch {
             if let window = view.window {
                 let alert = NSAlert(); alert.messageText = "Image could not be dragged"; alert.informativeText = error.localizedDescription

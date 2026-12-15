@@ -97,22 +97,37 @@ struct ReaderSplit<Pane: View, Content: View>: View {
             .allowsHitTesting(width > 0).accessibilityHidden(width == 0)
     }
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @RemileMotionDisabled private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
-    @AppStorage(AnimationPolicy.preference) private var animations = true
 
     private func grip(width: CGFloat, available: CGFloat, drawsBackground: Bool) -> some View {
         let narrow = available < minimum + minimumContent + Self.handleWidth
         let canResize = state.collapsed == 0 && !narrow
         let paneVisible = state.collapsed > 0 || (state.collapsed == 0 && preferPaneWhenNarrow)
         let active = canResize && (hoveringDivider || state.origin != nil)
-        let showsLine = active || (paneSurface == nil && contentSurface == nil) || contrast == .increased
+        let showsRule = contrast == .increased || (paneSurface == nil && contentSurface == nil)
+        // Keep the overlapping grip off the leading pane's scrollbar.
+        let gripInset: CGFloat = drawsBackground ? 0 : Self.handleWidth / 4
 
         return ZStack {
-            Rectangle().fill(active ? RemileStyle.accent : RemileStyle.divider(contrast))
-                .frame(width: 1).opacity(showsLine ? 1 : 0)
-                .animation(animations && !reduceMotion ? RemileMotion.feedback : nil, value: active)
+            if canResize, let paneSurface, let contentSurface {
+                PaneBoundary(leading: side == .leading ? paneSurface : contentSurface,
+                             trailing: side == .leading ? contentSurface : paneSurface)
+                    .padding(.top, max(dividerToolbars.pane, dividerToolbars.content))
+            }
+            if showsRule {
+                Capsule().fill(RemileStyle.divider(contrast))
+                    .frame(width: contrast == .increased ? 1 : 0.75)
+                    .padding(.vertical, contrast == .increased ? 0 : 6)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            Capsule().fill(RemileStyle.secondaryInk.opacity(contrast == .increased ? 1 : 0.55))
+                .frame(width: 2, height: 36)
+                .opacity(active ? 1 : 0)
+                .animation(!reduceMotion ? RemileMotion.feedback : nil, value: active)
                 .allowsHitTesting(false)
+                .accessibilityHidden(true)
             if !canResize {
                 let action = narrow ? (paneVisible ? "Show main pane" : "Show " + label) : "Restore split view"
                 Button {
@@ -126,7 +141,7 @@ struct ReaderSplit<Pane: View, Content: View>: View {
                 }.buttonStyle(.plain).remileHelp(action).accessibilityLabel(action)
             } else {
                 Color.clear
-                    .frame(width: Self.handleWidth)
+                    .frame(width: Self.handleWidth - gripInset)
                     .frame(maxHeight: .infinity)
                     .contentShape(Rectangle())
                     .background(ResizeCursorRegion().allowsHitTesting(false))
@@ -147,6 +162,7 @@ struct ReaderSplit<Pane: View, Content: View>: View {
                         state.width = Self.constrained(width + (direction == .increment ? 20 : -20), available: available, minimum: minimum, maximum: maximum, content: minimumContent)
                         if let width = state.width { saveWidth(width) }
                     }.accessibilityAction(named: "Collapse " + label) { state.collapsed = -1 }.remileHelp("Resize " + label)
+                    .offset(x: gripInset / 2)
             }
         }.frame(width: Self.handleWidth).frame(maxHeight: .infinity)
             .background {
@@ -177,6 +193,22 @@ struct ReaderSplit<Pane: View, Content: View>: View {
         UserDefaults.standard.set(Double(width), forKey: WorkspaceLayout.key(label))
     }
 }
+/// Blend adjacent workspace surfaces at their shared edge.
+struct PaneBoundary: View {
+    static let width: CGFloat = 8
+    let leading: Color
+    let trailing: Color
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        LinearGradient(colors: [leading, trailing], startPoint: .leading, endPoint: .trailing)
+            .frame(width: Self.width)
+            .opacity(contrast == .increased ? 0 : 1)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
 struct ResizeCursorRegion: NSViewRepresentable {
     final class Region: NSView {
         override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeLeftRight) }

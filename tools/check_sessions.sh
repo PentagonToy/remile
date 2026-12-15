@@ -4,7 +4,8 @@ project_directory="$(cd "$(dirname "$0")/.." && pwd)"
 check_directory="${1:?Provide the absolute model-check output directory}"
 case "$check_directory" in /*) ;; *) print -u2 "The output directory must be absolute."; exit 1 ;; esac
 [[ -f "$check_directory/threaded.pdf" ]] || { print -u2 "Run check_models.sh first."; exit 1; }
-cat "$project_directory/Sources/Remile/Assistant/AssistantPassage.swift" \
+cat "$project_directory/Sources/Remile/App/AnimationPolicy.swift" \
+    "$project_directory/Sources/Remile/Assistant/AssistantPassage.swift" \
     "$project_directory/Sources/Remile/Automation/PDFInspection.swift" \
     "$project_directory/Sources/Remile/PDF/PDFCitation.swift" \
     "$project_directory/Sources/Remile/PDF/HighlightPalette.swift" \

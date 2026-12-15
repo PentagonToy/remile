@@ -64,7 +64,7 @@ enum ReferenceCleanup {
             }
         }
         guard after.fields != before.fields || after.type != before.type else { return nil }
-        return Change(before: before, after: after, requiresReview: after.fields != filled.fields)
+        return Change(before: before, after: after, requiresReview: after.fields != filled.fields || (reviewExisting && local.fields["pii"] != nil))
     }
 
     private static func personName(_ source: String) -> String {
@@ -85,12 +85,17 @@ enum ReferenceCleanup {
             if let doi = next.fields["doi"], !doi.isEmpty { next.fields["doi"] = ReferenceDuplicates.normaliseDOI(doi) }
             let singlePDFName = record.originalCitation.isEmpty && record.zotero == nil
                 && ReferenceText.authors(next.authors).count == 1 ? next.authors : nil
+            let manualCandidate = record.attachments.count == 1 && record.originalCitation.isEmpty
+                && record.zotero == nil && record.remarkable == nil
+                && [.article, .other, .manual].contains(ReferenceKind.classify(record))
+                && ["doi", "eprint", "isbn", "journal", "booktitle"].allSatisfy { next.fields[$0]?.isEmpty != false }
+            var requiresReview = false
             for attachment in record.attachments {
                 let needsFields = next.fields["doi"]?.isEmpty != false || next.authors.isEmpty
                     || ReferencePDFMetadata.placeholderTitle(next.title, journal: next.fields["journal"])
                     || next.title == attachment.name || next.title == (attachment.name as NSString).deletingPathExtension
                 let needsAuthors = singlePDFName == next.authors
-                guard needsFields || needsAuthors else { continue }
+                guard needsFields || needsAuthors || manualCandidate else { continue }
                 let extraction: ReferencePDFMetadata.Extraction
                 if let saved = cached[attachment.id] { extraction = saved }
                 else {
@@ -99,7 +104,17 @@ enum ReferenceCleanup {
                     extraction = ReferencePDFMetadata.extract(pdf, fallback: "")
                     cached[attachment.id] = extraction
                 }
+                if extraction.kind == .manual {
+                    if manualCandidate, let proposed = manualCorrection(next, attachment: attachment, extraction: extraction), proposed != next {
+                        next = proposed
+                        requiresReview = true
+                    }
+                    continue
+                }
                 let fields = extraction.fields
+                if needsFields, fields["pii"] != nil, ReferencePDFMetadata.placeholderTitle(next.title) {
+                    requiresReview = true
+                }
                 for (field, value) in fields where !value.isEmpty {
                     let replacesTitle = field == "title" && (ReferencePDFMetadata.placeholderTitle(next.title, journal: next.fields["journal"]) || next.title == attachment.name || next.title == (attachment.name as NSString).deletingPathExtension)
                     let completesDOI = field == "doi" && extraction.truncatedDOI.map { next.fields["doi"] == $0 } == true
@@ -116,9 +131,34 @@ enum ReferenceCleanup {
                 next = degree.applying(to: next)
             }
             if next.fields["archiveprefix"]?.lowercased() == "arxiv", next.fields["journal"]?.isEmpty != false, next.type == "article" { next.type = "misc" }
-            if next.fields != record.fields || next.type != record.type { result.append(Change(before: record, after: next)) }
+            if [.article, .other].contains(ReferenceKind.classify(next)), next.fields["pii"] != nil,
+               next.fields["journal"]?.isEmpty == false, ReferenceKind.classify(next) != .article {
+                next = ReferenceKind.article.applying(to: next)
+                requiresReview = true
+            }
+            if next.fields != record.fields || next.type != record.type {
+                result.append(Change(before: record, after: next, requiresReview: requiresReview))
+            }
         }
         return result
+    }
+
+    private static func manualCorrection(_ record: ReferenceRecord, attachment: ReferenceAttachment, extraction: ReferencePDFMetadata.Extraction) -> ReferenceRecord? {
+        guard let title = extraction.fields["title"] else { return nil }
+        let current = ReferenceText.display(record.title)
+        let sourceTitles = [title, extraction.embeddedTitle ?? "", attachment.name, (attachment.name as NSString).deletingPathExtension]
+        guard record.title == "Untitled reference" || ReferencePDFMetadata.placeholderTitle(record.title)
+            || sourceTitles.contains(where: { current.localizedCaseInsensitiveCompare(ReferenceText.display($0)) == .orderedSame }) else { return nil }
+        var proposed = ReferenceKind.manual.applying(to: record)
+        proposed.fields["title"] = title
+        for (field, value) in extraction.fields where proposed.fields[field]?.isEmpty != false {
+            proposed.fields[field] = value
+        }
+        if let embeddedAuthor = extraction.embeddedAuthor,
+           ReferenceText.display(record.authors) == ReferenceText.display(embeddedAuthor) {
+            proposed.fields.removeValue(forKey: "author")
+        }
+        return proposed
     }
 
     private static func completesPDFAuthors(_ local: String, with extracted: String) -> Bool {

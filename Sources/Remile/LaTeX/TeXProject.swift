@@ -177,8 +177,8 @@ import UniformTypeIdentifiers
         diagnosticRevision.map { $0 != (editRevision, fileRevision, main) } ?? false
     }
     @Published var syncing = false
-    struct PDFJump { let id = UUID(); let location: TeXSync.PDFLocation }
-    struct SourceJump { enum Highlight { case comment, change }; let id = UUID(); let location: TeXSync.SourceLocation; var marksLine = true; var highlight: Highlight? = nil }
+    struct PDFJump { let id = UUID(); let location: TeXSync.PDFLocation; var restoring = false }
+    struct SourceJump { enum Highlight { case comment, change }; let id = UUID(); let location: TeXSync.SourceLocation; var marksLine = true; var highlight: Highlight? = nil; var synchronizing = false }
     private(set) var build: TeXBuild?
     private var compileID = UUID()
     private var syncTask: Task<Void, Never>?
@@ -532,7 +532,7 @@ import UniformTypeIdentifiers
         guard let alternateTeX else { return }
         compile(alternate: alternateTeX)
     }
-    func compile(output: URL? = nil, scratch: Bool = false, submissionCheck: Bool = false, alternate: TeXInstallation? = nil) {
+    func compile(output: URL? = nil, scratch: Bool = false, submissionCheck: Bool = false, alternate: TeXInstallation? = nil, usageReview: Bool = false) {
         guard !overleafEditingLocked, !compiling else { return }
         alternateTeX = nil
         var selectedConfiguration = TeXConfiguration.current
@@ -565,7 +565,7 @@ import UniformTypeIdentifiers
                 guard let buffers = self?.buffers, self?.compileID == id else { return }
                 if let self { self.diagnosticRevision = (self.editRevision, self.fileRevision, main) }
                 let (result, issue, alternative) = try await Task.detached {
-                    let result = try job.run(root: root, main: main, buffers: buffers, configuration: configuration, output: destination, scratch: scratch, submissionCheck: submissionCheck)
+                    let result = try job.run(root: root, main: main, buffers: buffers, configuration: configuration, output: destination, scratch: scratch, submissionCheck: submissionCheck, usageReview: usageReview)
                     let issue = result.pdf == nil ? TeXSetupIssue.detect(result.log) : nil
                     let alternative = !submissionCheck && alternate == nil && managed && !scratch ? issue.flatMap {
                         job.alternative(for: $0.files, configuration: configuration, buffers: buffers)
@@ -963,6 +963,38 @@ import UniformTypeIdentifiers
         if feedback, UserDefaults.standard.object(forKey: "editor.toolSounds") as? Bool ?? true, let sound = NSSound(named: "Tink") { sound.volume = 0.16; sound.play() }
         return true
     }
+    @discardableResult func applyCleanup(_ files: [String: String], expected: [String: String],
+                                         name: String, undo: UndoManager) -> Bool {
+        guard !overleafEditingLocked, isComposingSource?() != true, !files.isEmpty,
+              files.keys.allSatisfy({ buffers[$0] != nil && buffers[$0] == expected[$0] }) else {
+            message = "The source changed or the editor is busy."
+            return false
+        }
+        let before = buffers.filter { files[$0.key] != nil }
+        for file in files.keys {
+            restoreEditMarks(for: file)
+            captureHistory(file: file, marker: "Before · " + name)
+        }
+        replaceBuffers(with: buffers.merging(files) { _, replacement in replacement })
+        if keepsOverleafDrafts {
+            for (file, source) in files {
+                guard let base = original[file] else { continue }
+                do { try OverleafDraft.write(path: file, base: base, text: source, root: root) }
+                catch { message = "Save failed: " + error.localizedDescription }
+            }
+        }
+        for file in files.keys { captureHistory(file: file, marker: "After · " + name) }
+        let opensGroup = undo.groupingLevel == 0
+        if opensGroup { undo.beginUndoGrouping() }
+        undo.registerUndo(withTarget: self) { [weak undo] project in
+            guard let undo else { return }
+            project.applyCleanup(before, expected: files, name: name, undo: undo)
+        }
+        undo.setActionName(name)
+        if opensGroup { undo.endUndoGrouping() }
+        return true
+    }
+
     @discardableResult func editBackgroundBuffer(file: String, before: String, after: String, name: String, undo: UndoManager?) -> Bool {
         guard !overleafEditingLocked, !compiling, buffers[file] == before else { return false }
         guard before != after else { return true }
@@ -1040,7 +1072,8 @@ import UniformTypeIdentifiers
                 let destination = TeXSync.relocate(target, from: previous, to: current)
                 self.message = current == previous ? nil : "Approximate position · PDF is from the previous build."
                 self.showsLog = false; self.showsHistory = false
-                self.selected = destination.file; self.sourceJump = SourceJump(location: destination, marksLine: destination.range == nil)
+                self.selected = destination.file
+                self.sourceJump = SourceJump(location: destination, marksLine: destination.range == nil, synchronizing: true)
             } catch { self?.message = error.localizedDescription }
         }
     }

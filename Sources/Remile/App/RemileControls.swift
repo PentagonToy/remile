@@ -128,7 +128,7 @@ struct RemilePointerFeedback: ViewModifier {
     private final class Pointer: ObservableObject { @Published var hovering = false }
     @StateObject private var pointer = Pointer()
     @Environment(\.isEnabled) private var enabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @RemileMotionDisabled private var reduceMotion
     func body(content: Content) -> some View {
         content.overlay {
             RoundedRectangle(cornerRadius: RemileRadius.control)

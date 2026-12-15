@@ -120,7 +120,7 @@ final class PDFCommentGraph {
         if signed, !allowsSignatureChanges { try prepareSignedWriter() }
     }
 
-    func serialize(_ document: PDFDocument) throws -> Data {
+    func serialize(_ document: PDFDocument, changedWidgets: Set<ObjectIdentifier> = []) throws -> Data {
         signaturePreservedData = nil
         do { try prepareSignedWriter() } catch { if !allowsSignatureChanges { throw error } }
         guard sourceDocument === document, importIsComplete, let bytes = document.dataRepresentation() else { throw PDFReplyWriter.Failure.unsupported }
@@ -128,8 +128,7 @@ final class PDFCommentGraph {
         let pages = try file.pages()
         guard pages.count == document.pageCount, let provider = CGDataProvider(data: bytes as CFData),
               let outputDocument = CGPDFDocument(provider) else { throw PDFReplyWriter.Failure.unsupported }
-        // The live documentRef can retain old field values after PDFKit serializes edits.
-        let forms = try PDFFormPreservation.snapshot(outputDocument)
+        var widgets = PDFWidgetCompatibility(file: file)
         var refs: [ObjectIdentifier: PDFReplyWriter.Reference] = [:]
         var pageIndices: [ObjectIdentifier: Int] = [:]
         for (index, pageRef) in pages.enumerated() {
@@ -167,6 +166,9 @@ final class PDFCommentGraph {
                 let stored = CGRect(x: x, y: y, width: maxX - x, height: maxY - y)
                 // PDFKit presents Text notes as a 24pt icon at the stored rectangle's top-left.
                 guard matches(stored) || (annotation.type == "Text" && matches(CGRect(x: x, y: maxY - 24, width: 24, height: 24))) else { throw PDFReplyWriter.Failure.unsupported }
+                if annotation.type == "Widget", !signed || allowsSignatureChanges {
+                    try widgets.update(annotation, at: ref, widget: value, edited: changedWidgets.contains(ObjectIdentifier(annotation)))
+                }
                 refs[ObjectIdentifier(annotation)] = ref
                 pageIndices[ObjectIdentifier(annotation)] = index
             }
@@ -194,7 +196,20 @@ final class PDFCommentGraph {
                 return preserved
             } catch { if !allowsSignatureChanges { throw error } }
         }
-        let result = try PDFReplyWriter.write(file, links: links, names: outputNames)
+        let compatibleBytes = try widgets.serialized()
+        // The live documentRef can retain old field values after PDFKit serializes edits.
+        let compatibleFile: PDFReplyWriter.File
+        let forms: String?
+        if compatibleBytes == bytes {
+            compatibleFile = file
+            forms = try PDFFormPreservation.snapshot(outputDocument)
+        } else {
+            compatibleFile = try PDFReplyWriter.File(compatibleBytes)
+            guard let provider = CGDataProvider(data: compatibleBytes as CFData),
+                  let normalized = CGPDFDocument(provider) else { throw PDFReplyWriter.Failure.unsupported }
+            forms = try PDFFormPreservation.snapshot(normalized)
+        }
+        let result = try PDFReplyWriter.write(compatibleFile, links: links, names: outputNames)
         if forms != nil, !(signed && allowsSignatureChanges) {
             guard let reopened = PDFDocument(data: result), try PDFFormPreservation.snapshot(reopened) == forms else { throw PDFReplyWriter.Failure.unsupported }
         }

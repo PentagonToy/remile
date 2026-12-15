@@ -67,8 +67,6 @@ Task { @MainActor in
     check(ReferenceRelevance.tokens("ML") == ReferenceRelevance.tokens("machine learning") && ReferenceRelevance.tokens("ML").count == 1, "An abbreviation and its phrase contribute one term")
     check(ReferenceRelevance.tokens("DNNs") == ReferenceRelevance.tokens("deep neural networks"), "Deep neural network notation is symmetric")
     check(ReferenceRelevance.tokens("large-eddy simulation") == ReferenceRelevance.tokens("large eddy simulation"), "Hyphenation does not split a recognised phrase")
-    let numeric = ReferenceRelevance.assess(.init(title: "3.0 2.0", abstract: ""), context: .init("3.0 2.0"))
-    check(numeric?.label != "Topic match", "Numbers alone cannot produce a strong topic label")
     let suite = "remile.citation-test." + UUID().uuidString, store = UserDefaults(suiteName: "remile.citation-scope-test." + UUID().uuidString)!
     defer { store.removeObject(forKey: ReferenceCitationPreferences.key(suite)) }
     let first = UUID(), second = UUID()

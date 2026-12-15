@@ -3,6 +3,287 @@ import XCTest
 @testable import Remile
 
 final class TeXProjectInputTests: XCTestCase {
+    func testBracketMatchingSkipsTeXCommentsAndEscapedDelimiters() throws {
+        let source = #"\frac{😀 \} \verb|}| % }"# + "\n" + #"{inner}}{denom}"#
+        let text = source as NSString
+        let outer = text.range(of: "{😀").location
+        let closing = NSMaxRange(text.range(of: "{inner}}")) - 1
+        let result = try XCTUnwrap(EditorBracketMatch.find(in: text, at: outer + 1))
+        XCTAssertEqual(result, EditorBracketMatch(bracket: outer, mate: closing))
+        XCTAssertEqual(EditorBracketMatch.find(in: text, at: closing + 1), EditorBracketMatch(bracket: closing, mate: outer))
+        XCTAssertNil(EditorBracketMatch.find(in: text, at: text.range(of: #"\}"#).location + 2))
+        XCTAssertEqual(EditorBracketMatch.find(in: "text [unfinished", at: 6), EditorBracketMatch(bracket: 5, mate: nil))
+        XCTAssertNil(EditorBracketMatch.find(in: ("[" + String(repeating: "a", count: 5_000) + "]") as NSString, at: 1))
+        let literal = "\\begin{verbatim}\n(example)\n\\end{verbatim}" as NSString
+        XCTAssertNil(EditorBracketMatch.find(in: literal, at: literal.range(of: "(").location + 1))
+    }
+
+    @MainActor func testBracketMarkFollowsTheCaretAndClearsForSelection() throws {
+        _ = NSApplication.shared
+        let editor = MarkdownEditorController()
+        editor.texTheme = .remile
+        let scroll = editor.makeView()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 300),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = scroll
+        defer { editor.suspend(); window.close() }
+
+        let source = #"\frac{numerator}{denominator}"#
+        editor.update(source, size: 17, serif: false, document: "fraction.tex")
+        let view = try XCTUnwrap(editor.textView as? MarkdownSourceTextView)
+        XCTAssertTrue(window.makeFirstResponder(view))
+        view.setSelectedRange(NSRange(location: 6, length: 0))
+        XCTAssertEqual(view.bracketMatch, EditorBracketMatch(bracket: 5, mate: 15))
+        if let folder = ProcessInfo.processInfo.environment["REMILE_BRACKET_CAPTURE"] {
+            window.orderFront(nil)
+            scroll.layoutSubtreeIfNeeded()
+            let rect = view.visibleRect
+            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: rect))
+            view.cacheDisplay(in: rect, to: bitmap)
+            let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+            try png.write(to: URL(fileURLWithPath: folder).appendingPathComponent("matched-braces.png"))
+        }
+        view.setSelectedRange(NSRange(location: 6, length: 3))
+        XCTAssertNil(view.bracketMatch)
+        XCTAssertEqual(view.string, source)
+        XCTAssertFalse(view.undoManager?.canUndo ?? false)
+    }
+
+    @MainActor func testReturnContinuesAnIndentedTeXListInOneUndoStep() throws {
+        _ = NSApplication.shared
+        let editor = MarkdownEditorController()
+        editor.texTheme = .remile
+        let scroll = editor.makeView()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 300),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = scroll
+        defer { editor.suspend(); window.close() }
+
+        let source = "\\begin{itemize}\n    \\item Existing text\n\\end{itemize}"
+        editor.update(source, size: 17, serif: false, document: "list.tex")
+        let view = try XCTUnwrap(editor.textView)
+        let offset = NSMaxRange((source as NSString).range(of: "Existing text"))
+        let caret = NSRange(location: offset, length: 0)
+        view.setSelectedRange(caret)
+
+        XCTAssertTrue(editor.textView(view, doCommandBy: #selector(NSResponder.insertNewline(_:))))
+        XCTAssertEqual(view.string, "\\begin{itemize}\n    \\item Existing text\n    \\item \n\\end{itemize}")
+        XCTAssertEqual(view.selectedRange(), NSRange(location: offset + 11, length: 0))
+        let undo = try XCTUnwrap(view.undoManager)
+        XCTAssertTrue(undo.canUndo)
+        undo.undo()
+        XCTAssertEqual(view.string, source)
+    }
+
+    @MainActor func testTeXSourceCanScrollPastTheEndWithoutAddingLines() throws {
+        _ = NSApplication.shared
+        let editor = MarkdownEditorController()
+        editor.texTheme = .remile
+        let scroll = editor.makeView()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 420),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = scroll
+        defer { editor.suspend(); window.close() }
+        let view = try XCTUnwrap(editor.textView)
+        let layout = try XCTUnwrap(view.layoutManager)
+        let container = try XCTUnwrap(view.textContainer)
+        let clip = scroll.contentView
+
+        func scrollToEnd() {
+            layout.ensureLayout(for: container)
+            view.sizeToFit()
+            scroll.tile()
+            let proposed = clip.bounds.offsetBy(dx: 0, dy: clip.documentRect.height)
+            clip.scroll(to: clip.constrainBoundsRect(proposed).origin)
+        }
+
+        for count in [1, 15, 70] {
+            let source = Array(repeating: "Source line", count: count).joined(separator: "\n") + "\n"
+            editor.update(source, size: 17, serif: false, document: "paper.tex")
+            scrollToEnd()
+            let end = max(layout.usedRect(for: container).maxY, layout.extraLineFragmentRect.maxY)
+            let point = clip.convert(NSPoint(x: 0, y: view.textContainerOrigin.y + end), from: view)
+            XCTAssertGreaterThan(point.y, clip.bounds.minY)
+            XCTAssertLessThan(point.y - clip.bounds.minY, clip.bounds.height * 0.26)
+            XCTAssertEqual(view.string, source)
+        }
+
+        editor.texTheme = nil
+        editor.update("One Markdown line", size: 17, serif: false, document: "note.md")
+        scrollToEnd()
+        XCTAssertEqual(clip.bounds.minY, 0, accuracy: 1)
+    }
+
+    @MainActor func testShrinkingTheTeXViewportKeepsTheVisibleCaretAboveThePreview() async throws {
+        _ = NSApplication.shared
+        let editor = MarkdownEditorController()
+        editor.texTheme = .remile
+        let scroll = editor.makeView()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 420),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = scroll
+        defer { editor.suspend(); window.close() }
+        let view = try XCTUnwrap(editor.textView)
+        let source = Array(repeating: "Source line", count: 60).joined(separator: "\n") + "\n$E = mc^2$"
+        editor.update(source, size: 17, serif: false, document: "paper.tex")
+        let layout = try XCTUnwrap(view.layoutManager)
+        layout.ensureLayout(for: try XCTUnwrap(view.textContainer))
+        view.sizeToFit()
+        XCTAssertTrue(window.makeFirstResponder(view))
+        let insertion = NSRange(location: (source as NSString).length - 1, length: 0)
+        view.setSelectedRange(insertion)
+        for _ in 0..<150 where editor.mathPreview.content == nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(try XCTUnwrap(editor.mathPreview.content).document, "paper.tex")
+        editor.mathPreview.overlaySize = CGSize(width: 650, height: 75)
+        let clip = scroll.contentView
+        func caret() -> CGRect {
+            let glyph = layout.glyphIndexForCharacter(at: insertion.location - 1)
+            let line = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            let origin = view.textContainerOrigin
+            return clip.convert(line.offsetBy(dx: origin.x, dy: origin.y), from: view)
+        }
+        let y = caret().maxY + 10 - clip.bounds.height
+        clip.scroll(to: clip.constrainBoundsRect(clip.bounds.offsetBy(dx: 0, dy: y - clip.bounds.minY)).origin)
+        XCTAssertEqual(caret().maxY, clip.bounds.maxY - 10, accuracy: 2)
+
+        window.setContentSize(NSSize(width: 650, height: 335))
+        scroll.tile()
+        // Establish a clipped caret even if AppKit already adjusted the scroll position during tiling.
+        let clippedY = caret().maxY - clip.bounds.height - 30
+        clip.scroll(to: clip.constrainBoundsRect(clip.bounds.offsetBy(dx: 0, dy: clippedY - clip.bounds.minY)).origin)
+        XCTAssertGreaterThan(caret().maxY, clip.bounds.maxY)
+        let originBeforeReveal = clip.bounds.origin
+        editor.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: view))
+        XCTAssertEqual(clip.bounds.origin, originBeforeReveal, "Caret adjustment must wait for the selection callback to finish")
+        for _ in 0..<100 where clip.bounds.origin.y <= originBeforeReveal.y { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertGreaterThan(caret().midY, clip.bounds.minY)
+        let previewTop = clip.bounds.maxY - editor.mathPreview.overlaySize.height - TeXMathPreviewStrip.bottomInset
+        XCTAssertLessThanOrEqual(caret().maxY, previewTop)
+        XCTAssertEqual(view.selectedRange(), insertion)
+    }
+
+    @MainActor func testSyncToSourceCentersExactMatchWhenEditorOpens() async throws {
+        _ = NSApplication.shared
+        let editor = MarkdownEditorController()
+        editor.texTheme = .remile
+        let lines = (0..<80).map { "Source line \($0)" }
+        let source = lines.joined(separator: "\n")
+        let range = (source as NSString).range(of: "line 45")
+        editor.revealSync(.init(file: "body.tex", line: 45, range: range))
+
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 400),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let scroll = editor.makeView()
+        window.contentView = scroll
+        window.layoutIfNeeded()
+        defer { editor.suspend(); window.close() }
+        editor.update(source, size: 17, serif: false, document: "body.tex")
+
+        let view = try XCTUnwrap(editor.textView)
+        let layout = try XCTUnwrap(view.layoutManager)
+        let container = try XCTUnwrap(view.textContainer)
+        let glyphs = layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+        let clip = scroll.contentView
+        let origin = view.textContainerOrigin
+        let bounds = layout.boundingRect(forGlyphRange: glyphs, in: container).offsetBy(dx: origin.x, dy: origin.y)
+        func distanceFromCenter() -> CGFloat { abs(clip.convert(bounds, from: view).midY - clip.bounds.midY) }
+        for _ in 0..<100 where distanceFromCenter() > 2 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(view.selectedRange(), range)
+        XCTAssertLessThanOrEqual(distanceFromCenter(), 2)
+    }
+
+    @MainActor func testFindRefreshDoesNotReplaceTheEditingSelection() async throws {
+        _ = NSApplication.shared
+        let editor = MarkdownEditorController()
+        editor.texTheme = .remile
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 400),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = editor.makeView()
+        defer { editor.suspend(); window.close() }
+        let view = try XCTUnwrap(editor.textView)
+        editor.update("Edit here. Search result.", size: 17, serif: false, document: "test.tex")
+        let find = editor.findState
+        find.perform(.showFindInterface)
+        find.query = "Search result"
+        let editingRange = NSRange(location: 4, length: 0)
+        XCTAssertTrue(window.makeFirstResponder(view))
+        view.setSelectedRange(editingRange)
+        for _ in 0..<150 where find.busy { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(find.count, 1)
+        XCTAssertEqual(view.selectedRange(), editingRange)
+
+        view.setSelectedRange(editingRange)
+        view.insertText("A", replacementRange: view.selectedRange())
+        for _ in 0..<150 where find.busy { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(find.visible)
+        XCTAssertEqual(find.count, 1)
+        XCTAssertEqual(view.selectedRange(), NSRange(location: 5, length: 0))
+        view.insertText("B", replacementRange: view.selectedRange())
+        XCTAssertEqual(view.string, "EditAB here. Search result.")
+
+        find.move(1)
+        for _ in 0..<150 where find.busy { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(view.selectedRange(), (view.string as NSString).range(of: "Search result"))
+    }
+
+    @MainActor func testFindKeepsNavigationPressedBeforeResultsArrive() async throws {
+        let view = NSTextView()
+        view.string = "alpha beta alpha beta alpha"
+        let find = EditorFindState()
+        find.view = view
+        find.perform(.showFindInterface)
+        view.setSelectedRange(NSRange(location: 12, length: 0))
+        find.query = "alpha"
+        XCTAssertTrue(find.busy)
+        find.perform(.previousMatch)
+        for _ in 0..<150 where find.busy { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(view.selectedRange(), NSRange(location: 11, length: 5))
+
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        find.query = "beta"
+        find.perform(.nextMatch)
+        find.perform(.nextMatch)
+        for _ in 0..<150 where find.busy { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(view.selectedRange(), NSRange(location: 17, length: 4))
+        find.close()
+    }
+
+    func testCompletionRanksCommandsByLaTeXContext() async throws {
+        let index = TeXLocalCompletion()
+        let file = "main.tex"
+        let definitions = #"\newcommand{\civic}{}"#
+        let cases: [(String, String)] = [
+            (#"Following these studies~\ci"#, #"\cite{}"#),
+            (#"\begin{align*}"# + "\n" + #"x \ci"#, #"\circ"#),
+            (#"\begin{equation}"# + "\n" + #"x \ci"#, #"\circ"#),
+            (#"\begin{multline*}"# + "\n" + #"x \ci"#, #"\circ"#),
+            (#"$2 \ci"#, #"\circ"#),
+            (#"\(x \ci"#, #"\circ"#),
+            (#"\begin{align} x \end{align}"# + "\n" + #"Previous work~\ci"#, #"\cite{}"#),
+            (#"% \begin{align}"# + "\n" + #"Previous work~\ci"#, #"\cite{}"#),
+            (#"\begin{align} \text{Previous work~\ci"#, #"\cite{}"#),
+            (#"\begin{verbatim} \begin{align} \end{verbatim}"# + "\n" + #"Previous work~\ci"#, #"\cite{}"#),
+        ]
+        for (source, expected) in cases {
+            let caret = NSRange(location: source.utf16.count, length: 0)
+            let generic = EditorCompletion.context(source, selection: caret, tex: true)
+            let genericItems = try XCTUnwrap(generic?.items.map(\.label), source)
+            XCTAssertEqual(genericItems.first, expected, source)
+            XCTAssertTrue(genericItems.contains(#"\cite{}"#) && genericItems.contains(#"\circ"#), source)
+            let project = await index.context(source, selection: caret, file: file, paths: [file],
+                                              buffers: [file: definitions])
+            let projectItems = try XCTUnwrap(project?.items.map(\.label), source)
+            XCTAssertEqual(projectItems.first, expected, source)
+            XCTAssertTrue(projectItems.contains(#"\civic"#), source)
+        }
+    }
+
     @MainActor func testAcronymCommandCompletionInsertsItsArgument() async throws {
         _ = NSApplication.shared
         let editor = MarkdownEditorController()
@@ -34,6 +315,70 @@ final class TeXProjectInputTests: XCTestCase {
             XCTAssertEqual(view.string, #"\ac{}"#)
             XCTAssertEqual(view.selectedRange(), NSRange(location: 4, length: 0))
         }
+    }
+
+    @MainActor func testFastTeXAcceptanceBeforeProjectSuggestionsAppear() async throws {
+        _ = NSApplication.shared
+        let editor = MarkdownEditorController()
+        editor.texTheme = .remile
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 400),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = editor.makeView()
+        defer { editor.suspend(); window.close() }
+        let view = try XCTUnwrap(editor.textView)
+        let completion = TeXLocalCompletion()
+        let buffers = ["settings.tex": #"\usepackage{acronym,mhchem}\newcommand{\sample}[2]{}"#]
+        editor.citationCompletion = { source, range, _ in
+            do { try await Task.sleep(for: .milliseconds(30)) } catch { return nil }
+            return await completion.context(source, selection: range, file: "part.tex",
+                                            paths: ["settings.tex", "part.tex"], buffers: buffers)
+        }
+        func key(_ characters: String, _ code: UInt16) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
+        }
+        let enter = try key("\r", 36), tab = try key("\t", 48), letter = try key("H", 4)
+        func start(_ command: String, tail: String = "") {
+            editor.update(tail, size: 17, serif: false, document: "part.tex")
+            XCTAssertTrue(window.makeFirstResponder(view))
+            view.setSelectedRange(NSRange(location: 0, length: 0))
+            for character in command { view.insertText(String(character), replacementRange: view.selectedRange()) }
+        }
+        @MainActor func waitFor(_ expected: String, file: StaticString = #filePath, line: UInt = #line) async throws {
+            for _ in 0..<100 where view.string != expected { try await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertEqual(view.string, expected, file: file, line: line)
+        }
+        for (command, tail, accept, expected) in [(#"\cite"#, "", enter, #"\cite{H}"#),
+                                                (#"\ac"#, "", tab, #"\ac{H}"#),
+                                                (#"\ce"#, "{}", enter, #"\ce{H}"#),
+                                                (#"\sample"#, "", tab, #"\sample{H}{}"#)] {
+            start(command, tail: tail)
+            XCTAssertFalse(window.childWindows?.contains(where: \.isVisible) == true)
+            view.keyDown(with: accept)
+            view.keyDown(with: letter)
+            try await waitFor(expected)
+        }
+        start(#"\unknowncommand"#)
+        view.keyDown(with: enter)
+        try await waitFor("\\unknowncommand\n")
+
+        start(#"\a"#)
+        for _ in 0..<100 where window.childWindows?.contains(where: \.isVisible) != true {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertTrue(window.childWindows?.contains(where: \.isVisible) == true)
+        view.insertText("c", replacementRange: view.selectedRange())
+        XCTAssertTrue(window.childWindows?.contains(where: \.isVisible) == true, "Typing keeps the popup in place during refresh")
+        view.keyDown(with: enter)
+        try await waitFor(#"\ac{}"#)
+
+        start(#"\ce"#)
+        view.keyDown(with: enter)
+        view.keyDown(with: try key("\u{1b}", 53))
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertEqual(view.string, #"\ce"#, "Escape cancels an acceptance that has not resolved")
     }
 
     @MainActor func testCitationCompletionInsertsASeparatorWhenTypingAnotherKey() async throws {

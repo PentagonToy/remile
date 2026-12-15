@@ -35,12 +35,15 @@ import Foundation
         if projectTask == nil || sources != bibliographySources {
             projectTask?.cancel(); bibliographySources = sources; bibliographyPreparations += 1
             projectTask = Task.detached(priority: .userInitiated) {
+                let metadataFields: Set<String> = ["title", "author", "editor", "year", "abstract", "doi", "eprint", "url",
+                                                    "journal", "booktitle", "publisher", "organization",
+                                                    "zoterosource", "zoterolibrary", "zoterocollection"]
                 var records: [ReferenceRecord] = []
                 for path in sources.keys.sorted() {
                     guard !Task.isCancelled else { return ReferenceCitationIndex() }
                     records += ((try? ReferenceBibTeX.parse(sources[path]!)) ?? []).map { record in
                         var copy = record
-                        copy.fields = record.fields.filter { ["title", "author", "editor", "year", "abstract", "doi", "eprint", "url", "zoterosource", "zoterolibrary", "zoterocollection"].contains($0.key) }; copy.originalCitation = ""
+                        copy.fields = record.fields.filter { metadataFields.contains($0.key) }
                         return copy
                     }
                 }
@@ -76,23 +79,15 @@ import Foundation
         let items: [EditorCompletion.Item] = suggestions.map { suggestion in
             let record = suggestion.record
             let origin = ZoteroCitationSources.origin(record)
-            let location = origin ?? (suggestion.project ? "Project" : "Library")
-            let summary = [record.displayContributors, record.year, location].filter { !$0.isEmpty }.joined(separator: " · ")
-            var details: [String] = []
-            if let origin { details.append(origin) }
-            details.append(record.displayTitle); details.append(summary)
-            if let relevance = suggestion.relevance {
-                let intents = relevance.intents.map(\.title).joined(separator: " / ")
-                details.append(relevance.basis + " · " + intents + "\n" + relevance.note)
-                if !relevance.excerpt.isEmpty { details.append(relevance.excerpt) }
-            }
-            let annotation: String?
-            if origin != nil { annotation = suggestion.project ? "Project · Zotero" : "Zotero" }
-            else { annotation = suggestion.relevance?.label }
+            let location = suggestion.project ? ["Project", origin].compactMap { $0 }.joined(separator: " · ") : origin ?? "Library"
+            let metadata = [record.shortContributors, record.year].filter { !$0.isEmpty }.joined(separator: " · ")
+            let fullMetadata = [record.displayContributors, record.year].filter { !$0.isEmpty }.joined(separator: " · ")
+            let source = [ReferenceColumn.publication.value(record), location].filter { !$0.isEmpty }.joined(separator: " · ")
             let key = prefix.separator + record.citationKey
-            return EditorCompletion.Item(label: key, insertion: key + prefix.closing, caret: key.utf16.count,
-                referenceID: suggestion.project ? nil : record.id, detail: details.joined(separator: "\n"), annotation: annotation,
-                continuesCitation: !prefix.closing.isEmpty)
+            return EditorCompletion.Item(label: record.displayTitle,
+                insertion: key + prefix.closing, caret: key.utf16.count, referenceID: suggestion.project ? nil : record.id,
+                continuesCitation: !prefix.closing.isEmpty,
+                citation: .init(metadata: metadata, fullMetadata: fullMetadata, key: record.citationKey, source: source, appends: prefix.addsCitation))
         }
         return EditorCompletion.Context(range: prefix.range, items: items)
     }

@@ -1,5 +1,28 @@
 import SwiftUI
 
+struct SearchResultNavigation: View {
+    let position: Int
+    let count: Int
+    let move: (Int) -> Void
+
+    func metadata(_ location: String) -> some View {
+        HStack(spacing: 4) {
+            Text(location).lineLimit(1)
+            Text("·").accessibilityHidden(true)
+            Text("Result \(position + 1) of \(count)").fixedSize()
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Button { move(-1) } label: { SymbolIcon(systemName: "chevron.up") }
+                .disabled(position == 0).accessibilityLabel("Previous result").remileHelp("Previous result")
+            Button { move(1) } label: { SymbolIcon(systemName: "chevron.down") }
+                .disabled(position + 1 == count).accessibilityLabel("Next result").remileHelp("Next result")
+        }.buttonStyle(RemileToolStyle()).fixedSize()
+    }
+}
+
 /// Keep the PDF's identity and document alive when Ask opens or closes.
 struct SearchPreviewSplit<Assistant: View, Preview: View>: View {
     var askPresented: Bool
@@ -8,7 +31,7 @@ struct SearchPreviewSplit<Assistant: View, Preview: View>: View {
     var preferAskWhenNarrow = false
     @ViewBuilder var assistant: () -> Assistant
     @ViewBuilder var preview: () -> Preview
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @RemileMotionDisabled private var reduceMotion
 
     var body: some View {
         ReaderSplit(side: .trailing, isPresented: askPresented, animatesResizing: false, initial: 320, minimum: 260, maximum: 440, minimumContent: 280, preferPaneWhenNarrow: preferAskWhenNarrow, label: label, revealToken: revealToken, paneSurface: RemileStyle.surface, pane: {

@@ -148,7 +148,7 @@ enum TeXSourceTools {
         return (command, arg.text)
     }
     private static func letter(_ c: UInt16) -> Bool { (65...90).contains(c) || (97...122).contains(c) || c == 64 }
-    private static func skipSpace(_ value: NSString, _ from: Int) -> Int {
+    static func skipSpace(_ value: NSString, _ from: Int) -> Int {
         var i = from
         while i < value.length {
             if [9, 10, 13, 32].contains(value.character(at: i)) { i += 1 }
@@ -157,14 +157,14 @@ enum TeXSourceTools {
         }
         return i
     }
-    private static func argument(_ value: NSString, from: Int, opening: UInt16 = 123, closing: UInt16 = 125) throws -> (text: String, end: Int) {
+    static func argument(_ value: NSString, from: Int, opening: UInt16 = 123, closing: UInt16 = 125) throws -> (text: String, end: Int) {
         var i = skipSpace(value, from)
         guard i < value.length, value.character(at: i) == opening else { throw Failure(errorDescription: "An incomplete TeX argument prevents this edit.") }
         let start = i + 1; i += 1; var depth = 1, braces = 0
         while i < value.length {
             let c = value.character(at: i)
             if c == 92 { i = min(value.length, i + 2); continue }
-            if c == 37 { while i < value.length && value.character(at: i) != 10 { i += 1 }; continue }
+            if c == 37 { while i < value.length && ![10, 13].contains(value.character(at: i)) { i += 1 }; continue }
             if opening == 91 { if c == 123 { braces += 1 }; if c == 125 { braces -= 1 } }
             if braces == 0 { if c == opening { depth += 1 }; if c == closing { depth -= 1 } }
             if depth == 0 { return (value.substring(with: NSRange(location: start, length: i - start)), i + 1) }

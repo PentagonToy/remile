@@ -31,8 +31,9 @@ enum ReferenceCitationCompletion {
         let closing: String
         let separator: String
         let usedKeys: Set<String>
+        var addsCitation: Bool { !usedKeys.isEmpty }
     }
-    struct Suggestion: Sendable { let record: ReferenceRecord; let project: Bool; var relevance: ReferenceRelevance.Assessment? = nil }
+    struct Suggestion: Sendable { let record: ReferenceRecord; let project: Bool }
     private static let expression = try! NSRegularExpression(pattern: #"(?<!\\)\\(?:cite|citep|citet|parencite|textcite|autocite|footcite|smartcite|nocite)\*?(?:\[[^\]\r\n]*\]){0,2}\{([^{}\r\n]*)$"#)
     static func prefix(_ source: String, selection: NSRange, appending: Bool = false) -> Prefix? {
         let source = source as NSString
@@ -51,7 +52,7 @@ enum ReferenceCitationCompletion {
         guard let match = expression.firstMatch(in: line, range: NSRange(location: 0, length: raw.length)) else { return nil }
         let keys = raw.substring(with: match.range(at: 1)).components(separatedBy: ",")
         let fragment = keys.last ?? ""
-        let usedKeys = Set((appending ? keys[...] : keys.dropLast()).map { $0.trimmingCharacters(in: .whitespaces) })
+        let usedKeys = Set((appending ? keys[...] : keys.dropLast()).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
         if appending {
             guard selection.location < source.length, source.character(at: selection.location) == 125 else { return nil }
             return Prefix(range: NSRange(location: selection.location, length: 1), query: "", closing: "}",
@@ -84,11 +85,11 @@ enum ReferenceCitationCompletion {
         guard limit > 0 else { return [] }
         let query = ReferenceCitationIndex.fold(query), words = query.split(whereSeparator: \.isWhitespace).map(String.init)
         let queryTerms = ReferenceRelevance.tokens(query)
-        let context = ReferenceRelevance.Context(context)
+        let contextTerms = ReferenceRelevance.contextTerms(context)
         let frequencies = project.frequencies.merging(library.frequencies, uniquingKeysWith: +)
         let count = project.count + library.count
         let libraryByKey = Dictionary(grouping: library.entries, by: { $0.record.citationKey })
-        var matches: [(entry: ReferenceCitationIndex.Entry, document: ReferenceRelevance.Document, local: Bool, priority: Int, score: Double)] = []
+        var matches: [(entry: ReferenceCitationIndex.Entry, local: Bool, priority: Int, score: Double)] = []
         var keys = usedKeys
         for (index, local) in [(project, true), (library, false)] {
             for entry in index.entries {
@@ -107,17 +108,17 @@ enum ReferenceCitationCompletion {
                 else if !queryTerms.isEmpty && queryTerms.allSatisfy({ document.terms[$0] != nil }) { priority = 2 }
                 else { continue }
                 guard keys.insert(entry.record.citationKey).inserted else { continue }
-                matches.append((entry, document, local, priority, ReferenceRelevance.score(document, context: context, frequencies: frequencies, count: count)))
+                matches.append((entry, local, priority, ReferenceRelevance.score(document, contextTerms: contextTerms, frequencies: frequencies, count: count)))
             }
         }
         return matches.sorted {
-            if context.terms.count < 2, $0.local != $1.local { return $0.local }
+            if contextTerms.count < 2, $0.local != $1.local { return $0.local }
             if $0.priority != $1.priority { return $0.priority < $1.priority }
             if $0.score != $1.score { return $0.score > $1.score }
             if $0.local != $1.local { return $0.local }
             return $0.entry.key < $1.entry.key
         }.prefix(limit).map {
-            Suggestion(record: $0.entry.record, project: $0.local, relevance: ReferenceRelevance.assess($0.document, context: context))
+            Suggestion(record: $0.entry.record, project: $0.local)
         }
     }
 }

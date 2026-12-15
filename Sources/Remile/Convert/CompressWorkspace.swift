@@ -73,7 +73,7 @@ struct CompressWorkspace: View {
     @MainActor init() { _model = StateObject(wrappedValue: CompressionModel()) }
     init(model: CompressionModel) { _model = StateObject(wrappedValue: model) }
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @RemileMotionDisabled private var reduceMotion
     var body: some View {
         VStack(spacing: 0) {
             HStack {

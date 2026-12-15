@@ -8,6 +8,10 @@ Use an Apple Silicon Mac with full Xcode and the deployment target in Package.sw
 
 Describe the behaviour changed, why it matters and the checks performed. Include before/after captures for UI changes. Follow the [workspace interface principles](docs/details/workspace-layout.md#interface-principles) and preserve Reduce Motion. Format touched code for readability without mixing unrelated repository-wide formatting into a functional change.
 
+## Release checks
+
+Push the version tag for the tested commit, such as `v0.3.2`, to start the Swift build and test workflow. Check that both jobs pass on the tagged commit before publishing the GitHub release.
+
 ## Rights and privacy
 
 Contributions are offered under the project's MIT licence. Identify copied or adapted code, artwork and data, retain their notices and discuss incompatible licences before submitting. A reference repository is not permission to copy its implementation. Do not commit credentials, account sessions, private papers or generated account exports. See [third-party notices](THIRD_PARTY_NOTICES.md) and [security reporting](SECURITY.md).

@@ -4,9 +4,8 @@ import SwiftUI
 struct PDFDocumentTabs: View {
     let reader: ReadingSession?
     @ObservedObject private var drag = PDFTabDragState.shared
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage(AnimationPolicy.preference) private var animations = true
-    private var tabAnimation: Animation? { reduceMotion || !animations ? nil : RemileMotion.disclosure }
+    @RemileMotionDisabled private var reduceMotion
+    private var tabAnimation: Animation? { reduceMotion ? nil : RemileMotion.disclosure }
     @ObservedObject private var windows = RemileWindows.shared
 
     var body: some View {

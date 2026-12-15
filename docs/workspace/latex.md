@@ -30,7 +30,7 @@ Use **Control-Tab** and **Control-Shift-Tab** to move between source tabs. **Com
 
 Source line numbers are on by default. Change **Settings → Advanced → LaTeX → Line numbers** to hide them. The same setting applies to Overleaf sources.
 
-Double-click in the PDF to return to the corresponding source. Word context refines the target when it matches clearly. Ambiguous text and figures keep the SyncTeX location. Selecting text alone does not move the source. Type `\cite{` to search your bibliography and Reference while writing. [Read the citation hints →](../reference.md#read-citation-hints)
+Double-click in the PDF to return to the corresponding source. Word context refines the target when it matches clearly. Ambiguous text and figures keep the SyncTeX location. Selecting text alone does not move the source. Type `\cite{` to search your bibliography and Reference while writing. [Find and add citations →](../reference.md#cite-while-writing)
 
 Type `\input{`, `\include{` or `\includegraphics{` to see matching project files. Keep typing to narrow the list by filename or folder path. `\ref{…}` and `\eqref{…}` suggest labels from the project. Completing a supported `\begin{…}` inserts its matching end and places the cursor inside. These suggestions use local project data without a network request.
 
@@ -38,7 +38,7 @@ Type `\input{`, `\include{` or `\includegraphics{` to see matching project files
 
 Press `⌘F` to open Find below the source. `⌥⌘F` also opens the replacement row. `⌘G` moves to the next match and `⇧⌘G` to the previous one. Match case, whole words and regular expressions are available beside the query or in Search options when the pane is narrow. Escape closes Find. Replace and Replace All are undoable. In regular expressions, `$1`, `$2` and later groups refer to captured text.
 
-Type a backslash and a letter for local command suggestions. `⌥Escape` opens completion after a bare backslash. Arrow keys choose an item, Return or Tab accepts it, and Escape dismisses the list. Common maths commands show a symbol or a short example beside the command.
+Place the caret next to a bracket to see its partner. A red outline marks a bracket whose partner is missing within the inspected source. Type a backslash and a letter for local command suggestions. `⌥Escape` opens completion after a bare backslash. Arrow keys choose an item, Return or Tab accepts it, and Escape dismisses the list. Common maths commands show a symbol or a short example beside the command.
 
 While the cursor is inside a supported equation, the preview below the source grows for multiple rows and scales to fit long equations. Use **Settings → Advanced → LaTeX → Live equation preview** to turn it off. With automatic delimiter pairing enabled, type `_` or `^` to insert braces around a subscript or superscript. At the closing brace, press Tab to leave the argument. In a fraction, Tab moves from the numerator to the denominator, then out of the fraction. An incomplete edit dims the last valid preview of the same equation. Use the PDF build to check equations that use custom commands.
 
@@ -46,7 +46,7 @@ In the completion list, use the arrow keys to see the shape of a fraction, root 
 
 In an `align` environment, the preview highlights the equation row at the cursor. To reuse a formula, select its source and choose **Equation Templates → Save Selection as Template** from the context menu. Choose the template by name from the same menu to insert it.
 
-Completion uses your project files for paths, labels, and commands defined with `\newcommand` or `\DeclareMathOperator`, including definitions in project style and class files. It also recognises selected commands from declared packages, such as `\ce{}` from `mhchem`. Accepting a command adds any required braces when there is no argument group already in place. The cursor moves inside the first argument. Project-defined environments receive a matching end.
+Completion uses your project files for paths, labels, and commands defined with `\newcommand` or `\DeclareMathOperator`, including definitions in project style and class files. It also recognises selected commands from declared packages, such as `\ce{}` from `mhchem`. Press Return or Tab after typing a complete command name to add its required braces, even while suggestions are still loading. The cursor moves inside the first argument. Project-defined environments receive a matching end.
 
 Suggestions use a bounded, lazy project index off the UI thread. Very large files or projects may have definitions outside that index. The source remains editable and compilation still uses the complete project.
 
@@ -85,6 +85,8 @@ Double-click a flagged term in the source to add it to the shared personal dicti
 
 In **Writing tools**, choose **Embed references**, then **Review changes**. Check the bibliography block before choosing **Apply to editor**. **Restore references** reconnects the original `.bib` files if they are still present and the embedded block is intact. Edits elsewhere in the source stay in place.
 
+Choose **Remove unused references** or **Remove unused acronyms** in Writing tools. The tool builds the main document and removes entries with clear evidence of non-use. Ambiguous entries and projects with multiple main documents are skipped. Press **⌘Z** to undo the cleanup. Save writes the edits to your existing source files.
+
 <details>
 <summary>Watch how to embed a BibTeX bibliography</summary>
 
@@ -99,7 +101,7 @@ In **Writing tools**, choose **Embed references**, then **Review changes**. Chec
 | <img class="remile-guide-symbol" src="../../others/symbols/guide/sidebar.svg" alt="" width="24" height="24"> **Files and outline** | Show the project navigation. |
 | <img class="remile-guide-symbol" src="../../others/symbols/guide/chat.svg" alt="" width="24" height="24"> **Ask** | Ask about the source or open manuscript review. |
 | <img class="remile-guide-symbol" src="../../others/symbols/guide/sparkles.svg" alt="" width="24" height="24"> **Editor tools** | Review source transformations before applying them. |
-| <img class="remile-guide-symbol" src="../../others/symbols/guide/eye.svg" alt="" width="24" height="24"> **Review edits** | Show or hide AI and CLI edits. |
+| <img class="remile-guide-symbol" src="../../others/symbols/guide/eye.svg" alt="" width="24" height="24"> **Review edits** | Show or hide edits applied through the remile CLI. |
 | <img class="remile-guide-symbol" src="../../others/symbols/guide/history.svg" alt="" width="24" height="24"> **History** | Compare saved local source versions. |
 | <img class="remile-guide-symbol" src="../../others/symbols/guide/terminal.svg" alt="" width="24" height="24"> **Build logs / PDF** | Open compiler output; click again to return to the previous PDF position. |
 | <img class="remile-guide-symbol" src="../../others/symbols/guide/books.svg" alt="" width="24" height="24"> **Reference** | Choose citations and their bibliography destination. |

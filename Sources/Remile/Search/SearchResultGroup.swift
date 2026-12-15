@@ -8,12 +8,8 @@ struct RankedSearchHit: Identifiable {
     let hit: LibraryHit
     let rank: Int
     var id: String { hit.id }
-    static func make(_ hits: [LibraryHit], filter: String = "") -> [RankedSearchHit] {
-        let filter = filter.trimmingCharacters(in: .whitespacesAndNewlines)
-        return hits.enumerated().compactMap { offset, hit in
-            guard filter.isEmpty || hit.path.localizedStandardContains(filter) else { return nil }
-            return RankedSearchHit(hit: hit, rank: offset + 1)
-        }
+    static func make(_ hits: [LibraryHit], offset: Int = 0) -> [RankedSearchHit] {
+        hits.enumerated().map { RankedSearchHit(hit: $0.element, rank: offset + $0.offset + 1) }
     }
 }
 
@@ -25,10 +21,6 @@ struct SearchResultGroup: Identifiable {
     var id: String { path }
     var name: String { hits.first?.name ?? "" }
     func rank(for hit: LibraryHit) -> Int? { ranks[hit.id] }
-    static func make(_ hits: [LibraryHit], filter: String = "") -> [SearchResultGroup] {
-        make(ranked: RankedSearchHit.make(hits, filter: filter))
-    }
-
     static func make(ranked: [RankedSearchHit]) -> [SearchResultGroup] {
         var paths: [String] = [], groups: [String: [LibraryHit]] = [:], ranks: [String: Int] = [:]
         for entry in ranked {

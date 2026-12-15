@@ -96,11 +96,10 @@ enum ReferenceCLI {
             let candidates = records.filter { !inTrash($0) && ReferenceCitationPreferences.includes($0, libraries: citationLibraries) }
             let suggestions = ReferenceCitationCompletion.suggestions(query: option("--query") ?? "", project: [], library: candidates, limit: Int(option("--limit") ?? "8") ?? 8, context: option("--context") ?? "")
             return ["ok": true, "schema": 1, "suggestions": suggestions.map { suggestion -> [String: Any] in
-                var row: [String: Any] = ["id": suggestion.record.id.uuidString, "revision": suggestion.record.revision.uuidString, "key": suggestion.record.citationKey, "title": suggestion.record.displayTitle, "authors": suggestion.record.displayAuthors, "editors": suggestion.record.displayEditors, "contributors": suggestion.record.displayContributors, "contributorRole": suggestion.record.usesEditors ? "editor" : "author", "year": suggestion.record.year]
-                if let relevance = suggestion.relevance {
-                    row["relevance"] = ["label": relevance.label, "basis": relevance.basis, "purposes": relevance.intents.map(\.rawValue), "matchedTerms": relevance.matched, "excerpt": relevance.excerpt, "note": relevance.note, "verified": false] as [String: Any]
-                }
-                return row
+                let record = suggestion.record
+                return ["id": record.id.uuidString, "revision": record.revision.uuidString, "key": record.citationKey,
+                        "title": record.displayTitle, "authors": record.displayAuthors, "editors": record.displayEditors,
+                        "contributors": record.displayContributors, "contributorRole": record.usesEditors ? "editor" : "author", "year": record.year]
             }]
         case "citation":
             guard let id = option("--id").flatMap(UUID.init(uuidString:)), let record = records.first(where: { $0.id == id && !inTrash($0) }), let format = ReferenceCitation.Format(rawValue: option("--kind") ?? "latex") else { throw ReferenceFailure("Choose an active reference and citation format.") }

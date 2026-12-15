@@ -87,6 +87,28 @@ final class MarkdownRenderingTests: XCTestCase {
         let cancel = try XCTUnwrap(markdown.items.first { $0.label == #"\cancel{}"# })
         XCTAssertEqual(cancel.insertion, #"\cancel{}"#)
         XCTAssertEqual(cancel.caret, 8)
+
+        let accentedSource = #"$\wid$"#
+        let caret = NSRange(location: 5, length: 0)
+        let wideTilde = #"\widetilde{}"#
+        for tex in [true, false] {
+            let completion = try XCTUnwrap(EditorCompletion.context(accentedSource, selection: caret, tex: tex))
+            let item = try XCTUnwrap(completion.items.first { $0.label == wideTilde })
+            XCTAssertEqual((accentedSource as NSString).replacingCharacters(in: completion.range, with: item.insertion),
+                           #"$\widetilde{}$"#)
+            XCTAssertEqual(item.caret, wideTilde.utf16.count - 1)
+        }
+
+        for (prefix, template, offset) in [(#"\hba"#, #"\hbar"#, 5), (#"\xhookr"#, #"\xhookrightarrow{}"#, 17)] {
+            let source = "$" + prefix + "$"
+            for tex in [true, false] {
+                let selection = NSRange(location: prefix.utf16.count + 1, length: 0)
+                let completion = try XCTUnwrap(EditorCompletion.context(source, selection: selection, tex: tex))
+                let item = try XCTUnwrap(completion.items.first { $0.label == template })
+                XCTAssertEqual(item.insertion, template)
+                XCTAssertEqual(item.caret, offset)
+            }
+        }
     }
     private var directory: URL!
 
@@ -227,9 +249,16 @@ final class MarkdownRenderingTests: XCTestCase {
         XCTAssertTrue(
             result.components(separatedBy: "src=\"data:image/svg+xml;base64,").count == 3,
             "Actual README embeds both theme banners")
+        let tagline = RemileBrand.tagline
         XCTAssertTrue(
-            result.contains("<blockquote>Across time, a few words find you here.</blockquote>"),
-            "Actual README slogan remains one sentence")
+            result.contains("alt=\"remile. \(tagline)\""),
+            "The rendered banner keeps its slogan in the accessible description")
+        for theme in ["light", "dark"] {
+            let banner = readme.deletingLastPathComponent()
+                .appendingPathComponent("others/brand/banners/remile_banner_\(theme).svg")
+            let svg = try String(contentsOf: banner, encoding: .utf8)
+            XCTAssertTrue(svg.contains(">\(tagline)</text>"), "The \(theme) banner displays the slogan")
+        }
         try result.write(to: directory.appendingPathComponent("readme.html"), atomically: true, encoding: .utf8)
     }
 

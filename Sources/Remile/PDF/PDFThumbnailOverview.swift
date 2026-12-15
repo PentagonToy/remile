@@ -88,7 +88,7 @@ struct PDFPageCollection: NSViewRepresentable {
             var snapshot = NSDiffableDataSourceSnapshot<Int, ObjectIdentifier>()
             snapshot.appendSections([0]); snapshot.appendItems(identifiers)
             revision = nextRevision
-            let animate = hadPages && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            let animate = hadPages && AnimationPolicy.enabled()
             source.apply(snapshot, animatingDifferences: animate) { [weak self] in
                 guard let self, self.revision == nextRevision else { return }
                 self.updating = false; self.syncSelection()
@@ -128,7 +128,7 @@ struct PDFPageCollection: NSViewRepresentable {
         }
         func collectionView(_ collectionView: NSCollectionView, draggingSession: NSDraggingSession, willBeginAt screenPoint: NSPoint, forItemsAt indexPaths: Set<IndexPath>) {
             draggingSession.draggingFormation = .stack
-            draggingSession.animatesToStartingPositionsOnCancelOrFail = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            draggingSession.animatesToStartingPositionsOnCancelOrFail = AnimationPolicy.enabled()
         }
         func collectionView(_ collectionView: NSCollectionView, draggingSession: NSDraggingSession, endedAt screenPoint: NSPoint, dragOperation: NSDragOperation) { collection?.insertion = nil }
         func collectionView(_ collectionView: NSCollectionView, validateDrop draggingInfo: NSDraggingInfo, proposedIndexPath proposedDropIndexPath: AutoreleasingUnsafeMutablePointer<NSIndexPath>, dropOperation proposedDropOperation: UnsafeMutablePointer<NSCollectionView.DropOperation>) -> NSDragOperation {

@@ -6,8 +6,7 @@ struct TeXFileTabs: View {
     var notice: String? = nil
     let showFiles: () -> Void
     @StateObject private var drag = TeXFileTabDragState()
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage(AnimationPolicy.preference) private var animations = true
+    @RemileMotionDisabled private var reduceMotion
     var body: some View {
         HStack(spacing: RemileControl.spacing) {
             GeometryReader { geometry in tabs(width: geometry.size.width) }
@@ -31,7 +30,7 @@ struct TeXFileTabs: View {
                             tab(file, width: tabWidth).id(file)
                         }
                     }.padding(.vertical, DocumentTabMetrics.spacing)
-                        .animation(reduceMotion || !animations ? nil : RemileMotion.disclosure, value: project.openFiles)
+                        .animation(reduceMotion ? nil : RemileMotion.disclosure, value: project.openFiles)
                 }.frame(width: min(contentWidth, viewport))
                     .onAppear { proxy.scrollTo(project.selected) }
                     .onChange(of: project.selected) { _, file in proxy.scrollTo(file) }

@@ -23,7 +23,7 @@ struct OverleafProjects: View {
     @State private var expandedGroups = Set<Group.ID>()
     @State private var presentation = CataloguePresentation()
     @ObservedObject private var network = NetworkAccessState.shared
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @RemileMotionDisabled private var reduceMotion
     private var account: OverleafLibrary.Account? { library.accounts.first { $0.id == accountID } ?? library.accounts.first }
     private var online: Bool { !network.offline && library.hasNetwork }
     private var loadKey: CatalogueLoad { .init(profile: account?.id, revision: revision, online: online, projectNameRevision: library.projectNameRevision) }

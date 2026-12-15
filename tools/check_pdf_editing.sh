@@ -4,7 +4,8 @@ project_directory="$(cd "$(dirname "$0")/.." && pwd)"
 check_directory="${1:?Provide an absolute external output directory}"
 case "$check_directory" in /*) ;; *) exit 1 ;; esac
 mkdir -p "$check_directory/module-cache"
-cat "$project_directory/Sources/Remile/Assistant/AssistantPassage.swift" \
+cat "$project_directory/Sources/Remile/App/AnimationPolicy.swift" \
+    "$project_directory/Sources/Remile/Assistant/AssistantPassage.swift" \
     "$project_directory/Sources/Remile/PDF/PDFCitation.swift" \
     "$project_directory/Sources/Remile/PDF/HighlightPalette.swift" \
     "$project_directory/Sources/Remile/PDF/PDFReplyWriter.swift" \

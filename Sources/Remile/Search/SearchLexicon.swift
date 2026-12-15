@@ -73,10 +73,14 @@ enum SearchLexicon {
         words(text).filter { !stop.contains($0) }.map(stem).filter { !stoppedStems.contains($0) }
     }
     static func canonical(_ text: String) -> String { words(text).joined(separator: " ") }
-    static func matchedQuery(_ body: String, query: String) -> String {
+    static func matchedQuery(_ body: String, query: String, stems: Set<String>) -> String {
         if query.contains("\"") { return query }
-        let wanted = Set(terms(query)); var seen = Set<String>()
-        return words(body).filter { wanted.contains(stem($0)) && seen.insert($0).inserted }.prefix(24).joined(separator: " ")
+        var seen = Set<String>(), matched: [String] = []
+        for word in words(body) where seen.insert(word).inserted && stems.contains(stem(word)) {
+            matched.append(word)
+            if matched.count == 24 { break }
+        }
+        return matched.joined(separator: " ")
     }
     static func isQuestion(_ query: String) -> Bool {
         guard !query.contains("\""), let first = words(query).first, terms(query).count >= 2 else { return false }

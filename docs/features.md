@@ -24,6 +24,6 @@ Find matching passages across your own PDF and Markdown folders. [Find a passage
 
 ## Overleaf
 
-Browse your account, download projects as needed and edit offline or sync automatically through Git. [Browse and download projects →](workspace/overleaf.md)
+Connect to the internet to browse and open Overleaf projects. Eligible projects sync automatically through Git. [Browse and download projects →](workspace/overleaf.md)
 
 [Workspace overview](workspace-layout.md) · [Complete feature reference](details/features.md)

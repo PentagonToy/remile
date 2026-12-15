@@ -1,3 +1,4 @@
+import Combine
 import CryptoKit
 import XCTest
 import PDFKit
@@ -18,10 +19,7 @@ import PDFKit
         XCTAssertEqual(model.resultPosition, 2)
         model.moveResult(-1)
         XCTAssertEqual(model.selectedHit?.id, second.id)
-        model.documentFilter = "a.pdf"
-        model.filterDocuments()
-        XCTAssertEqual(model.selectedHit?.id, first.id)
-        XCTAssertEqual(model.rankedHits.map(\.rank), [1, 3])
+        XCTAssertEqual(model.rankedHits.map(\.rank), [1, 2, 3])
         XCTAssertEqual(model.resultGroups.first?.rank(for: third), 3)
 
         var replacement = first
@@ -80,10 +78,36 @@ import PDFKit
 
         let model = HomeModel(index: index)
         await model.load()
-        let hits = try await index.rankedSearch("alpha")
-        let hit = try XCTUnwrap(hits.first)
-        model.results = hits
-        model.selectResult(hit)
+        var reveals = 0
+        let observation = model.$resultRevealID.dropFirst().sink { _ in reveals += 1 }
+        defer { observation.cancel() }
+        model.query = "alpha"
+        model.search()
+        let startedAt = model.searchStartedAt
+        model.search()
+        XCTAssertEqual(model.searchStartedAt, startedAt)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while model.searching || model.boosting {
+            guard ContinuousClock.now < deadline else { return XCTFail("Search did not finish") }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let hit = try XCTUnwrap(model.selectedHit)
+        XCTAssertEqual(reveals, 1)
+        XCTAssertTrue(model.expandedDocuments.contains(hit.path), "The first match stays expanded when ranking finishes")
+        XCTAssertTrue(model.applySearchFilter(.init(fileName: "missing")))
+        while model.searching || model.boosting {
+            guard ContinuousClock.now < deadline else { return XCTFail("Filtered search did not finish") }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(model.hasSubmittedSearch)
+        XCTAssertTrue(model.results.isEmpty)
+        XCTAssertEqual(model.searchOffset, 0)
+        XCTAssertTrue(model.applySearchFilter(.init()))
+        while model.searching || model.boosting {
+            guard ContinuousClock.now < deadline else { return XCTFail("Clearing the scope did not finish") }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(model.selectedHit?.id, hit.id)
         let revision = model.libraryRevision
 
         try await index.refresh { _ in }

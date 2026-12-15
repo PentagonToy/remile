@@ -50,13 +50,13 @@ Compile options includes a fresh rebuild and submission comparison. The comparis
 
 Browse account projects in a grid or list. The library shows availability on each card and keeps local labels and manual order for downloaded projects. Open a cloud project to download its files. See the [Overleaf guide](../workspace/overleaf.md) for account setup and disk cleanup.
 
-remile opens the cached project so you can edit offline. Changes sync through Git and compile on your Mac. Independent edits merge automatically. If text overlaps, remile keeps the Overleaf text and saves your draft on this Mac. See [synchronisation](../overleaf-realtime.md).
+An internet connection is required to open projects from the Overleaf library. remile reuses cached files where possible. Changes sync through Git and compile on your Mac. Independent edits merge automatically. If text overlaps, remile keeps the Overleaf text and saves your draft on this Mac. See [synchronisation](../overleaf-realtime.md).
 
 Review comments and suggestions use a separate web-session connection. Source updates, including a rejected suggestion's inverse edit, use Git. Git cannot guarantee preservation of server review metadata. Source status and review access remain independent.
 
 ## Library search
 
-Add PDF or Markdown folders to Library, then press Return to search. Update Index checks changed files. Refresh beside a folder rebuilds that folder. Index coverage shows unreadable files and pages without searchable text.
+Add PDF or Markdown folders to Library, then press Return to search. Use the Library or folder’s **…** menu to update its index. The folder menu also offers **Rebuild Index**. Choose **Review search coverage…** or **Index Status** to see failed files and pages without searchable text.
 
 Keyword results appear first. Optional Apple Intelligence refinement follows for questions. Offline and Manual modes keep search local. Use quotation marks for an exact phrase.
 
@@ -65,9 +65,10 @@ Keyword results appear first. Optional Apple Intelligence refinement follows for
 | Relevance | Group matching passages by document. |
 | Rank | Read matches in relevance order. |
 | Page arrows | Browse beyond the current 200 results. |
+| Search filters | Choose a folder, filename or format, or require every query word. |
 | Include bibliography matches | Search detected reference lists as well as the main text. |
 
-Sorting and filters apply to the current results page. Identical passages may be grouped, so a page can contain fewer than 200 matches. PDF preview and Ask stay beside the result. Narrow windows use Results and Preview tabs.
+Search filters apply before ranking and paging. The sort control changes the display of the current results page. Identical passages may be grouped, so a page can contain fewer than 200 matches. PDF preview and Ask stay beside the result. Narrow windows use Results and Preview tabs.
 
 Search recognises scientific spellings such as `H₂` / `H2` and `ε` / `epsilon`. Repeated PDF margins do not raise a page's relevance. Bibliography detection is conservative. Uncertain sections remain searchable, and exact phrases split across PDF line breaks may still be missed. Original documents are unchanged.
 
@@ -75,7 +76,7 @@ Search recognises scientific spellings such as `H₂` / `H2` and `ε` / `epsilon
 
 ## AI and local tools
 
-Apple Intelligence, ChatGPT and Manual share one provider selector. Ask works with PDFs, Markdown, LaTeX projects and search results. Proofreading and LaTeX suggestions present changes for review and support Undo. The eye control shows AI and CLI edits. See [AI and writing](../assistant.md) for connections, context and privacy, and [CLI](../cli.md) for local automation.
+Apple Intelligence, ChatGPT and Manual share one provider selector. Ask works with PDFs, Markdown, LaTeX projects and search results. Proofreading and LaTeX suggestions present changes for review and support Undo. The eye control shows edits applied through the remile CLI. See [AI and writing](../assistant.md) for connections, context and privacy, and [CLI](../cli.md) for local automation.
 
 Compilation uses temporary copies, which are cleared automatically when no longer needed. Editing history, search indexes, project copies and drafts are kept separately.
 

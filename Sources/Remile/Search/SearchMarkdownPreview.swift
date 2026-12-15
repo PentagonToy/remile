@@ -27,19 +27,27 @@ struct SearchMarkdownPreview: View {
     let revision: UUID
     let open: (URL) -> Void
     var citation: AssistantCitation? = nil
+    var resultNavigation: SearchResultNavigation? = nil
     @StateObject private var model = SearchMarkdownModel()
     @StateObject private var zoom = ReaderZoom(text: true)
     @Environment(\.colorScheme) private var colorScheme
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .top, spacing: 12) {
                     Text(hit.name).font(RemileType.heading).lineLimit(2).remileHelp(hit.name)
-                    Text(hit.location).font(RemileType.caption).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button("Open Markdown") { open(URL(fileURLWithPath: hit.path)) }.fixedSize()
                 }
-                Spacer()
+                HStack {
+                    Group {
+                        if let resultNavigation { resultNavigation.metadata(hit.location) }
+                        else { Text(hit.location).lineLimit(1) }
+                    }.font(RemileType.caption).foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    if let resultNavigation { resultNavigation }
+                }
                 ReaderZoomControls(zoom: zoom, text: true)
-                Button("Open Markdown") { open(URL(fileURLWithPath: hit.path)) }.fixedSize()
             }.padding(14).background(RemileStyle.editorBar)
             Divider()
             if let html = model.html { SearchMarkdownCanvas(html: html, section: hit.page, query: query, dark: colorScheme == .dark, citation: citation, zoom: zoom, wide: zoom.wide) }
@@ -100,7 +108,7 @@ struct SearchMarkdownCanvas: NSViewRepresentable {
               document.body.style.cssText='padding:32px 32px 80vh;max-width:\(readingWidth);margin:auto;background:\(paper);color:\(ink);font-size:15px;';
               let style=document.getElementById('search-theme');
               if(!style){style=document.createElement('style');style.id='search-theme';document.head.append(style);}
-              style.textContent='th{background:\(dark ? "#34414C" : "#E1D6C5");color:\(ink)}pre{background:\(dark ? "#1B242C" : "#E8DECF")}th,td{border-color:\(dark ? "#56616A" : "#B8ADA0")}';
+              style.textContent='\(RemileScrollbars.webStyle(dark: dark)) th{background:\(dark ? "#34414C" : "#E1D6C5");color:\(ink)}pre{background:\(dark ? "#1B242C" : "#E8DECF")}th,td{border-color:\(dark ? "#56616A" : "#B8ADA0")}';
             })()
             """, completionHandler: nil)
         }

@@ -153,7 +153,7 @@ Reference writes use the same transaction service as the native workspace:
 | --- | --- |
 | `reference collect --library UUID --source-file /path/document.pdf` | Save a PDF through the same deduplicating operation as Search |
 | `reference import --library UUID --source-file /path/records.bib` | Import BibTeX or a PDF into an explicit library or collection |
-| `reference recognise --id UUID --expected-revision UUID` | Fill missing metadata by DOI, arXiv ID or exact title through the running app. Preserves existing fields |
+| `reference recognise --id UUID --expected-revision UUID` | Fill missing metadata by DOI, arXiv ID, ISBN or title through the running app. Preserves existing fields |
 | `reference update --id UUID --expected-revision UUID --source-file /path/record.bib` | Replace metadata from one BibTeX entry, preserving the citation key and an omitted abstract |
 | `reference attach --id UUID --expected-revision UUID --source-file /path/paper.pdf` | Attach a managed PDF |
 | `reference detach --id UUID --expected-revision UUID --attachment UUID` | Remove an attachment link. Shared bytes remain until unused-file cleanup |
@@ -279,19 +279,7 @@ Reference list summaries include publication/type and a summaryTruncated flag. L
 
 `remile reference suggest --library UUID --query text --limit 8` uses the editor's citation matcher. Search keys, titles, authors and stored abstracts. Add `--context "sentence before the citation"` to rank by local topic overlap. Use `--libraries UUID,UUID` instead of `--library UUID` to search several libraries or collections together. This read-only command uses that selection, without an active editor or project bibliography. Context is limited to 1,200 UTF-16 units.
 
-With useful context, each suggestion includes a `relevance` object:
-
-| Field | Meaning |
-| --- | --- |
-| `label` | Topic match, Limited overlap or No clear match. [Label guide](reference.md#read-citation-hints) |
-| `basis` | Title only, or Title and abstract. |
-| `purposes` | Overlapping English cue groups: `background`, `foundation`, `method`, `comparison` or `unclear`. |
-| `matchedTerms` | Normalised terms shared by the sentence and source text. Numeric tokens retain a `#` prefix. |
-| `excerpt` | A bounded excerpt from the stored abstract, or an empty string. |
-| `note` | A short reminder about source checks. |
-| `verified` | Always `false`. Retrieval does not establish support for a claim. |
-
-Without enough useful context, `relevance` is omitted. Pass a returned ID to `reference citation` for the citation and BibTeX payload. Suggestions never modify the library or manuscript.
+Suggestions include the reference ID, revision, citation key, title, contributors and year. Pass a returned ID to `reference citation` for the citation and BibTeX payload. Suggestions never modify the library or manuscript.
 
 ### Read a reference source
 

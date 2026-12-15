@@ -9,7 +9,14 @@ import AppKit
         let language: String
         let dictionary: String
     }
-    struct Issue: Identifiable { let range: NSRange; let message: String; var replacement: String?; var alternatives: [String] = []; var id: Int { range.location } }
+    struct Issue: Identifiable {
+        let range: NSRange
+        let message: String
+        var replacement: String?
+        var alternatives: [String] = []
+        var id: Int { range.location }
+        var isSpelling: Bool { message == "Spelling" }
+    }
     @Published var issues: [Issue] = []
     @Published var checking = false
     @Published var presented = false
@@ -20,8 +27,8 @@ import AppKit
     func check(_ source: String, enabled: Bool, language: String, editor: MarkdownEditorController) async {
         dismissSuggestion()
         let token = UUID(); generation = token; self.source = source
-        issues = []; editor.writingRanges = []; checking = enabled
-        guard enabled, !source.isEmpty else { checking = false; editor.writingRanges = []; return }
+        issues = []; editor.writingIssues = []; checking = enabled
+        guard enabled, !source.isEmpty else { checking = false; return }
         do { try await Task.sleep(for: .milliseconds(850)) } catch { return }
         guard !Task.isCancelled else { return }
         let excluded = EditorSpellcheck.excluded(source), masked = NSMutableString(string: source)
@@ -57,7 +64,7 @@ import AppKit
                 }
                 var seen = Set<Int>()
                 self.issues = Array(issues.sorted { $0.range.location < $1.range.location }.filter { seen.insert($0.range.location).inserted }.prefix(100))
-                self.checking = false; editor.writingRanges = self.issues.map(\.range)
+                self.checking = false; editor.writingIssues = self.issues
             }
         }
     }
@@ -78,7 +85,7 @@ import AppKit
         let setting = UserDefaults.standard.string(forKey: "editor.language") ?? "Automatic"
         let language = setting == "Automatic" ? nil : setting
         let checker = NSSpellChecker.shared, tag = view.spellCheckerDocumentTag
-        let flagged = self.source == expected ? issues.first { $0.range == range && $0.message == "Spelling" } : nil
+        let flagged = self.source == expected ? issues.first { $0.range == range && $0.isSpelling } : nil
         let choices: [String]
         if let flagged {
             choices = flagged.alternatives

@@ -155,12 +155,63 @@ final class ReferenceLinkTests: XCTestCase {
         for _ in 0..<100 where model.busy { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertEqual(model.notice, "Import complete")
         model.query = "Combustion"
-        XCTAssertEqual(model.items.count, 2)
+        XCTAssertEqual(model.items.map(\.title), ["Combustion one", "Combustion two"])
+        model.sort(by: .title)
+        model.query = "Comb"
+        XCTAssertEqual(model.items.map(\.title), ["Combustion two", "Combustion one"])
         model.selectLibrary(other.id)
         XCTAssertEqual(model.items.count, 1)
         model.selectLibrary(ReferenceLibrary.allID)
         model.query = "Discarded"
         XCTAssertTrue(model.items.isEmpty)
+    }
+    @MainActor func testImportFeedbackGuidesToAnAvailableLibraryAndReportsTheRetry() async throws {
+        let destination = try repository.addLibrary("Papers")
+        try repository.deleteLibrary(ReferenceLibrary.primaryID)
+        let file = folder.appendingPathComponent("references.bib")
+        try "@article{example, title={A test paper}, author={Ada Example}, year={2026}}".write(to: file, atomically: true, encoding: .utf8)
+        let model = ReferenceModel(repository: repository)
+        model.load()
+        for _ in 0..<100 where model.busy { try await Task.sleep(for: .milliseconds(10)) }
+
+        func importFiles(_ urls: [URL]) async -> Bool {
+            await withCheckedContinuation { continuation in
+                model.importFiles(urls) { continuation.resume(returning: $0) }
+            }
+        }
+
+        var blocked: Bool?
+        model.importFiles([file]) { blocked = $0 }
+        XCTAssertEqual(blocked, false)
+        XCTAssertFalse(model.busy)
+        XCTAssertNil(model.error)
+        XCTAssertEqual(model.importNotice?.kind, .destinationRequired)
+        model.selectLibrary(ReferenceLibrary.allID)
+        XCTAssertEqual(model.importNotice?.kind, .destinationRequired)
+        model.selectLibrary(destination.id)
+        XCTAssertNil(model.importNotice)
+
+        let imported = await importFiles([file])
+        XCTAssertTrue(imported)
+        XCTAssertEqual(model.importNotice?.kind, .success)
+        XCTAssertEqual(model.importNotice?.message, "1 reference added")
+        XCTAssertEqual(model.items.first?.library, destination.id)
+
+        let record = try XCTUnwrap(model.items.first)
+        model.selectLibrary(ReferenceLibrary.allID)
+        let attachment = try pdf()
+        let attached = await withCheckedContinuation { continuation in
+            model.importFiles([attachment], target: record) { continuation.resume(returning: $0) }
+        }
+        XCTAssertTrue(attached)
+        XCTAssertEqual(model.items.first?.library, destination.id)
+        XCTAssertEqual(model.items.first?.attachments.count, 1)
+
+        model.selectLibrary(destination.id)
+        let invalid = await importFiles([])
+        XCTAssertFalse(invalid)
+        XCTAssertNil(model.importNotice)
+        XCTAssertEqual(model.error, "Choose up to 100 PDF or BibTeX files.")
     }
     func testMergingNativeDuplicatesRetainsTheRemarkableConnection() throws {
         let records = try repository.add([

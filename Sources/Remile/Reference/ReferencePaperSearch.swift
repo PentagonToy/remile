@@ -22,6 +22,8 @@ struct ReferencePaperSearch: View {
         @Published var pdfMessage: String?
         @Published var submittedLink: URL?
         @Published var publisher: ReferencePublisherSource?
+        var submittedQuery: String?
+        var searchID = UUID()
         var searchTask: Task<Void, Never>?
         var pdfTask: Task<Void, Never>?
         var addTask: Task<Void, Never>?
@@ -37,7 +39,7 @@ struct ReferencePaperSearch: View {
         !state.loading && !state.findingPDF && state.pdfs.isEmpty && (chosen != nil || state.submittedLink != nil)
     }
     private var canAddCitationOnly: Bool {
-        target == nil && chosen != nil && !state.loading && !state.findingPDF
+        target == nil && chosen != nil && !state.loading
     }
     private var primaryActionTitle: String {
         if state.adding { return "Adding…" }
@@ -76,13 +78,15 @@ struct ReferencePaperSearch: View {
     }
 
     private var lookup: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        let query = state.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let waitingForQuery = state.loading && state.submittedQuery == query
+        return VStack(alignment: .leading, spacing: 16) {
             Text("Find a paper").font(.title2.weight(.semibold))
             if let target { Text("Attach to: " + target.displayTitle).font(RemileType.caption).foregroundStyle(.secondary).lineLimit(2) }
             HStack {
                 TextField("DOI, title or link", text: $state.query).textFieldStyle(.roundedBorder)
                     .focused($queryFocused).onSubmit { search() }
-                Button(state.loading ? "Searching…" : "Search", action: search).disabled(state.loading || state.adding || state.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button(waitingForQuery ? "Searching…" : "Search", action: search).disabled(waitingForQuery || state.adding || query.isEmpty)
             }
             if state.loading { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
             else if state.searched && state.papers.isEmpty {
@@ -118,7 +122,7 @@ struct ReferencePaperSearch: View {
             HStack {
                 Button("Cancel") { state.searchTask?.cancel(); state.pdfTask?.cancel(); state.addTask?.cancel(); dismiss() }.keyboardShortcut(.cancelAction).disabled(model.busy)
                 Spacer()
-                if canAddCitationOnly || (canChoosePDF && browserSource != nil) {
+                if (canChoosePDF && (canAddCitationOnly || browserSource != nil)) || (canAddCitationOnly && !state.pdfs.isEmpty) {
                     Menu {
                         if canChoosePDF, canAddCitationOnly, let publisher = publisherSource, !network.offline {
                             Button("Get PDF") { state.publisher = publisher }
@@ -158,12 +162,15 @@ struct ReferencePaperSearch: View {
     }
     private func search() {
         let query = state.query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !state.loading, !state.adding, !query.isEmpty else { return }
+        guard !state.adding, !query.isEmpty, !state.loading || state.submittedQuery != query else { return }
+        state.searchTask?.cancel()
+        let searchID = UUID()
+        state.searchID = searchID; state.submittedQuery = query
         queryFocused = false
         state.pdfTask?.cancel(); state.pdfs = []; state.fetched = nil; state.selected = nil; state.error = nil; state.loading = true; state.searched = true; state.papers = []
         state.submittedLink = nil; state.findingPDF = false; state.pdfMessage = nil
         state.searchTask = Task { @MainActor in
-            defer { state.loading = false }
+            defer { if state.searchID == searchID { state.loading = false } }
             do {
                 if let scheme = URLComponents(string: query)?.scheme?.lowercased(), ["https", "http", "file"].contains(scheme),
                    !ReferenceDuplicates.normaliseDOI(query).hasPrefix("10.") {
@@ -199,10 +206,21 @@ struct ReferencePaperSearch: View {
     private func findPDF(_ paper: ReferencePaperLookup.Paper, startingAt url: URL? = nil) {
         state.pdfTask?.cancel(); state.pdfs = []; state.fetched = nil; state.pdfMessage = nil; state.findingPDF = true
         let open = RemileWindows.shared.models.compactMap { $0.reader.url } + RemileWindows.shared.models.compactMap { $0.selectedHit.map { URL(fileURLWithPath: $0.path) } }
-        let known = model.records.filter { $0.trashed == nil && ReferencePaperLookup.matches(paper.record, fields: $0.fields) }.flatMap(\.attachments).map { model.repository.attachmentURL($0) }
+        let records = model.records, repository = model.repository
         state.pdfTask = Task { @MainActor in
             do {
-                let local = try await Task.detached { try ReferencePaperLookup.localPDFs(for: paper.record, candidates: Array((open + known).prefix(20))) }.value
+                let work = Task.detached(priority: .userInitiated) {
+                    var candidates = Array(open.prefix(20))
+                    for record in records {
+                        if candidates.count == 20 { break }
+                        try Task.checkCancellation()
+                        guard record.trashed == nil, !record.attachments.isEmpty,
+                              ReferencePaperLookup.matches(paper.record, fields: record.fields) else { continue }
+                        candidates += record.attachments.prefix(20 - candidates.count).map(repository.attachmentURL)
+                    }
+                    return try ReferencePaperLookup.localPDFs(for: paper.record, candidates: candidates)
+                }
+                let local = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
                 try Task.checkCancellation()
                 guard state.selected == paper.id else { return }
                 if !local.isEmpty {
@@ -221,10 +239,15 @@ struct ReferencePaperSearch: View {
         }
     }
     private func chooseLocalPDF() {
+        guard model.importDestination(target: target) != nil else {
+            state.error = ReferenceModel.importDestinationMessage
+            return
+        }
         guard let paper = chosen else { model.chooseFiles(target: target); dismiss(); return }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.pdf]
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        state.pdfTask?.cancel()
         state.pdfMessage = nil; state.findingPDF = true
         state.pdfTask = Task { @MainActor in
             do {
@@ -242,7 +265,12 @@ struct ReferencePaperSearch: View {
 
     private func add(includePDF: Bool) {
         guard let paper = chosen, !state.adding, !includePDF || !state.pdfs.isEmpty else { return }
+        guard let library = model.importDestination(target: target) else {
+            state.error = ReferenceModel.importDestinationMessage
+            return
+        }
         state.adding = true; state.error = nil
+        if !includePDF { state.pdfTask?.cancel(); state.findingPDF = false }
         let urls = includePDF ? state.pdfs : []
         let fetched = includePDF ? state.fetched : nil
         state.addTask = Task { @MainActor in
@@ -256,7 +284,7 @@ struct ReferencePaperSearch: View {
                 if let target {
                     guard let pdf else { throw ReferenceFailure("Choose a PDF before attaching it.") }
                     model.attachFetched(pdf, to: target, completion: { dismiss() }, failure: { state.adding = false })
-                } else { model.addFetched(paper.record, pdf: pdf, completion: { dismiss() }, failure: { state.adding = false }) }
+                } else { model.addFetched(paper.record, pdf: pdf, libraryID: library, completion: { dismiss() }, failure: { state.adding = false }) }
             } catch {
                 if !Task.isCancelled { state.error = error.localizedDescription; state.adding = false }
             }

@@ -177,7 +177,12 @@ struct ReferenceCleanupReview: View {
             if state.loaded { state.duplicateIncluded.formIntersection(duplicateIDs) }
             else { state.duplicateIncluded = duplicateIDs }
             if state.loaded { state.included.formIntersection(ids) }
-            else { state.included = ids; if targets == nil && changes.isEmpty && !duplicateGroups.isEmpty { state.tab = 1 } }
+            else {
+                let review = Set(changes.filter(\.requiresReview).map(\.id))
+                state.included = ids.subtracting(review)
+                state.expanded.formUnion(review)
+                if targets == nil && changes.isEmpty && !duplicateGroups.isEmpty { state.tab = 1 }
+            }
             state.loaded = true
         } catch is CancellationError { }
         catch { state.error = error.localizedDescription }

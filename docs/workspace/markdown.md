@@ -12,7 +12,7 @@ Source line numbers are on by default. Change **Settings → Advanced → Markdo
 
 ## Add a little structure
 
-The Format tools insert headings, links, lists, maths, code and tables. In a narrow window, open **More** for Format, Find and Zoom. Pasting cells from a spreadsheet creates a table. In a pipe table, Tab and Shift+Tab move between cells. Return moves down a row and adds a row when you reach the end.
+The Format tools insert headings, links, lists, maths and code. In a narrow window, open **More** for Format, Find and Zoom. Pasting cells from a spreadsheet creates a table. In a pipe table, Tab and Shift+Tab move between cells. Return moves down a row and adds a row when you reach the end.
 
 Paste maths from ChatGPT or another editor to convert `\(…\)` to `$…$` and `\[…\]` to `$$…$$`. Code examples and existing dollar delimiters stay as written. Undo removes the paste in one step.
 
@@ -44,7 +44,7 @@ Use Outline to move between headings. Opening or closing it keeps the editor and
 | <img class="remile-guide-symbol" src="../../others/symbols/guide/left.svg" alt="" width="24" height="24"> **Show in source** | Find the preview selection in the source. |
 | <img class="remile-guide-symbol" src="../../others/symbols/guide/right.svg" alt="" width="24" height="24"> **Show in preview** | Find the source position in the formatted page. |
 | <img class="remile-guide-symbol" src="../../others/symbols/guide/books.svg" alt="" width="24" height="24"> **Reference** | Find and insert a citation. |
-| <img class="remile-guide-symbol" src="../../others/symbols/guide/eye.svg" alt="" width="24" height="24"> **Review edits** | Show or hide AI and CLI edits. |
+| <img class="remile-guide-symbol" src="../../others/symbols/guide/eye.svg" alt="" width="24" height="24"> **Review edits** | Show or hide edits applied through the remile CLI. |
 | <img class="remile-guide-symbol" src="../../others/symbols/guide/chat.svg" alt="" width="24" height="24"> **Ask** | Ask about the document. |
 | <img class="remile-guide-symbol" src="../../others/symbols/guide/more.svg" alt="" width="24" height="24"> **More** | Secondary tools and Markdown settings. |
 

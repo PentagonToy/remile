@@ -25,7 +25,7 @@ Task { @MainActor in
         let root = URL(fileURLWithPath: CommandLine.arguments[1]).appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try Data("\\documentclass{article}\n\\begin{document}\n\\cite{k\n\\end{document}".utf8).write(to: root.appendingPathComponent("main.tex"))
-        let existing = "@article{known, title={Existing evidence}, year={2025}, abstract={Spectral {Galerkin} advection and stability}}\n"
+        let existing = "@article{known, title={Existing evidence}, author={Key, Earlier}, year={2025}, journal={Computational Methods}, abstract={Spectral {Galerkin} advection and stability}}\n"
         try Data(existing.utf8).write(to: root.appendingPathComponent("existing.bib"))
         let repository = ReferenceRepository(root: root.appendingPathComponent("catalogue"))
         let record = try repository.add([ReferenceRecord(key: "keyExample", fields: ["title": "A synthetic source", "author": "Key, Example", "year": "2026", "abstract": "Wall stress and turbulence closure learning."])])[0]
@@ -44,13 +44,17 @@ Task { @MainActor in
         view.setSelectedRange(NSRange(location: caret, length: 0)); window.makeFirstResponder(view)
         guard let completion = await session.completion(source: view.string, selection: view.selectedRange(), buffers: project.buffers) else { fatalError("No citation completion") }
         guard let libraryIndex = completion.items.firstIndex(where: { $0.referenceID == record.id }) else { fatalError("Chosen library is unreachable") }
-        precondition(completion.items.first?.label == "known", "Citation rows show only the key")
-        precondition(completion.items.first?.detail?.contains("Existing evidence") == true, "Selected citation retains readable metadata")
+        precondition(completion.items.first?.label == "Existing evidence", "Citation rows show the paper title")
+        precondition(completion.items.first?.citation?.key == "known", "Selected citation discloses its key")
+        precondition(completion.items.first?.citation?.metadata.contains("2025") == true &&
+                     completion.items.first?.citation?.metadata.contains("Earlier") == true, "Authors and year appear on the row")
+        precondition(completion.items.first?.citation?.source == "Computational Methods · Project", "Selected citation shows its publication and origin")
+        precondition(completion.items.first?.citation?.appends == false, "The first citation does not show the add symbol")
         precondition(completion.items.first?.referenceID == nil, "Existing project bibliography is suggested first")
         for (query, key) in [("galerkin", "known"), ("synthetic source", record.citationKey), ("closure learning", record.citationKey), ("synthetic turbulence", record.citationKey)] {
             let source = "\\cite{" + query
             let result = await session.completion(source: source, selection: NSRange(location: source.utf16.count, length: 0), buffers: project.buffers)
-            precondition(result?.items.contains { $0.label == key && $0.insertion == key + "}" } == true, "Project/library title and abstract queries insert only a citation key")
+            precondition(result?.items.contains { $0.citation?.key == key && $0.insertion == key + "}" } == true, "Project/library title and abstract queries insert only a citation key")
         }
         for _ in 0..<12 { _ = await session.completion(source: view.string, selection: view.selectedRange(), buffers: project.buffers) }
         precondition(session.libraryLoads == 1 && session.bibliographyPreparations == 1, "Typing reuses prepared catalogue and bibliography")
@@ -74,7 +78,13 @@ Task { @MainActor in
         let nextSlot = view.selectedRange()
         precondition((closedCitation as NSString).character(at: nextSlot.location) == 125, "Selecting a key keeps the caret inside the citation")
         let next = await session.completion(source: closedCitation, selection: nextSlot, buffers: project.buffers, appending: true)
-        precondition(next?.items.map(\.label) == [", known"], "Continuation offers the comma and only uncited keys")
+        precondition(next?.items.map(\.label) == ["Existing evidence"] && next?.items.first?.citation?.appends == true,
+                     "Continuation shows an add symbol and only uncited titles")
+        precondition(next?.items.first?.insertion == ", known}", "Continuation inserts a comma independently of the visible title")
+        let typedComma = "\\cite{" + record.citationKey + ", k}"
+        let manual = await session.completion(source: typedComma, selection: NSRange(location: typedComma.utf16.count - 1, length: 0), buffers: project.buffers)
+        precondition(manual?.items.first?.citation?.appends == true && manual?.items.first?.insertion == "known}",
+                     "Typing the comma manually still shows the add symbol and does not insert a second comma")
         panel.show(in: view, tex: true, custom: next, prepare: { try session.prepare($0, project: project) })
         undo.beginUndoGrouping()
         precondition(panel.key(event), "Return appends the next citation")

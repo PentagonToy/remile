@@ -16,6 +16,8 @@ Pages shows larger previews with their numbers underneath. The outlined page is 
 
 With the PDF focused, Left and Right move between pages. Up and Down keep normal continuous scrolling. Arrow keys inside an editable field keep their usual editing behaviour.
 
+Press **⌘F** to find text. Press Return to start the search immediately or move to the next match. Use **⌘G** and **⇧⌘G** to move between matches from the reader.
+
 ## Mark what matters
 
 Choose a highlight, note or drawing tool. Save writes changes to the open file. Undo lets you revisit an edit.

@@ -11,6 +11,7 @@ final class TeXMathPreviewState: ObservableObject {
     }
 
     @Published private(set) var content: Content?
+    var overlaySize: CGSize = .zero
     private var lastFormula: TeXMathEditing.Formula?
     private var lastDocument: String?
     private var task: Task<Void, Never>?
@@ -25,11 +26,11 @@ final class TeXMathPreviewState: ObservableObject {
             }
             let source = view.string, selection = view.selectedRange()
             let previous = self.lastDocument == document ? self.lastFormula : nil
-            let scan = Task.detached(priority: .userInitiated) {
-                let formula = TeXMathEditing.formula(source, selection: selection)
-                guard let formula, formula != previous, !Task.isCancelled else { return (formula, nil as String?) }
-                let markup = try? MathMarkup.render(formula.source, display: formula.display,
-                                                    highlightOffset: formula.highlightOffset)
+            let scan = Task.detached(priority: .userInitiated) { () -> (TeXMathEditing.Formula?, String?) in
+                guard var formula = TeXMathEditing.formula(source, selection: selection) else { return (nil, nil) }
+                formula.highlightOffset = nil
+                guard formula != previous, !Task.isCancelled else { return (formula, nil) }
+                let markup = try? MathMarkup.render(formula.source, display: formula.display)
                 return (formula, markup)
             }
             let (formula, markup) = await withTaskCancellationHandler {
@@ -56,6 +57,7 @@ final class TeXMathPreviewState: ObservableObject {
         task = nil
         lastFormula = nil
         lastDocument = nil
+        overlaySize = .zero
         if content != nil { content = nil }
     }
 }
@@ -64,40 +66,73 @@ struct TeXMathPreviewStrip: View {
     @ObservedObject var state: TeXMathPreviewState
     let document: String
     let paper: Bool
+    let lineNumbers: Bool
     let availableHeight: CGFloat
+    let revealCaret: () -> Void
     @Environment(\.colorScheme) private var scheme
-    @State private var fittedHeight: CGFloat = 0
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayScale) private var displayScale
+
+    private static let cardWidth: CGFloat = 460
+    private static let cardHeight: CGFloat = 120
     private static let minimumHeight: CGFloat = 44
     private static let previewShare: CGFloat = 0.45
+    static let bottomInset: CGFloat = 10
 
     var body: some View {
         if let content = state.content, content.document == document {
             let maximumHeight = floor(availableHeight * Self.previewShare)
-            TeXMathWebView(markup: content.markup, dark: !paper && scheme == .dark, fittedHeight: $fittedHeight)
-                .frame(height: max(Self.minimumHeight, min(fittedHeight, maximumHeight)))
-                .opacity(content.updating ? 0.45 : 1)
-                .accessibilityLabel(content.updating ? "Previous equation preview" : "Equation preview")
+            let height = max(Self.minimumHeight, min(Self.cardHeight, maximumHeight))
+            let dark = !paper && scheme == .dark
+            GeometryReader { geometry in
+                let width = min(Self.cardWidth, max(0, geometry.size.width - 24))
+                card(content, dark: dark)
+                    .frame(width: width, height: height)
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                        state.overlaySize = size
+                        if state.content?.document == document { revealCaret() }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .padding(.leading, lineNumbers ? EditorLineRuler.gutterWidth : 0)
+            .frame(height: height)
+            .padding(.bottom, Self.bottomInset)
+            .onDisappear { state.overlaySize = .zero }
         }
+    }
+
+    private func card(_ content: TeXMathPreviewState.Content, dark: Bool) -> some View {
+        let background = dark ? RemileStyle.slate : RemileStyle.paper
+        let shape = RoundedRectangle(cornerRadius: RemileRadius.card)
+        return TeXMathWebView(markup: content.markup, dark: dark, background: background)
+            .opacity(content.updating ? 0.45 : 1)
+            .background(Color(nsColor: background), in: shape)
+            .clipShape(shape)
+            .overlay {
+                if contrast == .increased {
+                    shape.strokeBorder(RemileStyle.divider(contrast), lineWidth: 1 / max(1, displayScale))
+                }
+            }
+            .shadow(color: .black.opacity(dark ? 0.20 : 0.12), radius: 11, y: 4)
+            .accessibilityLabel(content.updating ? "Previous equation preview" : "Equation preview")
     }
 }
 
 private struct TeXMathWebView: NSViewRepresentable {
     let markup: String
     let dark: Bool
-    @Binding var fittedHeight: CGFloat
+    let background: NSColor
 
-    final class Coordinator: NSObject, WKScriptMessageHandler {
+    final class Coordinator: NSObject, WKNavigationDelegate {
         var markup: String?
         var dark = false
-        var revision = ""
-        var fittedHeight: Binding<CGFloat>?
+        var background: NSColor?
+        var navigation: WKNavigation?
 
-        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard message.frameInfo.isMainFrame, let size = message.body as? [String: Any],
-                  size["revision"] as? String == revision, let measured = size["height"] as? Double,
-                  measured.isFinite else { return }
-            let value = CGFloat(ceil(measured))
-            if fittedHeight?.wrappedValue != value { fittedHeight?.wrappedValue = value }
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            guard let navigation, navigation === self.navigation else { return }
+            self.navigation = nil
+            webView.alphaValue = 1
         }
     }
 
@@ -107,70 +142,60 @@ private struct TeXMathWebView: NSViewRepresentable {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
-        let world = WKContentWorld.defaultClient
-        configuration.userContentController.add(context.coordinator, contentWorld: world, name: "equationSize")
         configuration.userContentController.addUserScript(WKUserScript(source: """
+        const viewport = document.getElementById('viewport');
+        const frame = document.getElementById('equation');
         const equation = document.querySelector('math');
         if (equation) {
-            const inset = 12;
-            let naturalSize;
-            let reportedHeight;
+            const inset = 14;
+            const { width, height } = equation.getBoundingClientRect();
             const fit = () => {
-                const width = innerWidth - 2 * inset;
-                const height = innerHeight - 2 * inset;
-                if (width <= 0 || height <= 0) return;
-                if (!naturalSize) {
-                    const size = equation.getBoundingClientRect();
-                    if (!size.width || !size.height) return;
-                    naturalSize = size;
-                }
-                const widthScale = Math.min(1, width / naturalSize.width);
-                const fittedHeight = Math.ceil(naturalSize.height * widthScale + 2 * inset);
-                const scale = Math.min(widthScale, height / naturalSize.height);
-                equation.style.transform = `translate(-50%, -50%) scale(${scale})`;
-                if (fittedHeight === reportedHeight) return;
-                reportedHeight = fittedHeight;
-                window.webkit.messageHandlers.equationSize.postMessage({
-                    revision: document.body.dataset.revision, height: fittedHeight
-                });
+                if (!width || !height) return;
+                const scale = Math.max(0.8, Math.min(1, (viewport.clientWidth - 2 * inset) / width,
+                                                         (viewport.clientHeight - 2 * inset) / height));
+                frame.style.width = `${Math.ceil(width * scale)}px`;
+                frame.style.height = `${Math.ceil(height * scale)}px`;
+                equation.style.transform = `scale(${scale})`;
             };
             addEventListener('resize', fit);
             fit();
         }
-        """, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: world))
-        let web = WKWebView(frame: .zero, configuration: configuration)
+        """, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+        let web = PreviewWebView(frame: .zero, configuration: configuration)
+        web.navigationDelegate = context.coordinator
+        web.alphaValue = 0
         web.setAccessibilityLabel("Equation preview")
         return web
     }
 
     func updateNSView(_ web: WKWebView, context: Context) {
         let coordinator = context.coordinator
-        coordinator.fittedHeight = $fittedHeight
-        guard coordinator.markup != markup || coordinator.dark != dark else { return }
+        guard coordinator.markup != markup || coordinator.dark != dark || coordinator.background != background else { return }
         coordinator.markup = markup
         coordinator.dark = dark
-        let revision = UUID().uuidString
-        coordinator.revision = revision
-        let background = RemileStyle.canvas(dark: dark)
+        coordinator.background = background
         let ink = RemileStyle.text(dark: dark)
         let html = """
         <!doctype html><meta charset="utf-8">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
         <style>
-        html, body { overflow: hidden; }
-        body { margin: 0; min-height: 100vh;
-               background: \(Self.css(background)); color: \(Self.css(ink)); }
-        math { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
-               font-size: 22px; width: max-content; margin: 0; }
-        .active-equation-row > mtd { background: rgba(146, 107, 50, 0.19); }
-        </style><body data-revision="\(revision)">\(markup)</body>
+        \(RemileScrollbars.webStyle(dark: dark))
+        :root { color-scheme: \(dark ? "dark" : "light"); }
+        body { margin: 0; background: \(Self.css(background)); color: \(Self.css(ink)); }
+        #viewport { position: fixed; inset: 0; overflow: auto; }
+        #stage { box-sizing: border-box; display: grid; place-items: center;
+                 min-width: 100%; min-height: 100%; width: max-content; padding: 14px; }
+        #equation { position: relative; overflow: clip; }
+        math { position: absolute; inset: 0 auto auto 0; transform-origin: top left;
+               font-size: 23px; width: max-content; margin: 0; }
+        </style><div id="viewport"><div id="stage"><div id="equation">\(markup)</div></div></div>
         """
         web.underPageBackgroundColor = background
-        web.loadHTMLString(html, baseURL: nil)
+        coordinator.navigation = web.loadHTMLString(html, baseURL: nil)
     }
 
-    static func dismantleNSView(_ web: WKWebView, coordinator: Coordinator) {
-        web.configuration.userContentController.removeScriptMessageHandler(forName: "equationSize", contentWorld: .defaultClient)
+    private final class PreviewWebView: WKWebView {
+        override var acceptsFirstResponder: Bool { false }
     }
 
     private static func css(_ colour: NSColor) -> String {

@@ -1,11 +1,9 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="others/brand/banners/remile_banner_dark.svg">
-  <img src="others/brand/banners/remile_banner_light.svg" alt="remile." width="960">
+  <img src="others/brand/banners/remile_banner_light.svg" alt="remile. Across time, a few words find you here." width="960">
 </picture>
 
 # remile.
-
-> Across time, a few words find you here.
 
 A local workspace for PDF, Markdown and LaTeX documents.
 

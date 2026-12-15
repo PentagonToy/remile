@@ -5,7 +5,7 @@ struct RemileBrandCard: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        if visible, let image = RemileArtwork.image("banner", dark: scheme == .dark) {
+        if visible, let image = RemileArtwork.image("sidebar-banner", dark: scheme == .dark) {
             Image(nsImage: image).resizable().scaledToFit().accessibilityHidden(true)
                 .frame(maxWidth: 288)
                 .frame(maxWidth: .infinity)
@@ -15,10 +15,11 @@ struct RemileBrandCard: View {
 
 struct EditorSidebarFooter: View {
     let title: String
+    var showsArtwork = true
     let action: () -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            RemileBrandCard()
+            if showsArtwork { RemileBrandCard() }
             Button(action: action) {
                 SymbolLabel(title, systemImage: "gearshape").font(RemileType.callout).frame(maxWidth: .infinity, alignment: .leading)
             }.buttonStyle(RemileToolStyle())

@@ -70,6 +70,8 @@ enum EditorFindEngine {
     private var task: Task<Void, Never>?
     private var generation = UUID()
     private var result: EditorFindEngine.Result?
+    private var waitingToStart = false
+    private var pendingSteps = 0
     var countLabel: String { busy ? "Searching…" : truncated ? "20,000+" : count == 0 ? "0 matches" : "\(current + 1) / \(count)" }
     var canReplace: Bool { !busy && result?.source == view?.string && count > 0 && view?.isEditable == true && view?.hasMarkedText() == false }
     func perform(_ action: NSTextFinder.Action) {
@@ -79,7 +81,7 @@ enum EditorFindEngine {
         case .showFindInterface, .showReplaceInterface:
             visible = true
             showsReplace = action == .showReplaceInterface || showsReplace
-            layoutChanged?(); focus = UUID(); schedule()
+            layoutChanged?(); focus = UUID(); schedule(immediate: true)
         case .nextMatch: move(1)
         case .previousMatch: move(-1)
         case .setSearchString:
@@ -94,34 +96,56 @@ enum EditorFindEngine {
     }
     func close() {
         task?.cancel(); task = nil; generation = UUID()
+        waitingToStart = false; pendingSteps = 0
         visible = false; busy = false; result = nil; count = 0; current = -1; error = nil
         layoutChanged?()
         if let view { view.window?.makeFirstResponder(view) }
     }
-    func sourceChanged() { if visible { schedule() } }
+    func sourceChanged() { if visible { schedule(revealMatch: false) } }
     func toggleReplace() { showsReplace.toggle(); layoutChanged?() }
-    private func schedule() {
+    private func schedule(immediate: Bool = false, pendingSteps: Int = 0, revealMatch: Bool = true) {
         task?.cancel(); generation = UUID(); result = nil; error = nil; count = 0; current = -1; truncated = false
+        waitingToStart = false
+        self.pendingSteps = pendingSteps
         guard visible, let view, !query.isEmpty else { busy = false; return }
-        busy = true
+        busy = true; waitingToStart = !immediate
         let source = view.string, query = query, options = options, generation = generation
+        let selection = view.selectedRanges
+        let editorWasFocused = view.window?.firstResponder === view
         task = Task { @MainActor [weak self] in
-            do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+            if !immediate { do { try await Task.sleep(for: .milliseconds(120)) } catch { return } }
+            guard !Task.isCancelled, self?.generation == generation else { return }
+            self?.waitingToStart = false
             let work = Task.detached(priority: .userInitiated) { EditorFindEngine.search(source, query: query, options: options) }
             let result = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
-            guard let self, !Task.isCancelled, self.generation == generation, self.view?.string == source else { return }
+            guard let self, !Task.isCancelled, self.generation == generation, let view = self.view, view.string == source else { return }
             self.busy = false; self.result = result; self.error = result.error; self.count = result.matches.count; self.truncated = result.truncated
-            let caret = self.view?.selectedRange().location ?? 0
-            self.current = result.matches.firstIndex(where: { $0.range.location >= caret }) ?? (result.matches.isEmpty ? -1 : 0)
-            self.reveal()
+            let caret = view.selectedRange().location
+            let first = result.matches.firstIndex(where: { $0.range.location >= caret }) ?? 0
+            let n = result.matches.count
+            let steps = self.pendingSteps
+            let offset = steps > 0 ? steps - 1 : steps
+            self.pendingSteps = 0
+            self.current = n == 0 ? -1 : ((first + offset % n) % n + n) % n
+            // A search finishing in the background must not steal an editing selection.
+            let editingResumed = view.window?.firstResponder === view && !editorWasFocused
+            if steps != 0 || (revealMatch && !editingResumed && view.selectedRanges == selection) {
+                self.reveal()
+            }
         }
     }
     func move(_ offset: Int) {
+        if busy, result == nil, !query.isEmpty {
+            pendingSteps += offset
+            if waitingToStart { schedule(immediate: true, pendingSteps: pendingSteps) }
+            return
+        }
         guard !busy, let result, result.source == view?.string, count > 0 else { return }
         current = (current + offset + count) % count; reveal()
     }
     private func reveal() {
-        guard let result, result.matches.indices.contains(current), let view, view.string == result.source else { return }
+        guard let result, result.matches.indices.contains(current), let view, view.string == result.source,
+              !view.hasMarkedText() else { return }
         let range = result.matches[current].range
         view.setSelectedRange(range); view.scrollRangeToVisible(range)
     }
@@ -153,7 +177,7 @@ enum EditorFindEngine {
         view.window?.makeFirstResponder(view)
         view.breakUndoCoalescing(); view.insertText(text, replacementRange: range)
         view.undoManager?.setActionName(all ? "Replace All" : "Replace"); view.breakUndoCoalescing()
-        sourceChanged()
+        if visible { schedule() }
     }
 }
 

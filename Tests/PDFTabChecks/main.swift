@@ -20,9 +20,12 @@ actor LibraryIndex { static let shared = LibraryIndex() }
     func setPDFTabVisible(_ visible: Bool) { pdfTabVisible = visible }
 }
 @MainActor final class HomeModel {
+    struct TeXProject { let root: URL }
     let reader = ReadingSession()
     var error: String?
+    var texProject: TeXProject?
     init(index: LibraryIndex) {}
+    func resumeEditor() {}
     func openPreparedDocument(_ url: URL, data: Data, recordRecent: Bool) throws {
         guard PDFDocument(data: data) != nil else { throw CocoaError(.fileReadCorruptFile) }
         reader.url = url

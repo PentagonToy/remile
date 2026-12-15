@@ -60,7 +60,7 @@ struct WorkspaceNavigation: View {
     private func destination(_ destination: HomeModel.Page, _ title: String, symbol: String, showsLabel: Bool = true) -> some View {
         item(title, showsLabel: showsLabel,
              selected: !model.showsEditor && !model.showsLibraryDocument && !overleaf.browsing && model.page == destination,
-             action: { model.showWorkspace(destination) }) { SymbolIcon(systemName: symbol) }
+             action: { model.activateWorkspace(destination) }) { SymbolIcon(systemName: symbol) }
     }
 
     private func item<Icon: View>(_ title: String, showsLabel: Bool = true, selected: Bool = false,

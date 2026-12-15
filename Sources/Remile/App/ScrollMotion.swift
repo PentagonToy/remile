@@ -20,6 +20,7 @@ final class NativeScrollMotion {
     private var monitor: Any?
     private var timer: Timer?
     private var ease: ScrollEase?
+    private var horizontalEase: ScrollEase?
     private var lastTick: TimeInterval = 0
     @discardableResult static func attach(_ scroll: NSScrollView) -> NativeScrollMotion {
         if let motion = objc_getAssociatedObject(scroll, &association) as? NativeScrollMotion { return motion }
@@ -62,31 +63,58 @@ final class NativeScrollMotion {
     }
     @discardableResult func move(by wheelDelta: CGFloat) -> Bool {
         guard AnimationPolicy.enabled(), let scroll, let document = scroll.documentView else { return false }
-        let clip = scroll.contentView, lower = document.bounds.minY
-        let upper = max(lower, document.bounds.maxY - clip.bounds.height)
+        let clip = scroll.contentView, range = clip.documentRect
+        let lower = range.minY, upper = max(lower, range.maxY - clip.bounds.height)
         guard upper > lower else { return false }
+        horizontalEase = nil
         if ease == nil { ease = ScrollEase(position: clip.bounds.origin.y, target: clip.bounds.origin.y) }
         ease?.add(wheelDelta * max(1, scroll.verticalLineScroll) * (document.isFlipped ? -1 : 1), lower: lower, upper: upper)
         guard let ease, abs(ease.target - ease.position) > 0.1 else { stop(); return false }
+        startTimer(in: scroll)
+        return true
+    }
+
+    func scroll(to y: CGFloat, x: CGFloat? = nil, animated: Bool = true) {
+        guard let scroll, y.isFinite else { return }
+        let clip = scroll.contentView
+        let origin = clip.bounds.origin
+        let requested = CGRect(origin: NSPoint(x: x ?? origin.x, y: y), size: clip.bounds.size)
+        let target = clip.constrainBoundsRect(requested).origin
+        stop()
+        guard animated, scroll.window != nil, AnimationPolicy.enabled(), hypot(target.x - origin.x, target.y - origin.y) > 0.25 else {
+            clip.scroll(to: target); scroll.reflectScrolledClipView(clip)
+            return
+        }
+        ease = ScrollEase(position: origin.y, target: target.y)
+        if x != nil { horizontalEase = ScrollEase(position: origin.x, target: target.x) }
+        startTimer(in: scroll)
+    }
+
+    private func startTimer(in scroll: NSScrollView) {
         if timer == nil {
             lastTick = ProcessInfo.processInfo.systemUptime
             let rate = min(60, max(30, scroll.window?.screen?.maximumFramesPerSecond ?? 60))
             let timer = Timer(timeInterval: 1 / Double(rate), repeats: true) { [weak self] _ in self?.tick() }
             self.timer = timer; RunLoop.main.add(timer, forMode: .common)
         }
-        return true
     }
     private func tick() {
-        guard let scroll, scroll.window != nil, let document = scroll.documentView, AnimationPolicy.enabled() else { stop(); return }
+        guard let scroll, scroll.window != nil, scroll.documentView != nil, AnimationPolicy.enabled() else { stop(); return }
         let now = ProcessInfo.processInfo.systemUptime
-        let clip = scroll.contentView, lower = document.bounds.minY, upper = max(lower, document.bounds.maxY - clip.bounds.height)
-        ease?.add(0, lower: lower, upper: upper)
-        guard let y = ease?.advance(seconds: now - lastTick) else { stop(); return }
+        let clip = scroll.contentView
+        guard let yTarget = ease?.target else { stop(); return }
+        let requested = NSPoint(x: horizontalEase?.target ?? clip.bounds.minX, y: yTarget)
+        let target = clip.constrainBoundsRect(CGRect(origin: requested, size: clip.bounds.size)).origin
+        ease?.target = target.y
+        horizontalEase?.target = target.x
+        let elapsed = now - lastTick
+        let x = horizontalEase?.advance(seconds: elapsed) ?? clip.bounds.minX
+        guard let y = ease?.advance(seconds: elapsed) else { stop(); return }
         lastTick = now
-        clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: y)); scroll.reflectScrolledClipView(clip)
-        if ease?.position == ease?.target { stop() }
+        clip.scroll(to: NSPoint(x: x, y: y)); scroll.reflectScrolledClipView(clip)
+        if ease?.position == ease?.target, horizontalEase?.position == horizontalEase?.target { stop() }
     }
-    private func stop() { timer?.invalidate(); timer = nil; ease = nil }
+    private func stop() { timer?.invalidate(); timer = nil; ease = nil; horizontalEase = nil }
     deinit { timer?.invalidate(); if let monitor { NSEvent.removeMonitor(monitor) } }
 }
 

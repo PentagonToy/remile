@@ -98,8 +98,9 @@ enum EditorEditMarks {
     }
 
     struct Store {
+        // The previous store combined CLI and ChatGPT marks without recording their origin.
         static let local = Store(directory: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("local.remile.app/EditMarks", isDirectory: true))
+            .appendingPathComponent("local.remile.app/CLIEditMarks", isDirectory: true))
         let directory: URL
         private static let logger = Logger(subsystem: "local.remile.app", category: "EditMarks")
 
@@ -149,7 +150,7 @@ enum EditorEditMarks {
             root.path == StorageLocation.support.path || FileManager.default.fileExists(atPath: root.appendingPathComponent("remile-storage.json").path)
         }
         private var directory: URL { root.appendingPathComponent(StorageLocation.overleafMarksFolder, isDirectory: true) }
-        private func store(in device: URL) -> Store { Store(directory: device.appendingPathComponent(SourceDigest.sha256(project.lowercased()), isDirectory: true)) }
+        private func store(in device: URL) -> Store { Store(directory: device.appendingPathComponent(SourceDigest.sha256("cli:" + project.lowercased()), isDirectory: true)) }
         private var own: Store { store(in: directory.appendingPathComponent(machine, isDirectory: true)) }
         private func key(_ file: String) -> URL { URL(fileURLWithPath: "/" + file) }
 

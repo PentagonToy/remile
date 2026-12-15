@@ -3,22 +3,25 @@ import Foundation
 /// Explicit, local TeX completion. Source offsets use the editor's UTF-16 coordinates.
 enum MathCompletion {
     struct Context { let range: NSRange; let prefix: String }
-    static let commands = [
+    // Keep established suggestions near the top when only one letter was typed.
+    private static let preferredCommands = Set([
         "alpha", "beta", "gamma", "eta", "kappa", "xi", "upsilon", "chi", "psi", "zeta", "delta", "epsilon", "varepsilon", "theta", "lambda", "mu", "nu", "pi", "rho", "sigma", "tau", "phi", "omega",
         "Gamma", "Delta", "Theta", "Lambda", "Sigma", "Phi", "Omega", "partial", "nabla", "infty", "cdot", "times", "div", "leq", "geq", "neq", "approx", "sum", "prod", "int", "lim",
-        "sin", "cos", "tan", "log", "ln", "exp", "min", "max", "sup", "inf", "det", "forall", "exists", "in", "notin", "subset", "subseteq", "cup", "cap", "rightarrow", "leftarrow", "uparrow", "downarrow", "Rightarrow", "leftrightarrow", "overline{}", "underline{}", "mathbb{}", "mathcal{}", "mathsf{}", "operatorname{}", "boldsymbol{}", "frac{}{}", "sqrt{}", "text{}", "mathrm{}", "mathbf{}", "hat{}", "bar{}", "vec{}",
+        "sin", "cos", "tan", "log", "ln", "exp", "min", "max", "sup", "inf", "det", "forall", "exists", "in", "notin", "subset", "subseteq", "cup", "cap", "rightarrow", "leftarrow", "uparrow", "downarrow", "Rightarrow", "leftrightarrow", "underline{}", "mathbb{}", "mathcal{}", "mathsf{}", "operatorname{}", "boldsymbol{}", "frac{}{}", "sqrt{}", "text{}", "mathrm{}", "mathbf{}",
         "mapsto", "longmapsto", "longrightarrow", "dots", "boxed{}", "overset{}{}",
-        "underset{}{}", "xrightarrow{}", "xleftarrow{}", "substack{}", "overbrace{}", "underbrace{}",
+        "underset{}{}", "substack{}", "overbrace{}", "underbrace{}",
         "overrightarrow{}", "overleftarrow{}", "overleftrightarrow{}", "pmod{}", "bmod",
         "displaystyle", "textstyle", "nexists", "nRightarrow",
-        "cancel{}", "bcancel{}", "xcancel{}", "mathring{}",
+        "cancel{}", "bcancel{}", "xcancel{}",
         "iint", "iiint", "oint", "oiint", "oiiint", "textbf{}", "textit{}",
         "cfrac{}{}", "nless", "ngtr", "nleq", "ngeq", "ncong", "nsim",
-        "xmapsto{}", "xleftrightarrow{}", "xRightarrow{}", "xrightleftharpoons{}", "rightleftharpoons",
+        "rightleftharpoons",
         "hphantom{}", "vphantom{}", "mathstrut", "llbracket", "rrbracket", "biguplus", "bigodot",
         "smash{}", "leftharpoonup", "leftharpoondown", "rightharpoonup", "rightharpoondown",
         "twoheadrightarrow", "twoheadleftarrow", "rightleftarrows", "multimap", "approxeq", "boxplus", "boxtimes",
-    ].map { "\\" + $0 }.sorted()
+    ].map { "\\" + $0 })
+    static let commands = preferredCommands.union(MathMarkup.completionTemplates).sorted()
+    static let additionalCommands = MathMarkup.completionTemplates.subtracting(preferredCommands)
 
     static func context(_ source: String, selection: NSRange) -> Context? {
         let value = source as NSString

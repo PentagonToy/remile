@@ -25,7 +25,7 @@ struct MarkdownWorkspace: View {
     @AppStorage("markdown.fontSize") private var fontSize = 18.0
     @AppStorage("reader.markdownSerif") private var serif = false
     @Environment(\.workspaceForeground) private var workspaceForeground
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @RemileMotionDisabled private var reduceMotion
     @Environment(\.undoManager) private var undoManager
     init(source: Binding<String>, mode: Mode = .read, fileURL: URL? = nil, session: ReadingSession? = nil) {
         _source = source; _presentation = StateObject(wrappedValue: Presentation(mode: mode)); self.fileURL = fileURL; self.session = session
@@ -36,7 +36,6 @@ struct MarkdownWorkspace: View {
         @Published var outline = false
         @Published var expanded = true
         @Published var settings = false
-        @Published var table: MarkdownTableEditor.State?
         @Published var printing = false
         @Published var ask = false
         @Published var paneReset = UUID()
@@ -79,9 +78,6 @@ struct MarkdownWorkspace: View {
             }, context: fileURL?.path ?? "markdown-draft")
         }
         .sheet(isPresented: $presentation.settings) { VStack(alignment: .trailing, spacing: 0) { MarkdownSettings(); Button("Close") { presentation.settings = false }.buttonStyle(RemileActionStyle()).keyboardShortcut(.cancelAction).padding([.horizontal, .bottom], 20) }.background(RemileStyle.background) }
-        .sheet(isPresented: Binding(get: { presentation.table != nil }, set: { if !$0 { presentation.table = nil } })) {
-            if let state = presentation.table { MarkdownTableEditor(state: state, apply: { editor.applyTable($0, expected: state.source) }, close: { presentation.table = nil }) }
-        }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("remile.exportMarkdownPDF"))) { event in if event.object as? ReadingSession === session { exportPDF() } }
         .font(RemileType.control).tint(DocumentTone.accent(pdf: false))
         .task(id: workspaceForeground ? EditorWritingReview.Request(source: source, enabled: spellcheck, language: language, dictionary: dictionary) : nil) {
@@ -136,7 +132,6 @@ struct MarkdownWorkspace: View {
                     Button("Bullet list") { editor.prefix("- ", name: "List") }
                     Button("Task list") { editor.prefix("- [ ] ", name: "Task List") }
                     Button("Quote") { editor.prefix("> ", name: "Quote") }
-                    Button("Insert or edit table…") { if let table = editor.table() { presentation.table = .init(table: table, source: source) } }
                     Button("Paste as Markdown") { editor.pasteMarkdown() }.keyboardShortcut("v", modifiers: [.command, .shift])
                     Button("Math block") { editor.wrap("$$\n", "\n$$", name: "Math") }
                     Button("Code block") { editor.wrap("```\n", "\n```", name: "Code Block") }
@@ -173,7 +168,7 @@ struct MarkdownWorkspace: View {
                 WorkspaceAskButton(isPresented: presentation.ask) { presentation.ask.toggle() }.labelStyle(.iconOnly)
                 WorkspaceReferenceButton { presentation.references = true }
                 if !compact { Button { NotificationCenter.default.post(name: Notification.Name("remile.exportMarkdownPDF"), object: session) } label: { DocumentActionIcon(action: .export) }.accessibilityLabel("Export PDF").remileHelp("Export PDF…") }
-                if !compact { Button { showExternalEdits.toggle() } label: { SymbolIcon(systemName: showExternalEdits ? "eye" : "eye.slash") }.remileHelp(RemileHints.edits(showExternalEdits)).accessibilityLabel("Show AI and CLI edits").accessibilityValue(showExternalEdits ? "On" : "Off") }
+                if !compact { Button { showExternalEdits.toggle() } label: { SymbolIcon(systemName: showExternalEdits ? "eye" : "eye.slash") }.remileHelp(RemileHints.edits(showExternalEdits)).accessibilityLabel("Show edits applied through the remile CLI").accessibilityValue(showExternalEdits ? "On" : "Off") }
                 Menu {
                     if compact {
                         formatMenu
@@ -184,7 +179,7 @@ struct MarkdownWorkspace: View {
                         Button("Export PDF…") { NotificationCenter.default.post(name: Notification.Name("remile.exportMarkdownPDF"), object: session) }
                     }
                     Toggle("Focus paragraph", isOn: $focusMode)
-                    Toggle("Show AI and CLI edits", isOn: $showExternalEdits)
+                    Toggle("Show edits applied through the remile CLI", isOn: $showExternalEdits)
                     if compact && presentation.mode == .split {
                         Button("Show preview selection in source") { preview.revealSource() }
                         Button("Show source in preview") { preview.reveal(line: editor.selectedLine) }

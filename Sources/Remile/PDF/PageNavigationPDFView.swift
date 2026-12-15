@@ -36,8 +36,11 @@ import PDFKit
         guard event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
               event.keyCode == 123 || event.keyCode == 124, document != nil else { return false }
         prepareForKeyboardPageChange()
-        if event.keyCode == 123 { goToPreviousPage(nil) } else { goToNextPage(nil) }
+        changePage(forward: event.keyCode == 124)
         return true
+    }
+    func changePage(forward: Bool) {
+        if forward { goToNextPage(nil) } else { goToPreviousPage(nil) }
     }
     func prepareForKeyboardPageChange() {}
     deinit { if let pageKeys { NSEvent.removeMonitor(pageKeys) } }

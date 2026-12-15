@@ -72,14 +72,17 @@ final class TeXCompileJob: @unchecked Sendable {
     private let publish: @Sendable (String) -> Void
     init(publish: @escaping @Sendable (String) -> Void = { _ in }) { self.publish = publish }
     func stop() { lock.lock(); cancelled = true; let active = process; lock.unlock(); if active?.isRunning == true { active?.interrupt() } }
-    func run(root: URL, main: String, buffers: [String: String], configuration: TeXConfiguration, output: URL, scratch: Bool = false, submissionCheck: Bool = false, checkProject: Bool = false) throws -> Result {
+    func run(root: URL, main: String, buffers: [String: String], configuration: TeXConfiguration, output: URL, scratch: Bool = false, submissionCheck: Bool = false, checkProject: Bool = false, usageReview: Bool = false) throws -> Result {
         if !checkProject, !configuration.missingTools(buffers: buffers, submissionCheck: submissionCheck).isEmpty {
             throw CocoaError(.executableNotLoadable)
         }
         let manager = FileManager.default
         try manager.createDirectory(at: output, withIntermediateDirectories: true)
         let source = output.appendingPathComponent("Source"), build = output.appendingPathComponent("Build")
-        let snapshotMode: TeXSourceSnapshot.Mode = submissionCheck ? .embeddedCheck : checkProject ? .projectCheck : .regular
+        let snapshotMode: TeXSourceSnapshot.Mode
+        if submissionCheck { snapshotMode = .embeddedCheck }
+        else if checkProject { snapshotMode = .projectCheck }
+        else { snapshotMode = usageReview ? .usageReview : .regular }
         try TeXSourceSnapshot.write(root: root, buffers: buffers, to: source, mode: snapshotMode)
         try manager.createDirectory(at: build, withIntermediateDirectories: true)
         let executable = URL(fileURLWithPath: configuration.directory).appendingPathComponent("latexmk")
@@ -206,7 +209,7 @@ final class TeXCompileJob: @unchecked Sendable {
                 }
             }
         }
-        let buildOptions = checkProject ? ["-halt-on-error", "-recorder"] : ["-f"]
+        let buildOptions = checkProject || usageReview ? ["-halt-on-error", "-recorder"] : ["-f"]
         let status = try execute(executable, arguments: (scratch ? ["-gg"] : []) + buildOptions + ["-norc", flag, configuration.bibliography ? "-bibtex" : "-bibtex-", "-interaction=nonstopmode", "-file-line-error", "-no-shell-escape", "-synctex=1", "-outdir=\(build.path)", "./" + main], directory: source, environment: environment, log: handle, logURL: logURL, deadline: deadline)
         if checkProject { return try assess(status) }
         var pdf = try? Data(contentsOf: pdfURL)

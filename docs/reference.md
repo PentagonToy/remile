@@ -6,6 +6,13 @@ Give the papers you return to a place of their own.
 
 Open Reference from Home. Use Add or drop PDF and BibTeX files into Harbour. Imports copy PDFs into managed storage and leave the originals alone.
 
+<figure class="remile-harbour-figure">
+  <img class="remile-art-light" src="../others/brand/scenes/remile_harbour-focus_light.svg" width="230" height="230" alt="The Harbour artwork, with a lighthouse beyond a stone breakwater and quay">
+  <img class="remile-art-dark" src="../others/brand/scenes/remile_harbour-focus_dark.svg" width="230" height="230" alt="The Harbour artwork, with a lighthouse beyond a stone breakwater and quay at night">
+</figure>
+
+Harbour sits above Settings in the Reference sidebar. When a file enters the drop area, the dashed outline turns solid. Collapse Harbour when you want more room for your libraries.
+
 Create libraries and collections from the sidebar context menu. Drop a PDF onto a record when you want to attach it to that reference.
 
 Right-click a library or collection and choose **Rename…** to change its name. Return or a click elsewhere saves a valid name. An empty name cancels when you leave the field, and Escape cancels the edit. Renaming keeps its references and collections together and supports Undo.
@@ -13,6 +20,8 @@ Right-click a library or collection and choose **Rename…** to change its name.
 ## Add from a link
 
 In current development builds, choose **Add → Find a paper…**. Paste a public HTTPS link or search by DOI or title. Choose **Add PDF to Library** when a PDF is ready, **Add without PDF** to save the paper’s citation, or **Add Web Page** to cite a website.
+
+You can save a citation while the PDF lookup is still running.
 
 Right-click a reference and choose **Open PDF** to read an attachment. To find a PDF, choose **PDF → Find a paper…**, then **Attach PDF** when a match is ready. [PDF and link lookup →](details/reference.md#pdf-access)
 
@@ -28,7 +37,9 @@ Opening a shared PDF gives that reference an independent editing path. APFS keep
 
 Libraries contains local libraries, reMarkable and imported Zotero sources, with Trash at the bottom. Collapse Libraries to hide the whole list. All references searches across these sources, excluding Trash. Select an individual library to narrow the results. New items added from All references go to My library. Search by the details you remember. Click a column heading to sort, then click again to reverse the order. Drag a heading's edge to adjust its width.
 
-PDFs are saved locally first. While online, remile uses a detected DOI or arXiv ID to fill missing details without AI.
+Press **⌘F** to search the current library view. Return moves focus to the results. Use the arrow keys to select a reference, then press Return to open its PDF when available.
+
+PDFs are saved locally first. While online, remile can use a detected DOI, arXiv ID or publisher item identifier (PII) to fill missing details without AI.
 
 Double-click a metadata value or citation key to edit it. Click **Type** to choose a reference type. Expand **Abstract** below the dates to read an available abstract.
 
@@ -48,32 +59,13 @@ Leading A, An and The are skipped when generating title words for citation keys.
 
 ## Cite while writing
 
-Use the book button and **Use for citations** to check one or more libraries for the current document. Then choose a reference and its bibliography destination. In LaTeX and Overleaf, type `\cite{` to search keys, titles, authors and stored abstracts. Arrow keys move through the list. Return or Tab inserts a key, and Escape closes the list.
+Use the book button and **Use for citations** to check one or more libraries for the current document. Then choose a reference and its bibliography destination. In LaTeX and Overleaf, type `\cite{` to search keys, titles, authors and stored abstracts. Each candidate shows the title, contributors and year when available. The selected candidate shows its citation key and source. Arrow keys move through the list. Return or Tab inserts a key, and Escape closes the list. A gold plus marks candidates that can be added to the same citation. remile inserts the LaTeX comma when needed.
 
-The preceding sentence helps put related sources first. This works offline without AI calls. An inserted library reference is added to the selected project bibliography. A conflicting key asks for attention. To refresh an entry already in the project, copy the updated BibTeX from Reference and replace that entry under the same citation key.
+## How citation suggestions are ordered
 
-## Read citation hints
+The preceding sentence helps put related sources first. An explicit key prefix still takes priority. Matching works offline with titles and stored abstracts. Use **Update metadata…** while online to look for a missing abstract.
 
-Labels describe topic overlap with the available title and abstract. They do not rate paper quality or confirm that a source supports your claim.
-
-| Label | Meaning | What to do |
-| --- | --- | --- |
-| **Topic match** | Several useful terms overlap with your sentence. | Read the relevant passage before citing. |
-| **Limited overlap** | Some terms match, but the overlap is small. | Check the abstract or consider another source. |
-| **No clear match** | No recognised terms overlap with the available text. | Check the paper. Different wording may still be relevant. |
-
-When there is too little useful sentence context, no label appears. Ordinary key and metadata search still works. A key you type explicitly remains available even when its topic overlap is low.
-
-The selected candidate also shows what was compared:
-
-| Source basis | Meaning |
-| --- | --- |
-| **Title only** | No stored abstract is available for comparison. |
-| **Title and abstract** | Both the title and stored abstract are available. |
-
-An excerpt, when shown, comes from the stored abstract. It is not an AI summary or a verified quotation from an attached PDF. Use **Update metadata…** while online to look for a missing abstract.
-
-Background, fact, method and comparison hints describe possible uses of your sentence. They can overlap. [What each purpose asks you to check →](details/reference.md#citation-purpose-hints)
+An inserted library reference is added to the selected project bibliography. A conflicting key asks for attention. To refresh an entry already in the project, copy the updated BibTeX from Reference and replace that entry under the same citation key.
 
 ## Review before tidying
 

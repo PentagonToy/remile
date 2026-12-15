@@ -209,7 +209,7 @@ let currentSnapshots = try repository.records().filter { currentGroup.contains($
 try repository.merge(currentSnapshots, preferred: attached.id, alignMetadata: true)
 try check(try repository.records().filter { $0.library == library.id }.count == 1, "Merge removes same-library extras without adding Trash entries")
 try check(ReferenceMetadata.rows(copy).contains { $0.label == "Date added" }, "Metadata table includes date added")
-var rare = ReferenceRecord(); rare.type = "phdthesis"
+var rare = ReferenceRecord(); rare.type = "patent"
 try check(ReferenceKind.classify(rare) == .other, "Uncommon imported types use Other")
 try check(ReferenceKind.newspaper.applying(to: rare).fields["entrysubtype"] == "newspaper", "Newspaper keeps BibTeX subtype")
 let beforeDelete = try repository.records().first { $0.id == attached.id }!
@@ -309,13 +309,14 @@ MainActor.assumeIsolated {
 }
 try drainModel()
 try check(MainActor.assumeIsolated { model.selection?.id == destinationID && model.selectedIDs == [destinationID] }, "Inline save preserves the clicked reference")
-try check(try model.repository.records().first { $0.id == manual.id }?.fields["volume"] == "47", "Inline edit waits for an existing operation instead of disappearing")
+let inlineRepository = MainActor.assumeIsolated { model.repository }
+try check(try inlineRepository.records().first { $0.id == manual.id }?.fields["volume"] == "47", "Inline edit waits for an existing operation instead of disappearing")
 var staleRejected = false
 var staleDraft = beforeInline
 staleDraft.fields["volume"] = "99"
 MainActor.assumeIsolated { model.save(staleDraft, existing: true, selectAfterSave: false, onFailure: { staleRejected = true }) }
 try drainModel()
-try check(staleRejected && (try model.repository.records().first { $0.id == manual.id }?.fields["volume"]) == "47", "Stale inline edit reports failure and preserves saved data")
+try check(staleRejected && (try inlineRepository.records().first { $0.id == manual.id }?.fields["volume"]) == "47", "Stale inline edit reports failure and preserves saved data")
 print("Passed \(checks) checks including click-away saves.")
 
 let caseEntries = try ReferenceBibTeX.parse("@book{UP,title={Upper}} @book{up,title={Lower}} @inbook{child,title={Child},crossref={UP}} @inbook{other,title={Other},crossref={up}}")
@@ -984,27 +985,15 @@ let relevanceIndex = ReferenceCitationIndex([unrelatedPaper, chemistryPaper, tre
 let trendContext = "Recent research increasingly uses ML in turbulent combustion."
 let trendRank = ReferenceCitationCompletion.suggestions(query: "", project: ReferenceCitationIndex(), library: relevanceIndex, context: trendContext)
 try check(trendRank.first?.record.key == "TrendML", "ML expansion and context rank relevant research above alphabetical keys")
-try check(trendRank.first?.relevance?.label == "Topic match", "Substantial title and abstract overlap is labelled as topic match")
-try check(trendRank.first?.relevance?.intents.contains(.background) == true, "Trend cues retain a background purpose")
-try check(trendRank.first?.relevance?.intents.contains(.method) == true, "One citation context may have overlapping purposes")
-try check(trendRank.first?.relevance?.note.contains("version") == true, "Method purpose asks for source and version checks")
-try check(trendRank.first(where: { $0.record.key == "Astro" })?.relevance?.label == "No clear match", "Unrelated papers stay available without a false positive")
-try check(trendRank.first?.relevance?.excerpt.contains("combustion") == true, "Displayed excerpt comes from the stored abstract")
+try check(trendRank.contains { $0.record.key == "Astro" }, "Contextual sorting keeps unrelated candidates available")
 let factContext = "Ammonia has weak reactivity and hydrogen ignition depends on pressure and temperature."
 let factRank = ReferenceCitationCompletion.suggestions(query: "", project: ReferenceCitationIndex(), library: relevanceIndex, context: factContext)
 try check(factRank.first?.record.key == "Hydrogen", "A physical context prefers chemistry over broad machine-learning research")
-try check(factRank.first?.relevance?.intents.contains(.foundation) == true && factRank.first?.relevance?.note.contains("conditions") == true, "Physical claims require original source conditions")
 let methodRank = ReferenceCitationCompletion.suggestions(query: "", project: ReferenceCitationIndex(), library: relevanceIndex, context: "We implemented the chemical solver using OpenFOAM and GRI-Mech 3.0.")
 try check(methodRank.first?.record.key == "Tool", "Exact tool version tokens help distinguish nearby methods")
-let compareContext = ReferenceRelevance.Context("The measured flame speed agrees with the benchmark within 3% error.")
-try check(compareContext.intents.contains(.comparison), "Benchmarks and error comparisons are recognised")
-try check(ReferenceRelevance.assess(relevanceIndex.entries[0].document, context: compareContext)?.note.contains("units") == true, "Comparisons ask for values, units and conditions rather than verifying a number")
 let explicitKey = ReferenceCitationCompletion.suggestions(query: "Astro", project: ReferenceCitationIndex(), library: relevanceIndex, context: factContext)
-try check(explicitKey.first?.record.key == "Astro" && explicitKey.first?.relevance?.label == "No clear match", "Context ranking never hides an explicitly typed key")
-try check(ReferenceCitationCompletion.suggestions(query: "", project: ReferenceCitationIndex(), library: relevanceIndex).allSatisfy { $0.relevance == nil }, "Absent context adds no invented assessment")
-try check(ReferenceRelevance.Context("We report our study.").terms.count < 2, "Generic prose cannot create a topical recommendation")
-let titleOnlyAssessment = ReferenceRelevance.assess(ReferenceRelevance.Document(title: "Hydrogen ammonia ignition", abstract: ""), context: ReferenceRelevance.Context(factContext))
-try check(titleOnlyAssessment?.basis == "Title only", "Title-only evidence is disclosed even when related")
+try check(explicitKey.first?.record.key == "Astro", "Context ranking never hides an explicitly typed key")
+try check(ReferenceRelevance.contextTerms("We report our study.").count < 2, "Generic prose cannot create a topical recommendation")
 let wrappedCite = "Unrelated astronomical background.\n\nAmmonia ignition depends on pressure\nand temperature \\cite{Old, "
 let currentSentence = ReferenceRelevance.sentence(wrappedCite, before: wrappedCite.utf16.count)
 try check(currentSentence.contains("Ammonia") && !currentSentence.contains("astronomical") && !currentSentence.contains("Old"), "Citation context crosses wrapped lines but excludes earlier paragraphs and citation keys")
@@ -1031,13 +1020,12 @@ print("Passed \(checks) Reference checks including local citation relevance")
 
 let relevanceRepository = ReferenceRepository(root: output.appendingPathComponent("relevance-cli"))
 let emptyVersion = relevanceRepository.version()
-let insertedRelevance = try relevanceRepository.add([trendPaper, chemistryPaper, unrelatedPaper])
+let storedSuggestions = try relevanceRepository.add([trendPaper, chemistryPaper, unrelatedPaper])
 try check(relevanceRepository.version() != emptyVersion, "Catalogue changes invalidate prepared citation snapshots without scanning PDFs")
 let cliRank = try ReferenceCLI.response(["suggest", "--library", ReferenceLibrary.primaryID.uuidString, "--context", factContext], repository: relevanceRepository)
 let cliFirst = (cliRank["suggestions"] as? [[String: Any]])?.first
 try check(cliFirst?["title"] as? String == chemistryPaper.title, "CLI uses the same contextual ordering as the editor")
-let cliAssessment = cliFirst?["relevance"] as? [String: Any]
-try check(cliAssessment?["verified"] as? Bool == false && cliAssessment?["basis"] as? String == "Title and abstract", "CLI exposes source basis without claiming verification")
+try check(cliFirst?["relevance"] == nil && cliFirst?["key"] as? String == storedSuggestions[1].citationKey, "CLI suggestions carry bibliography fields without an assessment")
 let longAbstract = String(repeating: "Hydrogen pressure. ", count: 1500)
 let unmodifiedSource = ReferenceRecord(key: "Unmodified", fields: ["title": "Hydrogen pressure", "abstract": longAbstract])
 try check(ReferenceCitationIndex([unmodifiedSource]).entries[0].record.fields["abstract"] == longAbstract, "Index budgets never truncate the record later inserted into a bibliography")
@@ -1063,13 +1051,13 @@ sharedSource.fields["doi"] = "10.1234/shared"
 sharedSource.fields["author"] = "Example, Author"; sharedSource.fields["year"] = "2025"
 var sparseProject = sharedSource; sparseProject.fields.removeValue(forKey: "abstract")
 let enrichedProject = ReferenceCitationCompletion.suggestions(query: "", project: [sparseProject], library: [sharedSource], context: trendContext)
-try check(enrichedProject.count == 1 && enrichedProject[0].project && enrichedProject[0].relevance?.basis == "Title and abstract", "An identified project source can use its selected-library abstract without adding another bibliography entry")
+try check(enrichedProject.count == 1 && enrichedProject[0].project, "An identified project source can use its selected-library abstract without adding another bibliography entry")
 try check(enrichedProject[0].record.fields["abstract"] == nil, "Using a library abstract for ranking does not rewrite project metadata")
 let abstractQuery = ReferenceCitationCompletion.suggestions(query: "neural networks", project: [sparseProject], library: [sharedSource], context: trendContext)
 try check(abstractQuery.first?.project == true, "Abstract queries still select the existing project entry")
 var keyCollision = sharedSource; keyCollision.fields["doi"] = "10.1234/different"; keyCollision.fields["title"] = "Different scientific study"
-let refusedBorrow = ReferenceCitationCompletion.suggestions(query: "", project: [sparseProject], library: [keyCollision], context: trendContext)
-try check(refusedBorrow[0].relevance?.basis == "Title only", "A matching citation key cannot attach an unrelated abstract")
+let refusedBorrow = ReferenceCitationCompletion.suggestions(query: "neural networks", project: [sparseProject], library: [keyCollision], context: trendContext)
+try check(refusedBorrow.first?.project != true, "A matching citation key cannot attach an unrelated abstract")
 var bibliographicMatch = sharedSource; bibliographicMatch.fields.removeValue(forKey: "doi")
 var bibliographicProject = sparseProject; bibliographicProject.fields.removeValue(forKey: "doi")
 try check(ReferenceRelevance.sameSource(bibliographicMatch, bibliographicProject), "Exact title, authors and year can link metadata without identifiers")

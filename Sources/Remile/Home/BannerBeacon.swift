@@ -1,32 +1,37 @@
 import SwiftUI
 
-/// Draw the beam in banner coordinates, independently of the small tower artwork.
+/// The beam is the only layer that redraws on the decorative clock.
 struct BannerBeacon: View {
-    @Environment(\.colorScheme) private var scheme
+    private static let stops: [Gradient.Stop] = [
+        .init(color: Color(red: 0.83, green: 0.57, blue: 0.25).opacity(0), location: 0),
+        .init(color: Color(red: 0.83, green: 0.57, blue: 0.25).opacity(0.005), location: 0.16),
+        .init(color: Color(red: 0.83, green: 0.57, blue: 0.25).opacity(0.035), location: 0.37),
+        .init(color: Color(red: 0.85, green: 0.62, blue: 0.35).opacity(0.19), location: 0.62),
+        .init(color: Color(red: 0.91, green: 0.67, blue: 0.40).opacity(0.63), location: 0.894),
+        .init(color: Color(red: 1.0, green: 0.83, blue: 0.58).opacity(0.94), location: 1)
+    ]
+
     var body: some View {
-        GeometryReader { geometry in
-            let width = min(190, geometry.size.width * 0.24)
-            let height = width * 120 / 310
-            let left = geometry.size.width - width - 20
-            let top = geometry.size.height - height - 12
-            let lamp = CGPoint(x: left + width * 193 / 310, y: top + height * 46 / 120)
-            // Repaint only the beam's bounds, independently of the wordmark and tower.
-            let reach = min(lamp.x - 10, geometry.size.width / 2 + min(300, geometry.size.width * 0.46) * 0.43 + 4)
-            DecorativeTimeline(preservesPhase: true) { date, _ in
-                Canvas { context, size in
-                    let phase = sin(date.timeIntervalSinceReferenceDate * .pi / 3.6)
-                    let centre = size.height / 2 + height * 0.24 * phase
-                    var beam = Path()
-                    beam.move(to: CGPoint(x: size.width, y: size.height / 2))
-                    beam.addLine(to: CGPoint(x: 0, y: centre - height * 0.27))
-                    beam.addLine(to: CGPoint(x: 0, y: centre + height * 0.27))
-                    beam.closeSubpath()
-                    context.fill(beam, with: .linearGradient(Gradient(colors: [RemileStyle.accent.opacity(0), RemileStyle.accent.opacity(0.13)]), startPoint: CGPoint(x: 0, y: centre), endPoint: CGPoint(x: size.width, y: size.height / 2)))
+        DecorativeTimeline(preservesPhase: true) { date, _ in
+            Canvas { context, size in
+                let phase = sin(date.timeIntervalSinceReferenceDate * .pi / 3.6)
+                let lamp = CGPoint(x: size.width, y: size.height / 2)
+                let centre = lamp.y + size.height * 0.12 * phase
+                let spread = size.height * 0.39
+                let beam = Path { path in
+                    path.move(to: CGPoint(x: lamp.x, y: lamp.y - 0.55))
+                    path.addLine(to: CGPoint(x: 0, y: centre - spread))
+                    path.addLine(to: CGPoint(x: 0, y: centre + spread))
+                    path.addLine(to: CGPoint(x: lamp.x, y: lamp.y + 0.55))
+                    path.closeSubpath()
                 }
-            }.frame(width: max(10, lamp.x - reach), height: height * 1.04).position(x: (reach + lamp.x) / 2, y: lamp.y)
-            if let image = RemileArtwork.image("lighthouse", dark: scheme == .dark) {
-                Image(nsImage: image).resizable().scaledToFit().frame(width: width, height: height).position(x: left + width / 2, y: top + height / 2)
+                var softLight = context
+                softLight.addFilter(.blur(radius: 1))
+                softLight.fill(beam, with: .linearGradient(
+                    Gradient(stops: Self.stops),
+                    startPoint: CGPoint(x: 0, y: lamp.y), endPoint: lamp))
             }
-        }.allowsHitTesting(false).accessibilityHidden(true)
+        }
+        .accessibilityHidden(true)
     }
 }

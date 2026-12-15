@@ -6,7 +6,6 @@ struct MarkdownTable {
     var range: NSRange
     var alignments: [String] = []
     var columns: Int { cells.map(\.count).max() ?? 2 }
-    static func empty(at range: NSRange) -> Self { Self(cells: [["Heading", "Heading"], ["", ""]], range: range) }
     var markdown: String {
         let count = max(1, columns)
         func row(_ values: [String]) -> String { "| " + (0..<count).map { index in

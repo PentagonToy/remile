@@ -104,18 +104,15 @@ enum ReferencePDFResolver {
                 let result = try await Task.detached { () throws -> ReferenceRecord? in
                     try Task.checkCancellation()
                     guard let pdf = readablePDF(resource.data) else { return nil }
-                    var fields = ReferencePDFMetadata.fields(pdf, fallback: "")
+                    let extraction = ReferencePDFMetadata.extract(pdf, fallback: "")
                     if let expected {
-                        guard matchesPDF(fields, for: expected) else { return nil }
+                        guard matchesPDF(extraction.fields, for: expected) else { return nil }
                         if record != nil { return expected }
                     }
-                    if fields["title"] == "" {
-                        let name = resource.url.deletingPathExtension().lastPathComponent
-                        fields["title"] = name.lowercased().hasSuffix(".pdf") ? String(name.dropLast(4)) : name
+                    var draft = extraction.draft
+                    if draft.fields["title"] == "" {
+                        draft.fields["title"] = resource.url.deletingPathExtension().lastPathComponent
                     }
-                    var draft = ReferenceRecord(fields: fields)
-                    if draft.fields["entrysubtype"] == "preprint" { draft.type = "misc" }
-                    if let degree = ReferenceKind.thesisKind(draft.fields["type"] ?? "") { draft = degree.applying(to: draft) }
                     return draft
                 }.value
                 try Task.checkCancellation()
@@ -267,7 +264,7 @@ enum ReferencePDFTransfer {
     }
 }
 
-private actor ReferencePDFPacing {
+actor ReferencePDFPacing {
     static let shared = ReferencePDFPacing()
     private var next: [String: Date] = [:]
     func wait(_ host: String) async throws {

@@ -9,9 +9,44 @@ enum ReferencePaperLookup {
         let wanted = ReferenceDuplicates.normaliseDOI(record.fields["doi"] ?? "")
         let actual = ReferenceDuplicates.normaliseDOI(fields["doi"] ?? "")
         if !wanted.isEmpty && !actual.isEmpty { return wanted == actual }
-        func title(_ value: String) -> String { value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX")).unicodeScalars.filter(CharacterSet.alphanumerics.contains).map(String.init).joined() }
-        let expected = title(record.title)
-        return expected.count >= 20 && expected == title(fields["title"] ?? "")
+        let expected = identity(record.title)
+        return expected.count >= 20 && expected == identity(fields["title"] ?? "")
+    }
+    static func matchesImportedPaper(_ local: ReferenceRecord, with remote: ReferenceRecord) -> Bool {
+        let kind = ReferenceKind.classify(remote)
+        guard kind == .article || (kind == .conference && ReferenceKind.classify(local) == .other),
+              ReferenceDuplicates.normaliseDOI(remote.fields["doi"] ?? "").hasPrefix("10."),
+              matches(local, fields: remote.fields) else { return false }
+        let year = local.year.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard year.isEmpty || year == remote.year else { return false }
+        if ReferencePDFMetadata.unreliableAuthor(local.authors, title: local.title) { return true }
+        let family = identity(ReferenceText.firstAuthorFamily(in: local.authors))
+        return family.isEmpty || family == identity(ReferenceText.firstAuthorFamily(in: remote.authors))
+            || matchesCompactAuthors(local.authors, with: remote.authors)
+    }
+
+    static func matchesCompactAuthors(_ local: String, with remote: String) -> Bool {
+        let value = local.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Some PDF producers store the entire surname-initials list as one literal author.
+        let list = value.hasPrefix("{") && value.hasSuffix("}") ? String(value.dropFirst().dropLast()) : value
+        let compact = ReferenceText.authors(list).flatMap { $0.split(separator: ",") }
+            .map { identity(String($0)) }
+        let authors = ReferenceText.authors(remote)
+        let expected = authors.compactMap { author -> String? in
+            let parts = author.split(separator: ",", maxSplits: 1)
+            guard parts.count == 2 else { return nil }
+            let family = identity(ReferenceText.display(String(parts[0])))
+            let given = ReferenceText.display(String(parts[1]))
+            let initials = given.components(separatedBy: CharacterSet.letters.inverted).compactMap(\.first)
+            guard !family.isEmpty, !initials.isEmpty else { return nil }
+            return family + identity(String(initials))
+        }
+        return !compact.isEmpty && expected.count == authors.count && compact == expected
+    }
+
+    private static func identity(_ value: String) -> String {
+        value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+            .unicodeScalars.filter(CharacterSet.alphanumerics.contains).map(String.init).joined()
     }
     static func localPDFs(for record: ReferenceRecord, candidates: [URL]) throws -> [URL] {
         var result: [URL] = [], seen = Set<URL>()
@@ -25,16 +60,34 @@ enum ReferencePaperLookup {
         }
         return result
     }
-    static func metadata(for record: ReferenceRecord) async throws -> ReferenceRecord {
-        try await pdfMetadata(record, deadline: Date().addingTimeInterval(50))
+    static func metadata(for record: ReferenceRecord, repository: ReferenceRepository? = nil) async throws -> ReferenceRecord {
+        let local = try repository.flatMap { try ReferenceBookLookup.localEvidence(record, repository: $0) }
+        var candidate = record
+        candidate.fields["isbn"] = record.fields["isbn"] ?? local?.fields["isbn"]
+        candidate.fields["edition"] = record.fields["edition"] ?? local?.fields["edition"]
+        return try await pdfMetadata(candidate, book: local?.book, deadline: Date().addingTimeInterval(50))
     }
     static func pdfMetadata(_ record: ReferenceRecord, deadline: Date) async throws -> ReferenceRecord {
+        try await pdfMetadata(record, book: nil, deadline: deadline)
+    }
+    static func pdfMetadata(_ record: ReferenceRecord, book: ReferenceBookLookup.Evidence?, deadline: Date) async throws -> ReferenceRecord {
+        if let pii = record.fields["pii"].flatMap(normalisePII) {
+            guard let paper = try await publisherPaper(pii: pii, deadline: deadline),
+                  matchesPublisherItem(record, with: paper.record) else {
+                throw ReferenceFailure("No publisher item matched the PDF metadata.")
+            }
+            return paper.record
+        }
         if let id = ReferenceRecognition.archiveID(record) {
             try await ReferenceArchivePacing.shared.wait()
             var url = URLComponents(string: "https://export.arxiv.org/api/query")!
             url.queryItems = [URLQueryItem(name: "id_list", value: id)]
             let data = try await request(url.url!, limit: 200_000, accept: "application/atom+xml", deadline: deadline)
             return try ReferenceArxiv.parse(data, expectedID: id)
+        }
+        if let result = try await ReferenceBookLookup.metadata(record, evidence: book, deadline: deadline) { return result }
+        if ReferenceBookLookup.canLookUp(record), book != nil || ReferenceBookLookup.isbn(record.fields["isbn"] ?? "") != nil {
+            throw ReferenceFailure("No unique book edition matched the PDF.")
         }
         let doi = ReferenceDuplicates.normaliseDOI(record.fields["doi"] ?? "")
         let papers = try await search(doi.hasPrefix("10.") ? doi : record.title, deadline: deadline)
@@ -44,6 +97,10 @@ enum ReferencePaperLookup {
             return try await fillingAbstract(paper.record, deadline: deadline)
         }
         return paper.record
+    }
+    static func bookData(_ url: URL, deadline: Date) async throws -> Data {
+        try await ReferencePDFPacing.shared.wait(url.host ?? "")
+        return try await request(url, limit: 500_000, accept: "application/json", deadline: min(deadline, Date().addingTimeInterval(4)))
     }
     static func fillingAbstract(_ record: ReferenceRecord, deadline: Date, load: @escaping @Sendable (String, Date) async throws -> Data = { doi, deadline in try await openAccessData(doi: doi, deadline: deadline, abstractOnly: true) }) async throws -> ReferenceRecord {
         guard (record.fields["abstract"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return record }
@@ -89,23 +146,63 @@ enum ReferencePaperLookup {
     }
     static func scienceDirectPII(_ url: URL) -> String? {
         guard ["www.sciencedirect.com", "sciencedirect.com"].contains(url.host?.lowercased() ?? ""),
-              url.path.hasPrefix("/science/article/pii/"),
-              let pii = url.path.split(separator: "/").last,
-              pii.range(of: #"^S[0-9X]{16}$"#, options: .regularExpression) != nil else { return nil }
-        return String(pii)
+              url.pathComponents.dropFirst().dropLast().elementsEqual(["science", "article", "pii"])
+                || url.pathComponents.dropFirst().dropLast().elementsEqual(["science", "article", "abs", "pii"]),
+              let pii = url.pathComponents.last else { return nil }
+        return normalisePII(pii)
+    }
+
+    static func normalisePII(_ source: String) -> String? {
+        let value = source.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            .filter { $0 != "-" && $0 != "(" && $0 != ")" }
+        guard value.range(of: #"^S?[0-9]{7}[0-9X][0-9]{7}[0-9X]$"#, options: .regularExpression) != nil else { return nil }
+        return value
     }
 
     static func publisherPaper(at url: URL) async throws -> Paper? {
         guard let pii = scienceDirectPII(url) else { return nil }
+        return try await publisherPaper(pii: pii, deadline: .distantFuture)
+    }
+
+    static func publisherPaper(
+        pii: String, deadline: Date,
+        load: @Sendable (URL, Date) async throws -> Data = { url, deadline in
+            try await request(url, limit: 1_500_000, accept: "application/json", deadline: deadline)
+        }
+    ) async throws -> Paper? {
         var endpoint = URLComponents(string: "https://api.crossref.org/works")!
         endpoint.queryItems = [URLQueryItem(name: "filter", value: "alternative-id:" + pii), URLQueryItem(name: "rows", value: "2")]
-        let data = try await request(endpoint.url!, limit: 1_500_000, accept: "application/json")
+        let data = try await load(endpoint.url!, deadline)
+        try Task.checkCancellation()
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let message = object["message"] as? [String: Any],
               message["total-results"] as? Int == 1,
               let items = message["items"] as? [[String: Any]], items.count == 1,
-              (items[0]["alternative-id"] as? [String])?.contains(pii) == true else { return nil }
-        return try parseCrossref(data, single: false).first.map { Paper(record: $0) }
+              (items[0]["alternative-id"] as? [String])?.contains(where: { normalisePII($0) == pii }) == true,
+              var record = try parseCrossref(data, single: false).first,
+              record.fields["doi"]?.hasPrefix("10.") == true else { return nil }
+        record.fields["pii"] = pii
+        return Paper(record: record)
+    }
+
+    static func matchesPublisherItem(_ local: ReferenceRecord, with remote: ReferenceRecord) -> Bool {
+        guard let pii = local.fields["pii"].flatMap(normalisePII),
+              pii == remote.fields["pii"].flatMap(normalisePII) else { return false }
+        let localDOI = ReferenceDuplicates.normaliseDOI(local.fields["doi"] ?? "")
+        let remoteDOI = ReferenceDuplicates.normaliseDOI(remote.fields["doi"] ?? "")
+        if !localDOI.isEmpty, localDOI != remoteDOI { return false }
+        let locator = ["journal", "year", "volume", "pages"]
+        func key(_ value: String) -> String {
+            value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+                .filter { $0.isLetter || $0.isNumber }
+        }
+        for field in locator {
+            if let a = local.fields[field], let b = remote.fields[field],
+               !a.isEmpty, !b.isEmpty, key(a) != key(b) { return false }
+        }
+        return matches(local, fields: remote.fields) || locator.allSatisfy {
+            local.fields[$0]?.isEmpty == false && remote.fields[$0]?.isEmpty == false
+        }
     }
     static func openAccessData(doi: String, deadline: Date, abstractOnly: Bool = false) async throws -> Data {
         let doi = ReferenceDuplicates.normaliseDOI(doi)

@@ -208,6 +208,8 @@ final class PDFSession: NSObject, ObservableObject {
     }
     private var observers: [NSObjectProtocol] = []
     private var searchWork: DispatchWorkItem?
+    private var pendingMatchSteps = 0
+    @Published private(set) var searchMatchID: UUID?
     private var searchExcerpts: [String: AttributedString] = [:]
     private var excerptQuery = ""
     private var excerptCaseSensitive = false
@@ -338,9 +340,34 @@ final class PDFSession: NSObject, ObservableObject {
     }
     func dismissCitationStatus() { citationStatus = nil }
 
-    func search() {
+    func search() { startSearch(immediately: false) }
+
+    func searchIfChanged() {
+        if query.trimmingCharacters(in: .whitespacesAndNewlines) != excerptQuery || caseSensitive != excerptCaseSensitive { search() }
+    }
+    func useSelectionForSearch() {
+        guard let text = view?.currentSelection?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return }
+        query = text
+        searchIfChanged()
+    }
+
+    func moveSearchMatch(_ direction: Int) {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        if searchWork != nil || text != excerptQuery || caseSensitive != excerptCaseSensitive {
+            startSearch(immediately: true, reveal: direction)
+        } else {
+            pendingMatchSteps += direction
+            revealPendingMatch()
+        }
+    }
+
+    private func startSearch(immediately: Bool, reveal direction: Int = 0) {
         generation = UUID()
         searchWork?.cancel()
+        searchWork = nil
+        pendingMatchSteps = direction
+        searchMatchID = nil
         searchDelegate?.match = nil; searchDelegate?.finished = nil
         document?.cancelFindString()
         matches = []
@@ -355,12 +382,14 @@ final class PDFSession: NSObject, ObservableObject {
         let token = generation
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.generation == token, let document = self.document else { return }
+            self.searchWork = nil
             let delegate = SearchDelegate()
             var pending: [Match] = []
             func publish(_ session: PDFSession) {
                 guard !pending.isEmpty else { return }
                 session.matches.append(contentsOf: pending)
                 pending.removeAll(keepingCapacity: true)
+                session.revealPendingMatch()
             }
             delegate.match = { [weak self, weak document, weak delegate] selection in
                 guard let self, let document, self.generation == token, let page = selection.pages.first else { return }
@@ -370,6 +399,7 @@ final class PDFSession: NSObject, ObservableObject {
                     self.resultLimitReached = true
                     document.cancelFindString()
                     self.searching = false
+                    self.revealPendingMatch()
                     return
                 }
                 let context = selection.copy() as? PDFSelection
@@ -383,13 +413,31 @@ final class PDFSession: NSObject, ObservableObject {
                 delegate?.match = nil; delegate?.finished = nil
                 publish(self)
                 self.searching = false
+                self.revealPendingMatch()
             }
             self.searchDelegate = delegate
             document.delegate = delegate
             document.beginFindString(text, withOptions: caseSensitive ? [] : .caseInsensitive)
         }
-        searchWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+        if immediately { work.perform() }
+        else {
+            searchWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+        }
+    }
+
+    private func revealPendingMatch() {
+        guard pendingMatchSteps != 0 else { return }
+        guard !matches.isEmpty else {
+            if !searching { pendingMatchSteps = 0 }
+            return
+        }
+        let current = searchMatchID.flatMap { id in matches.firstIndex { $0.id == id } }
+        let anchor = current ?? (pendingMatchSteps > 0 ? -1 : 0)
+        let index = anchor + pendingMatchSteps
+        if searching, !matches.indices.contains(index) { return }
+        let wrapped = (index % matches.count + matches.count) % matches.count
+        reveal(matches[wrapped])
     }
 
     func excerpt(for match: Match) -> AttributedString {
@@ -402,7 +450,9 @@ final class PDFSession: NSObject, ObservableObject {
     }
 
     func reveal(_ match: Match) {
-        view?.setCurrentSelection(match.selection, animate: true)
+        pendingMatchSteps = 0
+        searchMatchID = match.id
+        view?.setCurrentSelection(match.selection, animate: AnimationPolicy.enabled())
         view?.go(to: match.selection)
     }
     func reveal(_ comment: Comment) {
@@ -866,7 +916,7 @@ final class PDFSession: NSObject, ObservableObject {
         guard hasPendingAnnotations else { return inputData ?? Data() }
         let graph = commentGraph ?? PDFCommentGraph(document: document, sourceData: inputData, allowSignatureChanges: true)
         commentGraph = graph
-        let bytes = try graph.serialize(document)
+        let bytes = try graph.serialize(document, changedWidgets: formEdits.changedWidgets)
         acceptEdit(bytes)
         return bytes
     }
@@ -941,6 +991,9 @@ final class PDFSession: NSObject, ObservableObject {
     func stop() {
         generation = UUID()
         searchWork?.cancel()
+        searchWork = nil
+        pendingMatchSteps = 0
+        searchMatchID = nil
         searchExcerpts.removeAll()
         document?.delegate = nil
         document?.cancelFindString()

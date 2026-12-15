@@ -19,7 +19,10 @@ enum ReferenceKeyRule: String, Codable, CaseIterable, Sendable {
     func key(for record: ReferenceRecord) -> String {
         let author = ReferenceText.authors(record.contributors).first ?? ""
         let family = author.contains(",") ? author.components(separatedBy: ",")[0] : author.split(whereSeparator: \.isWhitespace).last.map(String.init) ?? ""
-        let surname = Self.parts(family).joined()
+        let issuer = record.fields["organization"] ?? record.fields["publisher"] ?? ""
+        let issuerName = issuer.components(separatedBy: ",")[0]
+        let name = family.isEmpty && ReferenceKind.classify(record) == .manual ? issuerName : family
+        let surname = Self.parts(name).joined()
         let year = Self.parts(record.year).joined()
         var components = [surname.isEmpty ? "Reference" : surname, year.isEmpty ? "nd" : year]
         if self != .surnameYear {
