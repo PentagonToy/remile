@@ -68,7 +68,7 @@ struct StorageSettings: View {
             Button {
                 NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: (folder ?? reference).path)
             } label: {
-                SymbolIcon(systemName: "arrow.up.forward.square")
+                SymbolIcon(systemName: "folder")
             }.accessibilityLabel("Show folder in Finder").remileHelp("Show in Finder")
         }
     }

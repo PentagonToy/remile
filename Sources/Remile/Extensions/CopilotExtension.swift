@@ -23,18 +23,28 @@ struct CopilotWordContext {
     }
 
     /// Convert the server edit range to the suffix the editor can accept.
-    func suffix(from item: [String: Any]) -> (text: String, acceptedLength: Int, partial: Bool)? {
+    func suffix(from item: [String: Any], latex: Bool = false) -> (text: String, acceptedLength: Int, partial: Bool)? {
         guard let insertion = item["insertText"] as? String,
               let range = item["range"] as? [String: [String: Int]],
               let start = range["start"], let end = range["end"],
-              start["line"] == row, end["line"] == row, end["character"] == column,
+              start["line"] == row, end["line"] == row,
+              let endColumn = end["character"], endColumn >= column,
               let offset = start["character"], (0...column).contains(offset) else { return nil }
         let line = lineBefore as NSString
         let matched = line.substring(from: offset)
         guard insertion.hasPrefix(matched) else { return nil }
-        let addition = insertion.dropFirst(matched.count)
-        guard let text = prefix.proseSuffix(from: prefix.prefix + addition, before: leadingContext, after: trailingContext) else { return nil }
-        return (text, matched.utf16.count + text.utf16.count, addition != text)
+        let trailingLine = trailingContext.prefix(while: { !$0.isNewline })
+        let covered = endColumn - column
+        let encoded = trailingLine.utf16
+        guard let tailEnd = encoded.index(encoded.startIndex, offsetBy: covered, limitedBy: encoded.endIndex),
+              let safeEnd = String.Index(tailEnd, within: trailingLine) else { return nil }
+        let preserved = trailingLine[..<safeEnd]
+        let inserted = insertion.dropFirst(matched.count)
+        guard inserted.hasSuffix(preserved) else { return nil }
+        let addition = inserted.dropLast(preserved.count)
+        guard let text = prefix.proseSuffix(from: prefix.prefix + addition, before: leadingContext, after: trailingContext,
+                                            latex: latex) else { return nil }
+        return (text, matched.utf16.count + text.utf16.count, addition != text || covered > 0)
     }
 }
 
@@ -318,7 +328,7 @@ struct CopilotWordContext {
             guard Self.isEnabled(in: defaults), Self.networkAvailable, rpc === client, version == current,
                   let items = response?["items"] as? [[String: Any]] else { return nil }
             for item in items {
-                guard let result = context.suffix(from: item) else { continue }
+                guard let result = context.suffix(from: item, latex: latex) else { continue }
                 client.notify("textDocument/didShowCompletion", ["item": item])
                 let length = result.text.utf16.count
                 return Proposal(text: result.text) { [weak self, weak client] accepted in

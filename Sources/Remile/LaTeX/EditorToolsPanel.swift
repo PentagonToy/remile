@@ -69,8 +69,10 @@ struct EditorToolsPanel: View {
             .frame(width: 244).background(RemileStyle.sidebar)
             .disabled(pendingBibliography != nil || pendingUsage != nil || usageTask != nil)
             if let selection {
-                Example(tool: selection)
-                    .padding(20).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                ScrollView {
+                    Example(tool: selection)
+                        .padding(20).frame(maxWidth: .infinity, alignment: .topLeading)
+                }
             } else {
                 Text("Choose a tool").foregroundStyle(RemileStyle.secondaryInk)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -280,6 +282,8 @@ extension EditorToolsPanel {
         var label: String {
             switch self {
             case .notes: "Remove notes"
+            case .unusedReferences: "Unused references"
+            case .unusedAcronyms: "Unused acronyms"
             default: rawValue
             }
         }
@@ -302,10 +306,10 @@ extension EditorToolsPanel {
             switch self {
             case .focus: "Dim the text around the paragraph you are editing."
             case .notes: "Remove % notes from the current file. Keep TeX directives."
-            case .bibliography: "Put compiled BibTeX references into the main source."
+            case .bibliography: "Embed the compiled bibliography."
             case .restore: "Reconnect the original .bib files."
-            case .unusedReferences: "Remove bibliography entries with no recorded use in the main document."
-            case .unusedAcronyms: "Remove supported acronym definitions with no recorded use."
+            case .unusedReferences: "Remove uncited bibliography entries."
+            case .unusedAcronyms: "Remove unused acronym definitions."
             }
         }
     }
@@ -341,12 +345,11 @@ extension EditorToolsPanel {
 
         var body: some View {
             VStack(alignment: .leading, spacing: 8) {
-                Text(tool.rawValue).font(.headline)
+                Text(tool.usageKind == nil ? tool.rawValue : tool.label).font(.headline)
                 Text(tool.detail).font(RemileType.control).foregroundStyle(RemileStyle.secondaryInk)
-                if tool.usageKind == nil {
-                    Text("Example").font(RemileType.caption.weight(.semibold)).foregroundStyle(RemileStyle.secondaryInk)
-                        .padding(.top, 6)
-                }
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(verbatim: exampleHeading).font(RemileType.caption.weight(.semibold))
+                    .foregroundStyle(RemileStyle.secondaryInk).padding(.top, 6)
                 switch tool {
                 case .focus:
                     VStack(alignment: .leading, spacing: 12) {
@@ -365,15 +368,38 @@ extension EditorToolsPanel {
                 case .restore:
                     sample("Before", Self.inlineExample)
                     sample("After", #"\bibliography{references}"#)
-                case .unusedReferences, .unusedAcronyms:
-                    EmptyView()
+                case .unusedReferences:
+                    sample("Before", Self.harbourReference + "\n" + Self.beaconReference)
+                    sample("After", Self.harbourReference)
+                case .unusedAcronyms:
+                    sample("Before", Self.sightAcronym + "\n" + #"\acro{fov}{Field of view}"#)
+                    sample("After", Self.sightAcronym)
                 }
             }
         }
 
+        private var exampleHeading: String {
+            switch tool {
+            case .unusedReferences: #"Example · with \cite{harbour}"#
+            case .unusedAcronyms: #"Example · with \ac{los}"#
+            default: "Example"
+            }
+        }
+
+        private static let harbourReference = """
+        @misc{harbour, title={Harbour},
+          author={{Pentagon Toy}}}
+        """
+        private static let beaconReference = """
+        @misc{beacon, title={Beacon},
+          author={{Pentagon Toy}}}
+        """
+        private static let sightAcronym = #"\acro{los}{Line of sight}"#
+
         private static let inlineExample = #"""
         \begin{thebibliography}{1}
-        \bibitem{lee} Lee, 2024.
+        \bibitem{harbour} Pentagon Toy.
+        \emph{Harbour}.
         \end{thebibliography}
         """#
 

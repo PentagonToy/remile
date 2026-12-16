@@ -53,7 +53,7 @@ enum TeXHistory {
     }
 }
 
-struct TeXOutlineItem: Identifiable, Equatable {
+struct TeXOutlineItem: Identifiable, Equatable, Sendable {
     let line: Int
     let title: String
     let level: Int
@@ -62,7 +62,7 @@ struct TeXOutlineItem: Identifiable, Equatable {
     private static let headingPattern = try! NSRegularExpression(pattern: #"^\s*\\(part|chapter|section|subsection|subsubsection|paragraph)\*?(?:\[[^\]]*\])?\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}"#)
     private static let includePattern = try! NSRegularExpression(pattern: #"\\(?:input|include|subfile)\s*\{([^{}\\]+)\}"#)
     private static let commentPattern = try! NSRegularExpression(pattern: #"(?<!\\)%.*$"#)
-    private static let levels = ["part": 0, "chapter": 0, "section": 0, "subsection": 1, "subsubsection": 2, "paragraph": 3]
+    private static let levels = ["part": -2, "chapter": -1, "section": 0, "subsection": 1, "subsubsection": 2, "paragraph": 3]
     static func parse(_ source: String, file: String = "") -> [Self] {
         if Task.isCancelled { return [] }
         return source.components(separatedBy: .newlines).enumerated().compactMap { line, text in
@@ -77,29 +77,114 @@ struct TeXOutlineItem: Identifiable, Equatable {
         let title = ns.substring(with: match.range(at: 2)).replacingOccurrences(of: #"\\[a-zA-Z]+|[{}]"#, with: "", options: .regularExpression)
         return Self(line: line, title: title, level: levels[ns.substring(with: match.range(at: 1))] ?? 0, file: file)
     }
-    /// Literal includes only. Reuses in-memory buffers and never opens paths outside the project.
-    static func project(_ sources: [String: String], main: String) -> [Self] {
-        var result: [Self] = [], visited = Set<String>(), bytes = 0
-        func visit(_ file: String, depth: Int) {
-            guard depth < 32, visited.count < 2000, !visited.contains(file), let source = sources[file], bytes + source.utf8.count <= 16_000_000 else { return }
-            visited.insert(file); bytes += source.utf8.count
-            for (line, raw) in source.components(separatedBy: .newlines).enumerated() {
-                guard !Task.isCancelled, result.count < 2000 else { return }
-                if let heading = heading(in: raw, line: line, file: file) { result.append(heading) }
-                guard raw.contains(#"\input"#) || raw.contains(#"\include"#) || raw.contains(#"\subfile"#) else { continue }
-                let uncommented = raw.contains("%")
-                    ? commentPattern.stringByReplacingMatches(in: raw, range: NSRange(raw.startIndex..., in: raw), withTemplate: "") : raw
-                let text = uncommented as NSString
-                for match in includePattern.matches(in: text as String, range: NSRange(location: 0, length: text.length)) {
-                    var path = text.substring(with: match.range(at: 1)).trimmingCharacters(in: .whitespaces)
-                    guard !path.hasPrefix("/"), !path.contains("..") else { continue }
-                    if (path as NSString).pathExtension.isEmpty { path += ".tex" }
-                    let relative = ((file as NSString).deletingLastPathComponent as NSString).appendingPathComponent(path)
-                    visit(sources[path] != nil ? path : relative, depth: depth + 1)
-                }
+    struct Row: Identifiable {
+        struct ID: Hashable {
+            let file: String
+            let title: String
+            let level: Int
+            var occurrence = 0
+        }
+
+        let id: ID
+        let heading: TeXOutlineItem
+        let depth: Int
+        let hasChildren: Bool
+    }
+
+    static func rows(_ headings: [Self], collapsed: Set<Row.ID>) -> [Row] {
+        var levels: [Int] = []
+        var occurrences: [Row.ID: Int] = [:]
+        var hiddenBelow: Int?
+        return headings.enumerated().compactMap { index, heading in
+            var id = Row.ID(file: heading.file, title: heading.title, level: heading.level)
+            let previousCount = occurrences[id, default: 0]
+            occurrences[id] = previousCount + 1
+            id.occurrence = previousCount
+
+            if let hiddenBelow, heading.level > hiddenBelow { return nil }
+            hiddenBelow = nil
+            while let level = levels.last, level >= heading.level { levels.removeLast() }
+            let hasChildren = index + 1 < headings.count && headings[index + 1].level > heading.level
+            let row = Row(id: id, heading: heading, depth: levels.count, hasChildren: hasChildren)
+            levels.append(heading.level)
+            if hasChildren, collapsed.contains(id) { hiddenBelow = heading.level }
+            return row
+        }
+    }
+
+    private enum Event: Sendable {
+        case heading(TeXOutlineItem)
+        case include(String)
+    }
+
+    private static func scan(_ source: String, file: String, visit: (Event) -> Bool) -> Bool {
+        for (line, raw) in source.components(separatedBy: .newlines).enumerated() {
+            if Task.isCancelled { return false }
+            if let heading = heading(in: raw, line: line, file: file), !visit(.heading(heading)) { return false }
+            guard raw.contains(#"\input"#) || raw.contains(#"\include"#) || raw.contains(#"\subfile"#) else { continue }
+            let uncommented = raw.contains("%")
+                ? commentPattern.stringByReplacingMatches(in: raw, range: NSRange(raw.startIndex..., in: raw), withTemplate: "") : raw
+            let text = uncommented as NSString
+            for match in includePattern.matches(in: uncommented, range: NSRange(location: 0, length: text.length)) {
+                var path = text.substring(with: match.range(at: 1)).trimmingCharacters(in: .whitespaces)
+                guard !path.hasPrefix("/"), !path.contains("..") else { continue }
+                if (path as NSString).pathExtension.isEmpty { path += ".tex" }
+                if !visit(.include(path)) { return false }
             }
         }
-        visit(main, depth: 0)
-        return result
+        return true
+    }
+
+    /// Cache parsed headings and literal includes, with no second copy of the source buffers.
+    struct Index: Sendable {
+        private var files: [String: [Event]] = [:]
+
+        mutating func invalidate(_ paths: [String]) {
+            for path in paths { files.removeValue(forKey: path) }
+        }
+
+        mutating func outline(_ sources: [String: String], main: String, includes: Bool = true) -> [TeXOutlineItem] {
+            var cache = files, cachedEvents = cache.values.reduce(0) { $0 + $1.count }
+            var result: [TeXOutlineItem] = [], visited = Set<String>(), bytes = 0
+            func visit(_ file: String, depth: Int) {
+                guard !Task.isCancelled, result.count < 2000, depth < 32, visited.count < 2000,
+                      !visited.contains(file), let source = sources[file], bytes + source.utf8.count <= 16_000_000 else { return }
+                visited.insert(file); bytes += source.utf8.count
+                func apply(_ event: Event) -> Bool {
+                    guard !Task.isCancelled, result.count < 2000 else { return false }
+                    switch event {
+                    case .heading(let item): result.append(item)
+                    case .include(let path):
+                        guard includes else { return true }
+                        let relative = ((file as NSString).deletingLastPathComponent as NSString).appendingPathComponent(path)
+                        visit(sources[path] != nil ? path : relative, depth: depth + 1)
+                    }
+                    return result.count < 2000
+                }
+                if let events = cache[file] {
+                    for event in events {
+                        if !apply(event) { break }
+                    }
+                } else {
+                    var collected: [Event]? = []
+                    let complete = TeXOutlineItem.scan(source, file: file) { event in
+                        if collected?.count == 4096 { collected = nil }
+                        collected?.append(event)
+                        return apply(event)
+                    }
+                    if complete, let collected, cachedEvents + collected.count <= 16_384 {
+                        cache[file] = collected; cachedEvents += collected.count
+                    }
+                }
+            }
+            visit(main, depth: 0)
+            if !Task.isCancelled { files = cache }
+            return result
+        }
+    }
+
+    static func project(_ sources: [String: String], main: String) -> [Self] {
+        var index = Index()
+        return index.outline(sources, main: main)
     }
 }

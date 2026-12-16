@@ -83,12 +83,6 @@
       ]
     },
     {
-      "name": "arrow.up.forward.square",
-      "sources": [
-        "Sources/Remile/App/StorageSettings.swift"
-      ]
-    },
-    {
       "name": "arrow.up.left.and.arrow.down.right",
       "sources": [
         "Sources/Remile/PDF/PaperSize.swift"
@@ -180,6 +174,7 @@
       "name": "chevron.down",
       "sources": [
         "Sources/Remile/Home/CombineWorkspace.swift",
+        "Sources/Remile/LaTeX/TeXProjectSidebar.swift",
         "Sources/Remile/LaTeX/TeXWorkspace.swift",
         "Sources/Remile/Markdown/EditorFind.swift",
         "Sources/Remile/Overleaf/OverleafLibraryWorkspace.swift",
@@ -206,6 +201,7 @@
       "sources": [
         "Sources/Remile/Assistant/AIControls.swift",
         "Sources/Remile/Convert/ConvertWorkspace.swift",
+        "Sources/Remile/LaTeX/TeXProjectSidebar.swift",
         "Sources/Remile/Reference/ReferenceCleanupReview.swift",
         "Sources/Remile/Reference/ReferenceHarbour.swift",
         "Sources/Remile/Reference/ReferencePreview.swift",
@@ -598,8 +594,7 @@
     {
       "name": "pencil.line",
       "sources": [
-        "Sources/Remile/PDF/PDFDrawing.swift",
-        "Sources/Remile/PDF/PDFWorkspace.swift"
+        "Sources/Remile/PDF/PDFDrawing.swift"
       ]
     },
     {
@@ -724,6 +719,7 @@
     {
       "name": "square.and.arrow.up",
       "sources": [
+        "Sources/Remile/App/RemileControls.swift",
         "Sources/Remile/Overleaf/OverleafReviewPanel.swift",
         "Sources/Remile/PDF/PDFCommentExportMenu.swift",
         "Sources/Remile/Reference/ReferenceWorkspace.swift",
@@ -830,12 +826,6 @@
         "Sources/Remile/Reference/ReferencePreview.swift",
         "Sources/Remile/Reference/ReferenceWorkspace.swift",
         "Sources/Remile/Writer/WriterWorkspace.swift"
-      ]
-    },
-    {
-      "name": "tray.and.arrow.up",
-      "sources": [
-        "Sources/Remile/App/RemileControls.swift"
       ]
     },
     {

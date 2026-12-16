@@ -108,6 +108,21 @@ struct LibraryHit: Identifiable, Sendable {
 struct LibrarySearchPage: Sendable {
     let hits: [LibraryHit]
     let hasMore: Bool
+    let base: LibrarySearchBase?
+
+    init(hits: [LibraryHit], hasMore: Bool, base: LibrarySearchBase? = nil) {
+        self.hits = hits
+        self.hasMore = hasMore
+        self.base = base
+    }
+}
+
+struct LibrarySearchBase: Sendable {
+    fileprivate let rankerID: UUID
+    fileprivate let query: String
+    fileprivate let filter: LibrarySearchFilter
+    fileprivate let allowed: Set<Int64>?
+    fileprivate let scores: [Float]
 }
 
 struct LibraryProgress: Sendable {
@@ -490,30 +505,23 @@ actor LibraryIndex {
     private func indexFiles(_ files: [URL], folder: String, force: Bool,
                             progress: @Sendable (LibraryProgress) async -> Void) async throws {
         guard let first = files.first else { return }
-        let workers = indexWorkers
         let clock = ContinuousClock()
         await progress(LibraryProgress(completed: 0, total: files.count, name: first.lastPathComponent))
         var nextProgress = clock.now.advanced(by: .milliseconds(100))
         var completed = 0
-        for start in stride(from: 0, to: files.count, by: workers) {
-            let end = min(start + workers, files.count)
-            // Bound the number of decoded documents in memory and give each worker its own PDFDocument.
-            let prepared = await withTaskGroup(of: PreparedFile.self) { group in
-                for file in files[start..<end] {
-                    group.addTask {
-                        do {
-                            let document = try await SearchWorkerPool.shared.run { try Self.readIndexDocument(file) }
-                            return PreparedFile(url: file, document: .success(document))
-                        } catch { return PreparedFile(url: file, document: .failure(error)) }
-                    }
-                }
-                var results: [PreparedFile] = []
-                for await result in group { results.append(result) }
-                return results.sorted { $0.url.path < $1.url.path }
+        try await withThrowingTaskGroup(of: PreparedFile.self) { group in
+            var pending = files.makeIterator()
+            for _ in 0..<min(indexWorkers, files.count) {
+                guard let file = pending.next() else { break }
+                group.addTaskUnlessCancelled { await Self.prepareIndexFile(file) }
             }
-            for entry in prepared {
+            while let entry = try await group.next() {
                 try Task.checkCancellation()
                 try storeIndexDocument(entry.document, at: entry.url, folder: folder, force: force)
+                // Refill after storing so decoded PDFs stay within the worker budget.
+                if let file = pending.next() {
+                    group.addTaskUnlessCancelled { await Self.prepareIndexFile(file) }
+                }
                 completed += 1
                 if clock.now >= nextProgress || completed == files.count {
                     await progress(LibraryProgress(completed: completed, total: files.count, name: entry.url.lastPathComponent))
@@ -521,11 +529,19 @@ actor LibraryIndex {
                 }
             }
         }
+        try Task.checkCancellation()
     }
 
     private struct PreparedFile: Sendable {
         let url: URL
         let document: Result<IndexDocument, Error>
+    }
+
+    private static func prepareIndexFile(_ file: URL) async -> PreparedFile {
+        do {
+            let document = try await SearchWorkerPool.shared.run { try Self.readIndexDocument(file) }
+            return PreparedFile(url: file, document: .success(document))
+        } catch { return PreparedFile(url: file, document: .failure(error)) }
     }
 
     private struct IndexDocument: Sendable {
@@ -655,8 +671,8 @@ actor LibraryIndex {
         try queryTerms(query).map { "\"" + SearchNormalisation.indexText($0) + "\"" }.joined(separator: " AND ")
     }
 
-    func spellingSuggestions(_ query: String) throws -> [String] {
-        try connect()
+    func spellingSuggestions(_ query: String, includeBibliography: Bool = SearchScope.includesBibliography, filter: LibrarySearchFilter = .init()) throws -> [String] {
+        try connect(); try ensureSearchText()
         guard !query.contains("\""), let groups = try? Self.queryTerms(query), groups.count <= 6,
               groups.allSatisfy({ $0.allSatisfy { $0.isLetter || $0.isNumber } }) else { return [] }
         let words = groups.map { $0.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX")) }
@@ -669,12 +685,16 @@ actor LibraryIndex {
             changed += 1; guard changed <= 2 else { return [] }
             let limit = word.count >= 7 ? 2 : 1
             let row = try statement("SELECT term,doc FROM search_vocabulary WHERE length(term) BETWEEN CAST(? AS INTEGER) AND CAST(? AS INTEGER) ORDER BY doc DESC,term LIMIT 4000", [String(word.count - limit), String(word.count + limit)])
+            defer { sqlite3_finalize(row) }
             var candidates: [(String, Int, Int)] = []
-            while sqlite3_step(row) == SQLITE_ROW {
+            var status = sqlite3_step(row)
+            while status == SQLITE_ROW {
+                try Task.checkCancellation()
                 let term = text(row, 0), distance = SearchExpansion.distance(word, term, limit: limit)
                 if distance <= limit { candidates.append((term, distance, Int(sqlite3_column_int(row, 1)))) }
+                status = sqlite3_step(row)
             }
-            sqlite3_finalize(row)
+            guard status == SQLITE_DONE else { throw failure() }
             candidates.sort { a, b in a.1 == b.1 ? (a.2 == b.2 ? a.0 < b.0 : a.2 > b.2) : a.1 < b.1 }
             guard !candidates.isEmpty else { return [] }
             choices.append(candidates.prefix(2).map { $0.0 })
@@ -685,7 +705,7 @@ actor LibraryIndex {
         var suggestions: [String] = []
         for variant in variants {
             let text = variant.joined(separator: " ")
-            if try !search(text).isEmpty { suggestions.append(text) }
+            if try hasSearchMatch(text, includeBibliography: includeBibliography, filter: filter) { suggestions.append(text) }
         }
         return suggestions
     }
@@ -810,10 +830,7 @@ actor LibraryIndex {
     }
 
     /// Native B0 over the complete current library; no FTS candidate truncation before ranking.
-    func rankedSearch(_ query: String, expansions: [String] = []) async throws -> [LibraryHit] {
-        try await rankedPage(query, expansions: expansions).hits
-    }
-    func rankedPage(_ query: String, expansions: [String] = [], offset: Int = 0, limit: Int = 200, includeBibliography: Bool = SearchScope.includesBibliography, filter: LibrarySearchFilter = .init()) async throws -> LibrarySearchPage {
+    func rankedPage(_ query: String, expansions: [String] = [], offset: Int = 0, limit: Int = 200, includeBibliography: Bool = SearchScope.includesBibliography, filter: LibrarySearchFilter = .init(), retainingBase: Bool = false, reuse base: LibrarySearchBase? = nil) async throws -> LibrarySearchPage {
         guard offset >= 0, limit > 0, offset <= Int.max - limit - 1 else { throw CocoaError(.coderInvalidValue) }
         try Task.checkCancellation()
         _ = try Self.queryTerms(query)
@@ -822,6 +839,27 @@ actor LibraryIndex {
             return LibrarySearchPage(hits: Array(hits.prefix(limit)), hasMore: hits.count > limit)
         }
         try prepareSearch(includeBibliography: includeBibliography)
+        let ranker = sparseRanker!
+        let previous = base.flatMap { value in
+            value.rankerID == ranker.id && value.query == query && value.filter == filter ? value : nil
+        }
+        let allowed: Set<Int64>?
+        if let previous { allowed = previous.allowed }
+        else { allowed = try matchingRows(query: query, includeBibliography: includeBibliography, filter: filter) }
+        let scores = try previous?.scores ?? (retainingBase && allowed?.isEmpty != true ? ranker.baseScores(query, allowed: allowed) : nil)
+        let ranked = try ranker.search(query, expansions: expansions, allowed: allowed,
+                                       offset: offset, limit: limit + 1, baseScores: scores)
+        let retained = retainingBase ? scores.map {
+            LibrarySearchBase(rankerID: ranker.id, query: query, filter: filter, allowed: allowed, scores: $0)
+        } : nil
+        let sources = try hitSources(ranked.prefix(limit))
+        let hits = try await Self.renderHits(sources, query: query, expansions: expansions,
+                                            includeBibliography: includeBibliography, maxWorkers: excerptWorkers)
+        try Task.checkCancellation()
+        return LibrarySearchPage(hits: hits, hasMore: ranked.count > limit, base: retained)
+    }
+
+    private func matchingRows(query: String, includeBibliography: Bool, filter: LibrarySearchFilter) throws -> Set<Int64>? {
         let regex = try NSRegularExpression(pattern: "\"([^\"]+)\"")
         let source = query as NSString
         let phrases = regex.matches(in: query, range: NSRange(location: 0, length: source.length)).map { source.substring(with: $0.range(at: 1)) }
@@ -829,13 +867,7 @@ actor LibraryIndex {
         if filter.requireAllWords { constraint = try Self.expression(query) }
         else if phrases.isEmpty { constraint = nil }
         else { constraint = phrases.map { "\"" + SearchNormalisation.indexText($0) + "\"" }.joined(separator: " AND ") }
-        let allowed = try matchingRows(expression: constraint, includeBibliography: includeBibliography, filter: filter)
-        let ranked = try sparseRanker!.search(query, expansions: expansions, allowed: allowed, offset: offset, limit: limit + 1)
-        let sources = try hitSources(ranked.prefix(limit))
-        let hits = try await Self.renderHits(sources, query: query, expansions: expansions,
-                                            includeBibliography: includeBibliography, maxWorkers: excerptWorkers)
-        try Task.checkCancellation()
-        return LibrarySearchPage(hits: hits, hasMore: ranked.count > limit)
+        return try matchingRows(expression: constraint, includeBibliography: includeBibliography, filter: filter)
     }
 
     private func matchingRows(expression: String?, includeBibliography: Bool, filter: LibrarySearchFilter) throws -> Set<Int64>? {
@@ -922,6 +954,31 @@ actor LibraryIndex {
         }
     }
 
+    private func hasSearchMatch(_ query: String, includeBibliography: Bool, filter: LibrarySearchFilter) throws -> Bool {
+        try Task.checkCancellation()
+        let literal = try Self.expression(query)
+        let expression = (filter.requireAllWords ? nil : SearchQuestion(query))?.expression ?? literal
+        let scope = filter.predicate
+        let row = try statement("SELECT 1 " + Self.searchMatchSQL + scope.sql + " LIMIT 1",
+                                [Self.searchMatchExpression(expression, includeBibliography: includeBibliography)] + scope.values)
+        defer { sqlite3_finalize(row) }
+        switch sqlite3_step(row) {
+        case SQLITE_ROW: return true
+        case SQLITE_DONE: return false
+        default: throw failure()
+        }
+    }
+
+    private static let searchMatchSQL = """
+        FROM search_pages JOIN pages ON pages.rowid=search_pages.rowid JOIN documents ON documents.path=pages.path
+        WHERE search_pages MATCH ? AND documents.error IS NULL
+        """
+
+    private static func searchMatchExpression(_ expression: String, includeBibliography: Bool) -> String {
+        let columns = includeBibliography ? "{heading body bibliography}" : "{heading body}"
+        return columns + " : (" + expression + ")"
+    }
+
     func search(_ query: String, interpretQuestions: Bool = true, offset: Int = 0, limit: Int = 200, includeBibliography: Bool = SearchScope.includesBibliography, filter: LibrarySearchFilter = .init()) throws -> [LibraryHit] {
         // Release temporary Foundation text objects between successive searches.
         return try autoreleasepool {
@@ -929,14 +986,12 @@ actor LibraryIndex {
             let literal = try Self.expression(query)
             let question = interpretQuestions && !filter.requireAllWords ? SearchQuestion(query) : nil
             let expression = question?.expression ?? literal
-            let columns = includeBibliography ? "{heading body bibliography}" : "{heading body}"
             let scope = filter.predicate
             let row = try statement("""
                 SELECT pages.path,pages.page,pages.body,bm25(search_pages,0,0,4,1,0.15),documents.folder,pages.heading
-                FROM search_pages JOIN pages ON pages.rowid=search_pages.rowid JOIN documents ON documents.path=pages.path
-                WHERE search_pages MATCH ? AND documents.error IS NULL \(scope.sql)
+                \(Self.searchMatchSQL)\(scope.sql)
                 ORDER BY bm25(search_pages,0,0,4,1,0.15),pages.path,CAST(pages.page AS INTEGER) LIMIT ? OFFSET ?
-                """, [columns + " : (" + expression + ")"] + scope.values + [String(limit), String(offset)])
+                """, [Self.searchMatchExpression(expression, includeBibliography: includeBibliography)] + scope.values + [String(limit), String(offset)])
             defer { sqlite3_finalize(row) }
             var results: [LibraryHit] = []
             var status = sqlite3_step(row)

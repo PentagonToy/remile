@@ -292,8 +292,9 @@ import CryptoKit
         do {
             if destination == nil, !dirty, url != nil { return true }
             var output = destination ?? url
+            let current = url?.resolvingSymlinksInPath().standardizedFileURL
             var bytes: Data?
-            if output?.standardizedFileURL == url?.standardizedFileURL, let foreignDocument {
+            if let requested = output, requested.resolvingSymlinksInPath().standardizedFileURL == current, let foreignDocument {
                 bytes = try foreignDocument.updating(self)
                 if bytes == nil {
                     guard destination == nil else { throw ReferenceFailure("This edit needs a DOCX copy to keep the original Word file.") }
@@ -302,21 +303,25 @@ import CryptoKit
             }
             guard let output = output ?? chooseDestination(pdf: false, copy: foreignDocument != nil) else { return false }
             guard output.pathExtension.lowercased() == "docx" else { throw ReferenceFailure("Save as DOCX. Use Export for a PDF copy.") }
-            if output.standardizedFileURL == url?.standardizedFileURL {
-                try requireUnchangedSource(output)
+            let replacesCurrent = output.resolvingSymlinksInPath().standardizedFileURL == current
+            if replacesCurrent {
                 if foreignDocument != nil && bytes == nil { throw ReferenceFailure("Choose a different name for the DOCX copy.") }
             } else { bytes = nil }
             let data = try bytes ?? WriterArchive.encode(self)
             let nextForeign = try bytes == nil ? nil : WriterForeignDocument(archive: WordArchive(data), text: storage)
             try StorageFileAccess.requireWritable(output)
-            try data.write(to: output, options: .atomic)
+            if replacesCurrent {
+                try StorageFileAccess.replace(output, with: data) { try requireUnchangedSource($0) }
+            } else {
+                try data.write(to: output, options: .atomic)
+            }
             foreignDocument = nextForeign
             url = output; sourceFingerprint = digest(data); dirty = false; revision = UUID(); didVisit?(output); return true
         }
         catch { self.error = error.localizedDescription; return false }
     }
     private func digest(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
-    private func digestFile(_ source: URL) throws -> String {
+    nonisolated private static func digestFile(_ source: URL) throws -> String {
         let values = try source.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
         guard values.isRegularFile == true, (values.fileSize ?? Int.max) <= 32_000_000 else { throw ReferenceFailure("Use a DOCX smaller than 32 MB.") }
         let file = try FileHandle(forReadingFrom: source); defer { try? file.close() }
@@ -327,7 +332,7 @@ import CryptoKit
         return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
     private func requireUnchangedSource(_ source: URL) throws {
-        guard let sourceFingerprint, try digestFile(source) == sourceFingerprint else { throw ReferenceFailure("This file changed outside Writer. Save a copy to keep both versions.") }
+        guard let sourceFingerprint, try Self.digestFile(source) == sourceFingerprint else { throw ReferenceFailure("This file changed outside Writer. Save a copy to keep both versions.") }
     }
     func chooseDestination(pdf: Bool, exporting: Bool = false, copy: Bool = false, chooseFormat: Bool = true) -> URL? {
         let panel = NSSavePanel(); panel.title = exporting ? "Export a copy" : copy ? "Save a copy" : "Save"; panel.prompt = exporting ? "Export" : "Save"
@@ -372,19 +377,34 @@ import CryptoKit
         guard panel.runModal() == .OK, let url = panel.url else { return }
         Task { _ = await openFile(url) }
     }
-    @discardableResult func openFile(_ url: URL) async -> Bool {
+    @discardableResult func openFile(_ url: URL, recordRecent: Bool = true) async -> Bool {
         guard !loading, confirmLeaving() else { return false }
         let expected = revision
         loading = true; defer { loading = false }
         do {
-            let fingerprint = try digestFile(url)
+            let (archive, fingerprint) = try await Task.detached(priority: .userInitiated) {
+                let attributes = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+                guard attributes.isRegularFile == true, (attributes.fileSize ?? Int.max) <= 32_000_000 else {
+                    throw ReferenceFailure("Use a DOCX smaller than 32 MB.")
+                }
+                let handle = try FileHandle(forReadingFrom: url)
+                defer { try? handle.close() }
+                let bytes = try handle.read(upToCount: 32_000_001) ?? Data()
+                guard bytes.count <= 32_000_000 else { throw ReferenceFailure("The Word file is too large.") }
+                return (try WordArchive(bytes), SourceDigest.hex(try SourceDigest.cancellableSHA256(bytes)))
+            }.value
             let candidate = WriterModel()
-            _ = try await WriterForeignImport.load(url, into: candidate)
+            try await WriterForeignImport.load(archive, into: candidate)
+            let currentFingerprint = try await Task.detached(priority: .userInitiated) {
+                try Self.digestFile(url)
+            }.value
+            try Task.checkCancellation()
             guard revision == expected else { throw ReferenceFailure("The document changed. Open the file again.") }
-            guard try digestFile(url) == fingerprint else { throw ReferenceFailure("The file changed while opening. Open it again.") }
+            guard currentFingerprint == fingerprint else { throw ReferenceFailure("The file changed while opening. Open it again.") }
             load(text: candidate.storage, objects: candidate.objects, paper: candidate.paper, landscape: candidate.landscape, pageStyle: candidate.pageStyle)
             self.url = url; sourceFingerprint = fingerprint; foreignDocument = candidate.foreignDocument; dirty = false; error = nil
-            undo.removeAllActions(); selected = nil; revision = UUID(); canvas?.rebuild(); didVisit?(url)
+            undo.removeAllActions(); selected = nil; revision = UUID(); canvas?.rebuild()
+            if recordRecent { didVisit?(url) }
             return true
         } catch { self.error = error.localizedDescription; return false }
     }

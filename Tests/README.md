@@ -22,7 +22,9 @@ Optional collaboration scenarios run with `zsh tools/check_overleaf_collaboratio
 
 Local Git benchmarks are opt-in through `REMILE_GIT_BENCHMARK=1`. They use temporary repositories and do not contact Overleaf. Hosted collaboration and account authentication require separate manual verification.
 
-Other `*Checks` directories retain focused integration fixtures not yet covered by the standard suite. They are not all duplicates. Run their matching `tools/check_*.sh` entry points when changing those areas. `tools/check_overleaf_safety.sh` combines Git (including review and source safety), commands, login and titlebar checks without running review twice. It does not replace `swift test`.
+Other `*Checks` directories retain focused integration fixtures. Run their matching `tools/check_*.sh` entry points when changing those areas. Use `tools/check_overleaf_git.sh` for the standard Overleaf Git suites alone or `tools/check_overleaf_safety.sh` for Git, commands, login and titlebar checks together.
+
+`LibrarySearchTests`, `DocumentAssistantTests` and `NetworkAccessTests` run with the standard suite. They use synthetic documents, temporary indexes, fixture providers and a local URL protocol. For an explicit on-device run with synthetic documents, use `zsh tools/check_reader_assistant.sh /absolute/external/test-directory --live` (or `--live-quality`) or `zsh tools/check_search_assistant.sh /absolute/external/test-directory --live`. These checks save transcripts in the chosen directory when Apple Intelligence is available.
 
 macOS CI also runs the existing Overleaf command routing, login-form and titlebar scripts. These fixtures need no live account. Keep those checks until their distinct behaviour is covered in the standard suite.
 

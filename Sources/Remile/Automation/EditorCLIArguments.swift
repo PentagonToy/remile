@@ -12,7 +12,7 @@ enum EditorCLIArguments {
         "overleaf": Rule(values: ["--id", "--connection", "--file", "--query", "--target", "--format", "--output"], flags: ["--show"], paths: 1...1),
         "help": Rule(), "--help": Rule(), "version": Rule(), "--version": Rule(),
         "documents": Rule(), "doctor": Rule(), "status": Rule(), "diagnostics": Rule(), "save": Rule(values: ["--output"]), "history": Rule(),
-        "read": Rule(values: ["--id", "--connection", "--file"]), "select": Rule(values: ["--file"]),
+        "read": Rule(values: ["--id", "--connection", "--file", "--format", "--pages", "--main"], paths: 0...1), "select": Rule(values: ["--file"]),
         "writer-page": Rule(values: ["--header", "--footer", "--top-line", "--bottom-line", "--page-numbers", "--columns", "--expected-sha256", "--target"], flags: ["--clear-header", "--clear-footer"]),
         "writer-object": Rule(values: ["--id", "--wrap", "--lock", "--expected-sha256", "--target"]),
         "writer-view": Rule(values: ["--zoom", "--rulers", "--target"], flags: ["--fit"]),
@@ -26,7 +26,7 @@ enum EditorCLIArguments {
         "rename": Rule(values: ["--file", "--name", "--kind"]),
         "files": Rule(values: ["--target"]),
         "move": Rule(values: ["--file", "--to", "--target"]),
-        "export": Rule(values: ["--kind", "--output"]),
+        "export": Rule(values: ["--kind", "--output", "--pages", "--main", "--file"], paths: 0...1),
         "transform": Rule(values: ["--action", "--file", "--start", "--length", "--expected-sha256"], flags: ["--apply"]),
         "review": Rule(values: ["--file", "--format", "--output"], flags: ["--run", "--stop", "--clear", "--criteria"], paths: 0...1),
         "pdf-regions": Rule(values: ["--page", "--region", "--output", "--expected-sha256"], flags: ["--tables"], paths: 1...1),
@@ -61,6 +61,22 @@ enum EditorCLIArguments {
             index += 1
         }
         guard rule.paths.contains(positionals.count) else { throw Failure("Provide the expected input path or query. Use --cli help.") }
+        let renderedRead = command == "read" && values["--format"] == "text"
+        let renderedExport = command == "export" && values["--kind"].flatMap(TeXRenderedExport.Format.init(rawValue:)) != nil
+        if renderedRead || renderedExport {
+            guard values["--id"] == nil, values["--connection"] == nil else {
+                throw Failure("Use an input path or --target for rendered text.")
+            }
+            if values["--main"] != nil, positionals.isEmpty { throw Failure("Use --main with a local project path.") }
+            if let file = values["--file"], !OverleafSourceFiles.validPath(file) {
+                throw Failure("Use a project-relative source path with --file.")
+            }
+        } else if command == "read" || command == "export" {
+            guard positionals.isEmpty, values["--format"] == nil, values["--pages"] == nil, values["--main"] == nil,
+                  command != "export" || values["--file"] == nil else {
+                throw Failure("Use read --format text or export --kind docx|markdown|text for rendered output.")
+            }
+        }
         if command == "move" {
             guard let source = values["--file"], let destination = values["--to"],
                   OverleafSourceFiles.validPath(source), OverleafSourceFiles.validPath(destination) else {

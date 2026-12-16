@@ -1,6 +1,6 @@
 # CLI
 
-Run `tools/remile help` or `/Applications/remile.app/Contents/MacOS/Remile --cli help`. Commands return JSON. `remile version` reports the same version as the application. Paths are absolute unless a command specifies a project-relative source file.
+Run `tools/remile help` or `/Applications/remile.app/Contents/MacOS/Remile --cli help`. Commands return JSON by default. Rendered text can go directly to stdout. `remile version` reports the same version as the application. Paths are absolute unless a command specifies a project-relative source file.
 
 Put an input path before options and quote paths or values containing spaces. Unknown, repeated and incomplete options fail before dispatch. Numeric options must be valid integers. Source offsets are non-negative UTF-16 values, and `--length` requires `--start`. The expected SHA-256 must match the lowercase hash returned by `read`.
 
@@ -151,7 +151,7 @@ Reference writes use the same transaction service as the native workspace:
 
 | Command | Result |
 | --- | --- |
-| `reference collect --library UUID --source-file /path/document.pdf` | Save a PDF through the same deduplicating operation as Search |
+| `reference collect --library UUID --source-file /path/document.pdf` | Save a PDF using local metadata and the same duplicate checks as Search |
 | `reference import --library UUID --source-file /path/records.bib` | Import BibTeX or a PDF into an explicit library or collection |
 | `reference recognise --id UUID --expected-revision UUID` | Fill missing metadata by DOI, arXiv ID, ISBN or title through the running app. Preserves existing fields |
 | `reference update --id UUID --expected-revision UUID --source-file /path/record.bib` | Replace metadata from one BibTeX entry, preserving the citation key and an omitted abstract |
@@ -239,6 +239,19 @@ Use `files` to refresh the sidebar and list project-relative paths. Pass one of 
 Markdown supports read, replace, save and export. Source replacement preserves the current view and supports Undo. Save is explicit. The eye control shows tracked edits in Markdown, LaTeX and Overleaf. Saving the source also saves the marks on this Mac. When a file changes elsewhere, remile restores marks where it can match unchanged text uniquely.
 
 [Manuscript review](manuscript-review.md) returns questions linked to captured source versions. Starting, stopping and clearing require the running app. Starting also requires the target LaTeX project to be open. `--run` returns immediately, so read `review` again for progress and results. An explicit project directory supports offline reading and export of saved results.
+
+## Rendered LaTeX text and editable exports
+
+```bash
+remile read --format text --target UUID
+remile read /absolute/project --format text --main manuscript.tex --file sections/methods.tex
+remile export /absolute/main.tex --kind docx --pages 2-4,7 --output /absolute/methods.docx
+remile export /absolute/manuscript.pdf --kind markdown --pages 3 --output /absolute/page.md
+```
+
+The open LaTeX or Overleaf project uses its current compiled PDF. An input project or TeX file on disk is compiled locally in a temporary directory. When `--file` points to an included chapter, remile compiles it with the main file's preamble. Page numbers are one-based PDF positions in the chosen render. Use `read --file` for the editable TeX source.
+
+Word and Markdown contain editable text extracted from the rendered pages. PDF layout, figures, tables and equation structure are outside this export. The text follows the PDF's reading order and printed macro expansion.
 
 ## Source tools
 

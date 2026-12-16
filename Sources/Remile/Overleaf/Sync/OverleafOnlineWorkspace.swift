@@ -4,15 +4,19 @@ import SwiftUI
 
 /// One visible-project Git writer with bounded foreground and collaboration checks.
 @MainActor final class OverleafOnlineWorkspace: ObservableObject {
-    private static let collaborationInterval: TimeInterval = 8
     @Published private(set) var enabled = false
     @Published private(set) var connecting = false
     @Published private(set) var connected = false
     @Published private(set) var reconnecting = false
     @Published private(set) var syncingFiles = false
     @Published private(set) var reviewing = false
+    nonisolated private static let defaultCollaborationInterval: TimeInterval = 8
     private let transport: String?
-    init(transport: String? = nil) { self.transport = transport }
+    private let collaborationInterval: TimeInterval
+    init(transport: String? = nil, collaborationInterval: TimeInterval = defaultCollaborationInterval) {
+        self.transport = transport
+        self.collaborationInterval = collaborationInterval
+    }
     deinit { ticker?.cancel() }
     @Published private(set) var recoveryDirectory: URL?
     @Published private(set) var recoveredDraftsDirectory: URL?
@@ -107,7 +111,7 @@ import SwiftUI
     func compilingSource() {
         guard enabled, visible, !loadingRemote, failures == 0 else { return }
         let now = Date()
-        nextCheck = min(nextCheck, max(now, lastAttempt.addingTimeInterval(Self.collaborationInterval)))
+        nextCheck = min(nextCheck, max(now, lastAttempt.addingTimeInterval(collaborationInterval)))
         if !connecting { wake() }
     }
     func setVisible(_ value: Bool) {
@@ -165,7 +169,8 @@ import SwiftUI
     static func foregroundDeadline(now: Date, attempt: Date) -> Date {
         max(now, attempt.addingTimeInterval(15))
     }
-    static func remoteDelay(unchangedChecks: Int, activeUntil: Date, now: Date) -> TimeInterval {
+    static func remoteDelay(unchangedChecks: Int, activeUntil: Date, now: Date,
+                            collaborationInterval: TimeInterval = defaultCollaborationInterval) -> TimeInterval {
         now < activeUntil ? collaborationInterval : idleDelay(unchangedChecks: unchangedChecks)
     }
     private func scheduleAfterSync(remoteChanged: Bool, installed: Bool) {
@@ -174,8 +179,9 @@ import SwiftUI
         unchangedChecks = !installed && !remoteChanged && now >= collaborationUntil ? min(2, unchangedChecks + 1) : 0
         failures = 0
         serverRetryAt = .distantPast
-        let delay = installed || pendingDocumentCount > 0 ? Self.collaborationInterval
-            : Self.remoteDelay(unchangedChecks: unchangedChecks, activeUntil: collaborationUntil, now: now)
+        let delay = installed || pendingDocumentCount > 0 ? collaborationInterval
+            : Self.remoteDelay(unchangedChecks: unchangedChecks, activeUntil: collaborationUntil, now: now,
+                               collaborationInterval: collaborationInterval)
         nextCheck = now.addingTimeInterval(delay)
     }
     private func startTicker() {
@@ -196,7 +202,8 @@ import SwiftUI
     static func idleDelay(unchangedChecks: Int) -> TimeInterval {
         unchangedChecks < 2 ? 30 : 60
     }
-    static func editDeadline(first: Date, last: Date, attempt: Date) -> Date {
+    static func editDeadline(first: Date, last: Date, attempt: Date,
+                             collaborationInterval: TimeInterval = defaultCollaborationInterval) -> Date {
         let ready = min(last.addingTimeInterval(1), first.addingTimeInterval(collaborationInterval))
         return max(ready, attempt.addingTimeInterval(collaborationInterval))
     }
@@ -209,10 +216,10 @@ import SwiftUI
         if library?.busy == true || library?.review != nil || connection.map({ library?.liveOwned.contains($0.id) == true }) == true { return 15 }
         let deadline: Date
         if let firstEdit {
-            let edit = Self.editDeadline(first: firstEdit, last: lastEdit, attempt: lastAttempt)
+            let edit = Self.editDeadline(first: firstEdit, last: lastEdit, attempt: lastAttempt, collaborationInterval: collaborationInterval)
             deadline = failures == 0 ? min(edit, nextCheck) : max(edit, nextCheck)
         } else { deadline = nextCheck }
-        let spacing = lastAttempt.addingTimeInterval(Self.collaborationInterval)
+        let spacing = lastAttempt.addingTimeInterval(collaborationInterval)
         return max(1, max(spacing, serverRetryAt, deadline).timeIntervalSinceNow)
     }
     func retry(allowKeychainApproval: Bool = false) async {
@@ -290,12 +297,13 @@ import SwiftUI
         }
         guard !library.busy, library.review == nil, !library.liveOwned.contains(connection.id) else { return }
         let now = Date()
-        let ready = firstEdit.map { now >= Self.editDeadline(first: $0, last: lastEdit, attempt: lastAttempt) } ?? false
-        let spacing = lastAttempt.addingTimeInterval(Self.collaborationInterval)
+        let ready = firstEdit.map { now >= Self.editDeadline(first: $0, last: lastEdit, attempt: lastAttempt, collaborationInterval: collaborationInterval) } ?? false
+        let spacing = lastAttempt.addingTimeInterval(collaborationInterval)
         guard now >= serverRetryAt, force || (now >= spacing && (now >= nextCheck || (ready && failures == 0))) else { return }
         let epoch = generation
         connecting = true; syncingFiles = true
         lastAttempt = now
+        var attemptedRevision = (project.editRevision, project.fileRevision)
         defer { connecting = false; syncingFiles = false }
         do {
             let lease = try library.writerLease(connection)
@@ -313,13 +321,16 @@ import SwiftUI
             guard !project.dirty || project.save() else { throw OverleafGit.Failure("Save the project before syncing.") }
             recoveryDirectory = folder
             let revision = project.editRevision, fileRevision = project.fileRevision
+            attemptedRevision = (revision, fileRevision)
             gitChecks += 1
             let (attempt, transfers, preparedDrafts) = try await Self.background {
                 var transfers: [OverleafGit.Transfer] = []
                 var drafts: [OverleafDraft.Recovery] = []
                 let attempt = Result {
-                    try OverleafGitSync.synchronise(connection, root: root, recovery: folder, transport: transport,
-                                                   allowPush: allowPush, rejecting: rejecting, recovered: { drafts.append($0) }) { transfers.append($0) }
+                    let verifiedBase = try allowPush ? nil : OverleafGitSync.verifiedBase(connection, at: root, transport: transport)
+                    return try OverleafGitSync.synchronise(connection, root: root, recovery: folder, transport: transport,
+                                                          allowPush: allowPush, verifiedBase: verifiedBase, rejecting: rejecting,
+                                                          recovered: { drafts.append($0) }) { transfers.append($0) }
                 }
                 return (attempt, transfers, drafts)
             }
@@ -358,7 +369,7 @@ import SwiftUI
             || (error as? OverleafSourceFiles.Failure) == .stale {
             guard generation == epoch else { return }
             connected = false; reconnecting = true; issue = nil; failures = 0
-            nextCheck = max(Date(), lastAttempt.addingTimeInterval(Self.collaborationInterval))
+            nextCheck = max(Date(), lastAttempt.addingTimeInterval(collaborationInterval))
         }
         catch {
             guard generation == epoch else { return }
@@ -367,8 +378,14 @@ import SwiftUI
             let sourceConflict = error is OverleafGitSync.OlderSnapshot || (error as? OverleafSource.Failure) == .conflict
             let reviewFailure = error as? OverleafGitSync.ReviewRequired
             let canRetry = sourceConflict || reviewFailure?.retryAfterEditing == true
-            retryConflictAfterRevision = canRetry ? (project.editRevision, project.fileRevision) : nil
-            requiresGitReview = sourceConflict || reviewFailure != nil || issue?.contains("Review changes") == true
+            if canRetry, attemptedRevision != (project.editRevision, project.fileRevision) {
+                issue = nil; retryConflictAfterRevision = nil
+                reconnecting = true; pauseReason = "Sync delayed"; failures = 0
+                nextCheck = max(Date(), lastAttempt.addingTimeInterval(collaborationInterval))
+                return
+            }
+            retryConflictAfterRevision = canRetry ? attemptedRevision : nil
+            requiresGitReview = sourceConflict || reviewFailure != nil
             reconnecting = !requiresGitReview
             pauseReason = requiresGitReview ? "Review needed" : "Sync delayed"
             failures = min(failures + 1, 6)

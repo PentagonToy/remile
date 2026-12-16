@@ -1,12 +1,77 @@
 import SwiftUI
 import AppKit
+#if canImport(Sparkle)
+import Sparkle
+#endif
 
-@MainActor final class RemileUpdates: ObservableObject {
+@MainActor final class RemileUpdates: NSObject, ObservableObject {
     static let shared = RemileUpdates()
     @Published private(set) var checking = false
     @Published private(set) var release: RemileRelease?
     @Published private(set) var message: String?
-    func check() async {
+    private static let brewUpgrade = "brew upgrade --cask remile"
+    private var homebrewManaged: Bool {
+        let home = Bundle.main.bundleURL.resolvingSymlinksInPath().path
+        let environment = ProcessInfo.processInfo.environment
+        let caskrooms = [environment["HOMEBREW_CASKROOM"], environment["HOMEBREW_PREFIX"].map { $0 + "/Caskroom" }]
+            .compactMap { $0 } + ["/opt/homebrew/Caskroom", "/usr/local/Caskroom"]
+        let manager = FileManager.default
+        let standardLocations = ["/Applications/remile.app",
+                                 manager.homeDirectoryForCurrentUser.appendingPathComponent("Applications/remile.app").path]
+        return caskrooms.contains { path in
+            let receipt = URL(fileURLWithPath: path).appendingPathComponent("remile", isDirectory: true)
+            return home.hasPrefix(receipt.resolvingSymlinksInPath().path + "/")
+                || (standardLocations.contains(home) && manager.fileExists(atPath: receipt.appendingPathComponent(".metadata").path))
+        }
+    }
+
+    #if canImport(Sparkle)
+    private lazy var updater = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil)
+    #endif
+
+    func check(showResult: Bool = false) async {
+        guard !checking else { return }
+        if NetworkAccess.offline {
+            release = nil
+            message = "Turn off Work offline to check for updates."
+            if showResult { presentResult() }
+            return
+        }
+        if homebrewManaged {
+            message = "Update your Homebrew installation with \(Self.brewUpgrade)."
+            release = nil
+            if showResult { presentResult() }
+            return
+        }
+        #if canImport(Sparkle)
+        if let key = Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") as? String,
+           Data(base64Encoded: key)?.count == 32,
+           Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil {
+            message = nil
+            release = nil
+            updater.checkForUpdates(nil)
+            return
+        }
+        #endif
+        await checkGitHub()
+        if showResult { presentResult() }
+    }
+
+    private func presentResult() {
+        let alert = NSAlert()
+        alert.messageText = release.map { "remile. \($0.version) is available" } ?? "Check for Updates"
+        alert.informativeText = message ?? ""
+        if let release {
+            alert.addButton(withTitle: "Download Update…")
+            alert.addButton(withTitle: "Later")
+            if alert.runModal() == .alertFirstButtonReturn, !NetworkAccess.offline { NSWorkspace.shared.open(release.download) }
+        } else {
+            alert.addButton(withTitle: "OK")
+            alert.runModal()
+        }
+    }
+
+    private func checkGitHub() async {
         guard !checking, let current = RemileVersion(RemileRelease.current) else { return }
         checking = true; message = nil; release = nil
         defer { checking = false }
@@ -31,6 +96,14 @@ import AppKit
     }
 }
 
+#if canImport(Sparkle)
+extension RemileUpdates: SPUUpdaterDelegate {
+    func updater(_ updater: SPUUpdater, mayPerform updateCheck: SPUUpdateCheck) throws {
+        try NetworkAccess.requireOnline()
+    }
+}
+#endif
+
 struct RemileUpdateSettings: View {
     @ObservedObject private var updates = RemileUpdates.shared
     var body: some View {
@@ -38,7 +111,7 @@ struct RemileUpdateSettings: View {
             HStack {
                 Text("remile. \(RemileRelease.current)").monospacedDigit()
                 Spacer()
-                Button(updates.checking ? "Checking…" : "Check for updates") { Task { await updates.check() } }.disabled(updates.checking)
+                Button(updates.checking ? "Checking…" : "Check for Updates…") { Task { await updates.check() } }.disabled(updates.checking)
             }
             if let release = updates.release {
                 HStack { Text("Version \(release.version.description) is available."); Spacer(); ExternalLink("Download update…", destination: release.download) }

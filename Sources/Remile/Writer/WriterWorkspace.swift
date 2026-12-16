@@ -5,6 +5,8 @@ struct WriterWorkspace: View {
     @ObservedObject var model: WriterModel
     let goHome: () -> Void
     @StateObject private var state = Presentation()
+    @State private var documentFocused = false
+    @Environment(\.workspaceForeground) private var workspaceForeground
     @AppStorage("editor.spellcheck") private var spelling = true
     @RemileMotionDisabled private var reduceMotion
     private final class Presentation: ObservableObject {
@@ -22,7 +24,7 @@ struct WriterWorkspace: View {
             toolbar
             GeometryReader { geometry in
                 ReaderSplit(isPresented: state.tools, animatesResizing: false, initial: min(320, max(250, geometry.size.width * 0.22)), minimum: 250, maximum: 340, minimumContent: 380, label: "writer tools", paneSurface: RemileStyle.sidebar, contentSurface: RemileStyle.background,
-                            dividerToolbars: (0, documentToolbarHeight), pane: {
+                            dividerToolbars: (0, documentToolbarHeight), dividerToolbarFocus: (false, workspaceForeground && documentFocused), pane: {
                     tools.opacity(state.tools ? 1 : 0)
                         .animation(reduceMotion ? nil : RemileMotion.panel, value: state.tools)
                 }, content: { document })
@@ -36,6 +38,10 @@ struct WriterWorkspace: View {
                 ReaderThemeButton()
             }.font(RemileType.caption).padding(.horizontal, 12).frame(minHeight: 32).background(RemileStyle.editorBar)
         }.font(RemileType.control).background(RemileStyle.background).tint(RemileStyle.accent)
+            .background(WindowResponderObserver { responder in
+                let focused = model.canvas.map { canvas in responder === canvas || responder?.isDescendant(of: canvas) == true } ?? false
+                if documentFocused != focused { documentFocused = focused }
+            })
             .sheet(isPresented: $state.formula) { formula }
             .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
                 Task { @MainActor in model.canvas?.refreshCompletion() }
@@ -277,7 +283,8 @@ struct WriterWorkspace: View {
                 } label: { Text("\(Int((model.zoom * 100).rounded()))%").monospacedDigit() }.fixedSize().remileHelp("Zoom")
                 Button { model.setZoom(model.zoom + 0.1) } label: { SymbolIcon(systemName: "plus") }.disabled(model.zoom >= 2).accessibilityLabel("Zoom in")
                 Button("Fit") { model.fitPage() }.remileHelp("Fit page to available space")
-            }.buttonStyle(RemileCompactToolStyle()).font(RemileType.small).padding(.horizontal, 10).frame(height: documentToolbarHeight).background(RemileStyle.editorBar)
+            }.buttonStyle(RemileCompactToolStyle()).font(RemileType.small).padding(.horizontal, 10).frame(maxWidth: .infinity).frame(height: documentToolbarHeight)
+                .background { WorkspaceFocusBar(focused: workspaceForeground && documentFocused) }
             WriterSurface(model: model).allowsHitTesting(!model.loading)
         }
     }

@@ -49,6 +49,7 @@ final class ReadingSession: ObservableObject {
     @Published private(set) var isUntitled = false
     private var original = Data() { didSet { cachedContentChange = nil } }
     private var cachedContentChange: Bool?
+    private var preparedPDFDocument: PDFDocument?
     private var observedPDFVersion: PDFFileAccess.Version?
     private var pdfRefreshTask: Task<Void, Never>?
     private var pdfRefreshGeneration = UUID()
@@ -68,17 +69,26 @@ final class ReadingSession: ObservableObject {
         cachedContentChange = changed
         return changed
     }
-    func open(_ destination: URL, data suppliedData: Data? = nil, recordRecent: Bool = true) throws {
+    func open(_ destination: URL, data suppliedData: Data? = nil, recordRecent: Bool = true,
+              beforeReplacing: () -> Bool = { true }) throws {
         if destination.standardizedFileURL == url?.standardizedFileURL { return }
         let data = try suppliedData ?? Data(contentsOf: destination)
         let content: ReadingDocument.Content
-        if destination.pathExtension.lowercased() == "pdf" { content = .pdf(data) }
-        else {
+        let preparedPDF: PDFDocument?
+        if destination.pathExtension.lowercased() == "pdf" {
+            guard let pdf = PDFDocument(data: data), pdf.isLocked || pdf.pageCount > 0 else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            preparedPDF = pdf
+            content = .pdf(data)
+        } else {
+            preparedPDF = nil
             guard let text = String(data: data, encoding: .utf8) else { throw CocoaError(.fileReadInapplicableStringEncoding) }
             content = .markdown(text)
         }
-        guard confirmLeaving() else { return }
+        guard confirmLeaving(), beforeReplacing() else { return }
         cancelPDFRefresh()
+        preparedPDFDocument = preparedPDF
         pdfChangedOutside = false; pdfFileError = nil
         observedPDFVersion = suppliedData == nil ? try? PDFFileAccess.Version(destination) : nil
         pdfSession?.protection.finish()
@@ -92,9 +102,15 @@ final class ReadingSession: ObservableObject {
         }
         if recordRecent { NSDocumentController.shared.noteNewRecentDocumentURL(destination) }
     }
+    func takePreparedPDFDocument(for data: Data) -> PDFDocument? {
+        defer { preparedPDFDocument = nil }
+        return data == original ? preparedPDFDocument : nil
+    }
+
     @discardableResult func newMarkdown() -> Bool {
         guard confirmLeaving() else { return false }
         cancelPDFRefresh()
+        preparedPDFDocument = nil
         pdfChangedOutside = false; pdfFileError = nil; observedPDFVersion = nil
         pdfSession?.protection.finish()
         externalEdits = []; provenance = EditorProvenance.Tracker(); editSource = nil; commentsExport = nil; pdfInspection = nil; pdfSession = nil
@@ -145,13 +161,16 @@ final class ReadingSession: ObservableObject {
         panel.allowsOtherFileTypes = false
         guard panel.runModal() == .OK, let destination = panel.url else { return }
         do {
-            if destination.resolvingSymlinksInPath() == url?.resolvingSymlinksInPath() {
-                guard try Data(contentsOf: destination) == original else {
+            try StorageFileAccess.requireWritable(destination)
+            if let url, destination.resolvingSymlinksInPath() == url.resolvingSymlinksInPath() {
+                do { try writeCurrentDocument(to: destination) }
+                catch StorageFileAccess.SaveFailure.changed {
                     throw NSError(domain: "Remile", code: 1, userInfo: [NSLocalizedDescriptionKey: "Choose a different name to keep both versions of this file."])
                 }
+                finishSave(at: url)
+            } else {
+                try bytes.write(to: destination, options: .atomic)
             }
-            try StorageFileAccess.requireWritable(destination)
-            try bytes.write(to: destination, options: .atomic)
         } catch { NSAlert(error: error).runModal(); return }
     }
     @discardableResult func save() -> Bool {
@@ -170,18 +189,33 @@ final class ReadingSession: ObservableObject {
             catch { NSAlert(error: error).runModal(); return false }
         }
         do {
-            // Avoid overwriting a document edited in another application.
-            guard try Data(contentsOf: url) == original else {
-                if case .pdf = document.content { pdfChangedOutside = true }
-                throw NSError(domain: "Remile", code: 1, userInfo: [NSLocalizedDescriptionKey: "This file changed in another app. Keep this window open and save a copy before replacing it."])
-            }
-            let data = bytes; try data.write(to: url, options: .atomic); original = data
-            observedPDFVersion = try? PDFFileAccess.Version(url)
-            pdfChangedOutside = false; pdfFileError = nil
-            saveEditMarks(at: url)
-            pdfSession?.protection.committed()
-            objectWillChange.send(); return true
+            try writeCurrentDocument(to: url)
+            finishSave(at: url)
+            return true
+        } catch StorageFileAccess.SaveFailure.changed {
+            if case .pdf = document.content { pdfChangedOutside = true }
+            NSAlert(error: NSError(domain: "Remile", code: 1, userInfo: [NSLocalizedDescriptionKey: "This file changed in another app. Keep this window open and save a copy before replacing it."])).runModal()
+            return false
         } catch { NSAlert(error: error).runModal(); return false }
+    }
+
+    private func writeCurrentDocument(to url: URL) throws {
+        let data = bytes
+        if case .pdf = document.content {
+            try PDFFileAccess.replace(url, with: data) { $0 == original }
+        } else {
+            guard try Data(contentsOf: url) == original else { throw StorageFileAccess.SaveFailure.changed }
+            try data.write(to: url, options: .atomic)
+        }
+    }
+
+    private func finishSave(at url: URL) {
+        original = bytes
+        observedPDFVersion = try? PDFFileAccess.Version(url)
+        pdfChangedOutside = false; pdfFileError = nil
+        saveEditMarks(at: url)
+        pdfSession?.protection.committed()
+        objectWillChange.send()
     }
     private func saveEditMarks(at url: URL) {
         guard case .markdown(let source) = document.content, hasSavedEditMarks || !externalEdits.isEmpty else { return }
@@ -202,9 +236,10 @@ final class ReadingSession: ObservableObject {
         default: return false
         }
     }
-    @discardableResult func close() -> Bool {
-        guard confirmLeaving() else { return false }
+    @discardableResult func close(beforeClosing: () -> Bool = { true }) -> Bool {
+        guard confirmLeaving(), beforeClosing() else { return false }
         cancelPDFRefresh()
+        preparedPDFDocument = nil
         pdfChangedOutside = false; pdfFileError = nil; observedPDFVersion = nil
         pdfSession?.protection.finish()
         externalEdits = []; provenance = EditorProvenance.Tracker(); editSource = nil; commentsExport = nil; pdfInspection = nil; pdfSession = nil
@@ -255,8 +290,12 @@ final class ReadingSession: ObservableObject {
                 observedPDFVersion = snapshot.version; pdfChangedOutside = true; return
             }
             guard let pdf = PDFDocument(data: snapshot.data), pdf.pageCount > 0 else { throw CocoaError(.fileReadCorruptFile) }
-            pdfSession?.persistReadingPosition()
-            pdfSession?.discardChanges(to: snapshot.data)
+            if let pdfSession {
+                pdfSession.persistReadingPosition()
+                pdfSession.discardChanges(to: snapshot.data, validatedDocument: pdf)
+            } else {
+                preparedPDFDocument = pdf
+            }
             document.content = .pdf(snapshot.data)
             original = snapshot.data
         }
@@ -592,6 +631,16 @@ final class RemileWindows: ObservableObject {
     private let index: LibraryIndex
     init(index: LibraryIndex = .shared) { self.index = index }
     var models: [HomeModel] { entries.values.map { $0.1 } }
+    func isPDFOpenInReader(_ url: URL) -> Bool {
+        let target = url.resolvingSymlinksInPath().standardizedFileURL
+        return entries.values.contains { _, home in
+            [home.reader, home.libraryReader].contains { reader in
+                guard case .pdf = reader.document.content else { return false }
+                return reader.url?.resolvingSymlinksInPath().standardizedFileURL == target
+            }
+        }
+    }
+
     func focusOpenTeXProject(_ root: URL) -> Bool {
         guard let (window, home) = entries.values.first(where: { $0.1.texProject?.root == root.standardizedFileURL }) else { return false }
         home.resumeEditor()
@@ -626,7 +675,7 @@ final class RemileWindows: ObservableObject {
             defer { preparingPDFTab = nil; prepareNextPDFTab() }
             do {
                 let data = try await Task.detached(priority: .userInitiated) {
-                    try Data(contentsOf: request.url, options: .mappedIfSafe)
+                    try StoragePaths.readDocument(request.url)
                 }.value
                 guard entries[request.parent] != nil, let createWindow else { return }
                 preparedPDFTab = (request, data)

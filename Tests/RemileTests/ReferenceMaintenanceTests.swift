@@ -3,6 +3,39 @@ import PDFKit
 @testable import Remile
 
 final class ReferenceMaintenanceTests: XCTestCase {
+    @MainActor func testTrashMenuOffersPermanentDeletion() throws {
+        let workspace = ReferenceWorkspace(model: ReferenceModel(repository: repository), goHome: {})
+        var record = ReferenceRecord(fields: ["title": "Discarded reference"])
+        XCTAssertNil(workspace.referenceMenu(for: record)?.item(withTitle: "Delete Permanently…"))
+        record.trashed = Date()
+        let menu = try XCTUnwrap(workspace.referenceMenu(for: record))
+        XCTAssertNotNil(menu.item(withTitle: "Restore"))
+        XCTAssertNotNil(menu.item(withTitle: "Delete Permanently…")?.target)
+    }
+
+    func testPermanentlyDeletingSelectedTrashPreservesOtherReferencesAndSharedPDFs() throws {
+        let shared = try pdfRecord()
+        let duplicate = try repository.duplicate(shared.id)
+        let unshared = try pdfRecord(name: "second", width: 250)
+        let untouched = try XCTUnwrap(repository.add([ReferenceRecord(fields: ["title": "Other discarded reference"])]).first)
+        for record in [duplicate, unshared, untouched] { try repository.trash(record.id) }
+
+        let records = try repository.records()
+        let selection = Dictionary(uniqueKeysWithValues: records.filter { $0.id == duplicate.id || $0.id == unshared.id }.map { ($0.id, $0.revision) })
+        var invalid = selection
+        invalid[shared.id] = records.first { $0.id == shared.id }?.revision
+        XCTAssertThrowsError(try repository.deleteTrashedRecords(invalid))
+        XCTAssertEqual(Set(try repository.records().map(\.id)), Set(records.map(\.id)))
+        try repository.deleteTrashedRecords(selection)
+
+        XCTAssertEqual(Set(try repository.records().map(\.id)), Set([shared.id, untouched.id]))
+        let sharedPDF = try XCTUnwrap(shared.attachments.first)
+        let unsharedPDF = try XCTUnwrap(unshared.attachments.first)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: repository.attachmentURL(sharedPDF).path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: repository.attachmentURL(unsharedPDF).path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appendingPathComponent("second.pdf").path))
+    }
+
     func testAbstractFormattingHidesPublisherHeadingAndIndentation() throws {
         let body = "Developing accurate models takes time.\n\nOur results are reproducible."
         let stored = "Abstract\n                  \n                    Developing accurate models takes time.\n \n    Our results are reproducible."
@@ -107,12 +140,12 @@ final class ReferenceMaintenanceTests: XCTestCase {
         repository = ReferenceRepository(root: folder.appendingPathComponent("Library"))
     }
     override func tearDownWithError() throws { try FileManager.default.removeItem(at: folder) }
-    private func pdfRecord() throws -> ReferenceRecord {
-        let url = folder.appendingPathComponent("paper.pdf")
-        var box = CGRect(x: 0, y: 0, width: 200, height: 300)
+    private func pdfRecord(name: String = "paper", width: CGFloat = 200) throws -> ReferenceRecord {
+        let url = folder.appendingPathComponent(name + ".pdf")
+        var box = CGRect(x: 0, y: 0, width: width, height: 300)
         let context = try XCTUnwrap(CGContext(url as CFURL, mediaBox: &box, nil))
         context.beginPDFPage(nil); context.endPDFPage(); context.closePDF()
-        return try repository.addFetched(ReferenceRecord(fields: ["title": "A paper", "doi": "10.1000/paper"]), pdf: Data(contentsOf: url), libraryID: ReferenceLibrary.primaryID)
+        return try repository.addFetched(ReferenceRecord(fields: ["title": "A " + name, "doi": "10.1000/" + name]), pdf: Data(contentsOf: url), libraryID: ReferenceLibrary.primaryID)
     }
     func testThumbnailReloadsWhenAttachmentContentChangesAtSameURL() async throws {
         let record = try pdfRecord()

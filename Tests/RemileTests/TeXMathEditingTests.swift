@@ -40,6 +40,52 @@ final class TeXMathEditingTests: XCTestCase {
         }
     }
 
+    func testTabUsesRendererArgumentsAndKeepsLiteralTextOutOfMath() {
+        for (markedSource, advance) in [
+            (#"$\text{word¦}$"#, 1),
+            (#"$\textrm{word¦}$"#, 1),
+            (#"$\textup{word¦}$"#, 1),
+            (#"$\dbinom{x¦}{y}$"#, 2),
+            (#"$\dbinom{x}{y¦}$"#, 1),
+        ] {
+            let (source, selection) = input(markedSource)
+            XCTAssertEqual(TeXMathEditing.tabDestination(source, selection: selection), selection.location + advance)
+        }
+        let (source, selection) = input(#"$\textup{word¦}$"#)
+        XCTAssertFalse(TeXMathEditing.isInMath(source as NSString, caret: selection.location))
+        XCTAssertNil(TeXMathEditing.scriptChange(source, selection: selection, marker: "_"))
+        let (prose, proseCaret) = input(#"\textrm{word¦}"#)
+        XCTAssertNil(TeXMathEditing.tabDestination(prose, selection: proseCaret))
+    }
+
+    func testLongMathContextReusesOnlyUneditedCheckpoints() throws {
+        let prefix = String(repeating: "Background text with $x$ and a comment. % abc\n", count: 12_000)
+        let (source, selection) = input(prefix + "$$\nx¦+1\n$$")
+        let cache = TeXMathEditing.Checkpoints()
+        let old = cache.ticket()
+        XCTAssertGreaterThan(selection.location, 512_000)
+        let original = try XCTUnwrap(TeXMathEditing.formula(source, selection: selection, checkpoint: old))
+        XCTAssertEqual(original.source, "x+1")
+        XCTAssertTrue(TeXMathEditing.isInMath(source as NSString, caret: selection.location, checkpoint: old))
+        XCTAssertEqual(TeXMathEditing.formula(source, selection: selection, checkpoint: old), original)
+
+        let opening = (prefix as NSString).length
+        cache.invalidate(from: opening)
+        let (edited, caret) = input(prefix + "\\begin{verbatim}\nx¦+1\n\\end{verbatim}")
+        XCTAssertNil(TeXMathEditing.formula(edited, selection: caret, checkpoint: cache.ticket()))
+        XCTAssertNil(TeXMathEditing.formula(edited, selection: caret, checkpoint: old))
+
+        cache.invalidate(from: 0)
+        let (commented, commentedCaret) = input("\\begin{verbatim}\n" + source + "¦")
+        XCTAssertFalse(TeXMathEditing.isInMath(commented as NSString, caret: commentedCaret.location, checkpoint: cache.ticket()))
+    }
+
+    func testVeryLongUnclosedVerbStillExcludesMath() {
+        let (source, selection) = input(#"$\verb|$x¦$"# + String(repeating: "a", count: 10_000))
+        XCTAssertFalse(TeXMathEditing.isInMath(source as NSString, caret: selection.location))
+        XCTAssertNil(TeXMathEditing.formula(source, selection: selection))
+    }
+
     func testSubscriptPairsInTeXMathAndUsesUTF16Offsets() throws {
         for example in [#"한글 🌊 $u¦$"#, "$$\nu¦\n$$", #"\(u¦\)"#, #"\[u¦\]"#, #"\begin{equation}u¦\end{equation}"#, #"\begin{align*}u¦ &= v\end{align*}"#] {
             let (source, selection) = input(example)
@@ -73,7 +119,7 @@ final class TeXMathEditingTests: XCTestCase {
             XCTAssertEqual(TeXMathEditing.tabDestination(source, selection: selection), selection.location + distance, example)
         }
 
-        for example in [#"x_{t¦}"#, #"$\text{x¦}$"#, #"$\label{eq¦}$"#, #"$x_{t¦i}$"#, #"$x {t¦}$"#] {
+        for example in [#"x_{t¦}"#, #"$\label{eq¦}$"#, #"$x_{t¦i}$"#, #"$x {t¦}$"#] {
             let (source, selection) = input(example)
             XCTAssertNil(TeXMathEditing.tabDestination(source, selection: selection), example)
         }

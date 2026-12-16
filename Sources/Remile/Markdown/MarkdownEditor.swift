@@ -57,6 +57,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
     private var styledRange = NSRange(location: 0, length: 0)
     private var styleInvalidated = true
     private var storageObserver: NSObjectProtocol?
+    let mathCheckpoints = TeXMathEditing.Checkpoints()
     private var scrollObserver: NSObjectProtocol?
     private var settingsObserver: NSObjectProtocol?
     private var networkObserver: AnyCancellable?
@@ -235,6 +236,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
             completionTask = nil
             assistance.cancel()
             writingReview?.dismissSuggestion()
+            mathCheckpoints.invalidate(from: 0)
             documentID = document
             view.undoManager?.removeAllActions()
             clearFlash()
@@ -411,7 +413,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         guard equationPreviewEnabled, let document = mathDocument, let view = textView else { return }
         if mathPreview.overlaySize != .zero, mathPreview.content?.document == document,
            view.window?.firstResponder === view { revealCaretAboveEquationPreview() }
-        mathPreview.schedule(in: view, document: document)
+        mathPreview.schedule(in: view, document: document, checkpoint: mathCheckpoints.ticket())
     }
     private func continuesCitation(in view: NSTextView) -> Bool {
         guard let citationContinuation else { return false }
@@ -443,7 +445,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
             if let pending = self.pendingTeXAcceptance, let sourceView = view as? MarkdownSourceTextView {
                 self.pendingTeXAcceptance = nil
                 if pending.source == source, pending.selection == selection {
-                    let context = custom ?? EditorCompletion.context(source, selection: selection, tex: true)
+                    let context = custom ?? EditorCompletion.context(source, selection: selection, tex: true, checkpoint: self.mathCheckpoints.ticket())
                     if let context, let item = context.exactArgumentCommand(in: source) {
                         self.acceptTeXCommand(item, range: context.range)
                     } else {
@@ -455,7 +457,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
                 }
             }
             if self.texTheme != nil, ReferenceCitationCompletion.prefix(source, selection: selection) != nil, custom == nil { self.completion.dismiss(); return }
-            self.completion.show(in: view, tex: self.texTheme != nil, custom: custom, prepare: self.prepareCitation, failure: self.citationFailure, explicit: explicit)
+            self.completion.show(in: view, tex: self.texTheme != nil, custom: custom, checkpoint: self.mathCheckpoints.ticket(), prepare: self.prepareCitation, failure: self.citationFailure, explicit: explicit)
             if self.completion.visible { self.assistance.cancel() }
         }
     }
@@ -465,7 +467,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
               [36, 48].contains(event.keyCode), event.modifierFlags.intersection([.shift, .command, .control, .option]).isEmpty else { return false }
         let source = view.string, selection = view.selectedRange()
         guard selection.length == 0, selection.location > 0 else { return false }
-        if citationCompletion == nil, let context = EditorCompletion.context(source, selection: selection, tex: true),
+        if citationCompletion == nil, let context = EditorCompletion.context(source, selection: selection, tex: true, checkpoint: mathCheckpoints.ticket()),
            let item = context.exactArgumentCommand(in: source) {
             completionTask?.cancel()
             completionTask = nil
@@ -487,6 +489,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         apply(.init(range: range, text: item.insertion, selection: NSRange(location: destination, length: 0)), name: "Complete TeX")
     }
     private func sourceEdited(in edit: NSRange, changeInLength delta: Int) {
+        mathCheckpoints.invalidate(from: edit.location)
         // TextKit moves temporary attributes with the edit. Track their new extent for removal.
         if styledRange.length > 0, edit.location <= NSMaxRange(styledRange) {
             let previousEnd = NSMaxRange(edit) - delta
@@ -498,7 +501,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
                 styledRange = NSRange(location: start, length: end - start)
             }
         }
-        (scroll?.verticalRulerView as? EditorLineRuler)?.sourceChanged()
+        (scroll?.verticalRulerView as? EditorLineRuler)?.sourceChanged(at: edit.location)
         scheduleStyle()
     }
 
@@ -765,11 +768,11 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         if (replacementString == "_" || replacementString == "^"), mathDocument != nil {
             guard (textView as? MarkdownSourceTextView)?.typingMathScript == true,
                   textView.undoManager?.isUndoing != true, textView.undoManager?.isRedoing != true else { return true }
-            change = TeXMathEditing.scriptChange(textView.string, selection: affectedCharRange, marker: replacementString)
+            change = TeXMathEditing.scriptChange(textView.string, selection: affectedCharRange, marker: replacementString, checkpoint: mathCheckpoints.ticket())
         } else {
             let source = textView.string
             let mathPair = mathDocument != nil && textView.undoManager?.isUndoing != true && textView.undoManager?.isRedoing != true
-                ? TeXMathEditing.delimiterChange(source, selection: affectedCharRange, replacement: replacementString) : nil
+                ? TeXMathEditing.delimiterChange(source, selection: affectedCharRange, replacement: replacementString, checkpoint: mathCheckpoints.ticket()) : nil
             change = mathPair ?? MarkdownEditing.pair(source, range: affectedCharRange, replacement: replacementString)
         }
         guard let change else { return true }
@@ -795,7 +798,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
             }
         }
         if commandSelector == #selector(NSResponder.insertTab(_:)) {
-            if mathDocument != nil, let destination = TeXMathEditing.tabDestination(textView.string, selection: textView.selectedRange()) {
+            if mathDocument != nil, let destination = TeXMathEditing.tabDestination(textView.string, selection: textView.selectedRange(), checkpoint: mathCheckpoints.ticket()) {
                 let range = NSRange(location: destination, length: 0)
                 textView.setSelectedRange(range)
                 textView.scrollRangeToVisible(range)

@@ -57,10 +57,13 @@ struct ReferenceEvidenceView: View {
                         LazyVStack(alignment: .leading, spacing: 8) {
                             ForEach(state.passages) { passage in
                                 Button {
-                                    guard record.attachments.contains(where: { $0.id == passage.attachment && $0.sha256 == passage.sha256 }) else { state.message = "The saved PDF is no longer attached."; return }
+                                    guard let attachment = record.attachments.first(where: { passage.matches($0) }) else {
+                                        state.message = "The saved PDF is no longer attached."
+                                        return
+                                    }
                                     state.reader.pending = passage
-                                    if state.attachment == passage.attachment { state.reader.reveal(passage) }
-                                    else { state.attachment = passage.attachment }
+                                    if state.attachment == attachment.id { state.reader.reveal(passage) }
+                                    else { state.attachment = attachment.id }
                                 } label: {
                                     Text("PDF page \(passage.page) · " + passage.text).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                                 }.buttonStyle(.plain)
@@ -145,7 +148,7 @@ struct ReferenceEvidenceView: View {
         return (document.index(for: page) + 1, selected.range(at: 0, on: page))
     }
     func reveal(_ passage: ReferencePassage) {
-        guard source?.id == passage.attachment, source?.sha256 == passage.sha256, let document = view?.document, passage.page > 0, passage.page <= document.pageCount, let page = document.page(at: passage.page - 1), let raw = page.string as NSString?, passage.start >= 0, passage.length > 0, passage.start <= raw.length, passage.length <= raw.length - passage.start,
+        guard let source, passage.matches(source), let document = view?.document, passage.page > 0, passage.page <= document.pageCount, let page = document.page(at: passage.page - 1), let raw = page.string as NSString?, passage.start >= 0, passage.length > 0, passage.start <= raw.length, passage.length <= raw.length - passage.start,
               raw.substring(with: NSRange(location: passage.start, length: passage.length)) == passage.text else { return }
         go(passage.page)
         view?.setCurrentSelection(page.selection(for: NSRange(location: passage.start, length: passage.length)), animate: false)

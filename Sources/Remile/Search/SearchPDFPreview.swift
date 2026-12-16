@@ -59,6 +59,10 @@ final class SearchPDFModel: ObservableObject {
             }
         }
     }
+    func containsKeyboardResponder(_ responder: NSView?) -> Bool {
+        guard let responder, let view else { return false }
+        return responder === view || responder.isDescendant(of: view)
+    }
     func attach(_ view: PDFView) {
         if let selectionObserver { NotificationCenter.default.removeObserver(selectionObserver) }
         self.view = view
@@ -74,7 +78,10 @@ final class SearchPDFModel: ObservableObject {
     private func editableURL() -> URL? {
         guard let path else { return nil }
         let url = URL(fileURLWithPath: path)
-        guard NSDocumentController.shared.document(for: url) == nil else { editMessage = "Close this PDF in the reader before editing here."; return nil }
+        guard !RemileWindows.shared.isPDFOpenInReader(url), NSDocumentController.shared.document(for: url) == nil else {
+            editMessage = "Close this PDF in the reader before editing here."
+            return nil
+        }
         return url
     }
     func requestEditingUnlock() {
@@ -203,6 +210,8 @@ struct SearchPDFPreview: View {
     @StateObject private var presentation = Presentation()
     private final class Presentation: ObservableObject { @Published var translation: SelectionTranslation? }
     @StateObject private var model = SearchPDFModel()
+    @State private var documentFocused = false
+    @Environment(\.workspaceForeground) private var workspaceForeground
     @AppStorage(HighlightColor.preference) private var highlightColor: HighlightColor = .yellow
     @StateObject private var zoom = ReaderZoom()
     init(hit: LibraryHit?, query: String, revision: UUID, open: @escaping (URL) -> Void, revealID: UUID? = nil, citation: AssistantCitation? = nil,
@@ -240,7 +249,9 @@ struct SearchPDFPreview: View {
                             Button("Discard") { model.discardChanges() }.disabled(model.saving)
                         }
                         if model.saving { ProgressView().controlSize(.small) }
-                        Button { model.highlight() } label: { SymbolIcon(systemName: "highlighter") }.remileHelp("Highlight selected text and save to PDF").accessibilityLabel("Highlight selected text").disabled(!model.selectionAvailable || model.saving)
+                        Button { model.highlight() } label: {
+                            SymbolIcon(systemName: "highlighter", opticalOffset: RemileSymbol.highlighterOffset)
+                        }.remileHelp("Highlight selected text and save to PDF").accessibilityLabel("Highlight selected text").disabled(!model.selectionAvailable || model.saving)
                         Menu {
                             ForEach(HighlightColor.markupColors) { color in
                                 Button { highlightColor = color } label: { Label { Text(color.name) } icon: { SymbolIcon(systemName: highlightColor == color ? "checkmark.circle.fill" : "circle.fill").foregroundStyle(Color(nsColor: color.color)) } }
@@ -248,7 +259,8 @@ struct SearchPDFPreview: View {
                         } label: { SymbolIcon(systemName: "circle.fill").foregroundStyle(Color(nsColor: highlightColor.color)) }.remileHelp("Default highlight colour · \(highlightColor.name)").accessibilityLabel("Default highlight colour")
                         Button { model.undoHighlight() } label: { SymbolIcon(systemName: "arrow.uturn.backward") }.disabled(!model.canUndoHighlight || model.saving).accessibilityLabel("Undo last highlight").remileHelp("Undo last highlight")
                     }.buttonStyle(.borderless)
-                }.padding(14).background(RemileStyle.editorBar)
+                }.padding(14).frame(maxWidth: .infinity)
+                    .background { WorkspaceFocusBar(focused: workspaceForeground && documentFocused && model.document != nil) }
                 if let message = model.editMessage { Text(message).font(RemileType.caption).foregroundStyle(.secondary).padding([.horizontal, .bottom], 12) }
                 if let message = model.citationMessage { Text(message).font(RemileType.caption).foregroundStyle(.secondary).padding([.horizontal, .bottom], 12) }
                 Divider()
@@ -260,6 +272,10 @@ struct SearchPDFPreview: View {
                 }
             } else { RemileEmptyState(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Search your library" : "Select a result", systemImage: "doc.text.magnifyingglass").frame(maxWidth: .infinity, maxHeight: .infinity) }
         }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .background(WindowResponderObserver { responder in
+                let focused = model.containsKeyboardResponder(responder)
+                if documentFocused != focused { documentFocused = focused }
+            })
             .focusedSceneValue(\.searchPDFZoom, hit != nil && model.document != nil && !model.loading
                 ? { zoom.step($0, fine: true) } : nil)
             .task(id: DocumentRequest(hitID: hit?.id, revision: revision)) { model.show(hit, revision: revision) }

@@ -31,7 +31,7 @@ actor TeXLocalCompletion {
     private static let packages = ["amsmath", "amssymb", "amsthm", "mathtools", "graphicx", "hyperref", "cleveref", "geometry", "fontenc", "inputenc", "babel", "polyglossia", "fontspec", "unicode-math", "biblatex", "natbib", "booktabs", "array", "tabularx", "longtable", "xcolor", "tikz", "pgfplots", "subcaption", "caption", "float", "enumitem", "microtype", "listings", "minted", "url", "csquotes", "setspace"] + packageCommands.keys
     private static let classes = ["article", "report", "book", "letter", "beamer", "memoir", "scrartcl", "scrreprt", "scrbook", "standalone"]
 
-    func context(_ source: String, selection: NSRange, file: String, paths: [String], buffers: [String: String], main: String? = nil) -> EditorCompletion.Context? {
+    func context(_ source: String, selection: NSRange, file: String, paths: [String], buffers: [String: String], main: String? = nil, checkpoint: TeXMathEditing.Checkpoints.Ticket? = nil) -> EditorCompletion.Context? {
         let text = source as NSString
         guard selection.length == 0, selection.location <= text.length, !Task.isCancelled else { return nil }
         let start = max(0, selection.location - 300)
@@ -94,13 +94,13 @@ actor TeXLocalCompletion {
             for template in Self.packageCommands[package] ?? [] { add(template, detail: package + " package") }
         }
         guard !matches.isEmpty else { return nil }
-        let generic = EditorCompletion.context(source, selection: selection, tex: true)
+        let generic = EditorCompletion.context(source, selection: selection, tex: true, checkpoint: checkpoint)
         let remaining = (generic?.items ?? []).filter { matches[EditorCompletion.commandName($0.label)] == nil }
         let projectItems = matches.values.filter { $0.template != prefix }.map {
             EditorCompletion.commandItem($0.template, text: text, cursor: selection.location, detail: $0.detail)
         }
         let candidates = projectItems + remaining
-        let inMath = generic?.inMath ?? EditorCompletion.mathPreference(for: candidates, in: text, caret: range.location)
+        let inMath = generic?.inMath ?? EditorCompletion.mathPreference(for: candidates, in: text, caret: range.location, checkpoint: checkpoint)
         let items = EditorCompletion.orderedCommands(candidates, matching: prefix, inMath: inMath)
         return items.isEmpty ? nil : .init(range: range, items: Array(items.prefix(12)))
     }

@@ -152,8 +152,9 @@ struct OverleafSyncControl: View {
                 }
                 .foregroundStyle(ink)
                 .frame(minWidth: RemileControl.toolHit, minHeight: RemileControl.toolHit)
+                .contentShape(Rectangle())
             }
-            .menuStyle(.borderlessButton).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
             .tint(ink)
             .accessibilityLabel("Overleaf sync").accessibilityValue(detail)
             .remileHelp(detail)
@@ -205,7 +206,10 @@ struct OverleafSyncControl: View {
             let detail = live.canConnectGit ? "Choose Connect Git to check this copy against Overleaf." : "Git sync is unavailable for this project. Open it in Overleaf to collaborate."
             return (SymbolIcon(systemName: "icloud.slash"), project.dirty ? "Saving…" : "On this Mac", detail, false)
         }
-        if needsReview { return (SymbolIcon(systemName: "exclamationmark.circle"), compact ? "Review changes" : nil, "Overleaf changes need review.", true) }
+        if needsReview {
+            return (SymbolIcon(systemName: "exclamationmark.circle"), compact ? "Review changes" : nil,
+                    live.issue ?? "Overleaf changes need review.", true)
+        }
         if live.syncingFiles {
             let label = live.pendingDocumentCount > 0 ? "Syncing…" : nil
             return (SymbolIcon(systemName: "arrow.triangle.2.circlepath"), label, "Syncing with Overleaf.", false)
@@ -271,8 +275,7 @@ struct OverleafComparison: View {
                                 sourceColumn("Combined", excerpt: .init(text, startingAt: start))
                             } else {
                                 ComparisonColumns(local: selected.local, remote: selected.remote)
-                                    .equatable()
-                                    .id(selected.path)
+                                    .id(review.id.uuidString + "/" + selected.path)
                             }
                             if selected.conflict {
                                 Text("Overlapping edits. Choose the version to keep.").font(RemileType.caption)
@@ -328,13 +331,13 @@ struct OverleafComparisonExcerpt {
     }
 }
 
-struct OverleafComparisonRows {
-    struct Line {
+struct OverleafComparisonRows: Sendable {
+    struct Line: Sendable {
         let number: Int
         let text: Substring
     }
 
-    struct Row: Identifiable {
+    struct Row: Identifiable, Sendable {
         enum ID: Hashable { case local(Int), remote(Int) }
 
         let id: ID
@@ -380,45 +383,99 @@ struct OverleafComparisonRows {
     }
 }
 
-private struct ComparisonColumns: View, Equatable {
+private struct ComparisonColumns: View {
     let local: String
     let remote: String
+    @Environment(\.colorSchemeContrast) private var contrast
+    @State private var comparison: OverleafComparisonRows?
 
     var body: some View {
-        let comparison = OverleafComparisonRows(local: local, remote: remote)
         GeometryReader { viewport in
-            let insets = RemileControl.spacing * 3 + ScrollContentSpacing.gutter
-            let width = max(0, (viewport.size.width - insets) / 2)
-            VStack(alignment: .leading, spacing: RemileControl.spacing) {
-                HStack(spacing: RemileControl.spacing) {
-                    Text("On this Mac").frame(width: width, alignment: .leading)
-                    Text("Overleaf").frame(width: width, alignment: .leading)
+            let inset = ScrollContentSpacing.gutter
+            let gap = RemileControl.spacing * 2
+            let cardWidth = max(0, (viewport.size.width - gap) / 2)
+            let lineWidth = max(0, cardWidth - inset * 2)
+            let lineGap = gap + inset * 2
+            let card = RoundedRectangle(cornerRadius: 8)
+            VStack(spacing: 0) {
+                HStack(spacing: gap) {
+                    cardTitle("On this Mac", width: cardWidth)
+                    cardTitle("Overleaf", width: cardWidth)
                 }
-                .font(RemileType.callout.weight(.semibold))
-                .padding(.horizontal, RemileControl.spacing)
 
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(comparison.rows) { row in
-                            HStack(alignment: .top, spacing: RemileControl.spacing) {
-                                line(row.local, changed: row.changed, tint: RemileStyle.warning, width: width)
-                                line(row.remote, changed: row.changed, tint: RemileStyle.success, width: width)
+                if let comparison {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(comparison.rows) { row in
+                                HStack(alignment: .top, spacing: lineGap) {
+                                    line(row.local, width: lineWidth)
+                                    line(row.remote, width: lineWidth)
+                                }
+                                .background {
+                                    if row.changed {
+                                        HStack(spacing: lineGap) {
+                                            rowTint(row.local, color: RemileStyle.warning, width: lineWidth)
+                                            rowTint(row.remote, color: RemileStyle.success, width: lineWidth)
+                                        }
+                                    }
+                                }
+                            }
+                            if comparison.hasMore {
+                                Text("Preview shows up to 2,000 lines per version").foregroundStyle(.secondary)
                             }
                         }
-                        if comparison.hasMore {
-                            Text("Preview shows up to 2,000 lines per version").foregroundStyle(.secondary)
-                        }
+                        .font(.system(size: 12, design: .monospaced))
+                        .padding(.horizontal, inset)
+                        .padding(.vertical, RemileControl.spacing)
                     }
-                    .font(.system(size: 12, design: .monospaced))
-                    .padding(RemileControl.spacing)
-                    .scrollContentGutter()
+                } else {
+                    ProgressView().controlSize(.small)
+                        .accessibilityLabel("Preparing comparison")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .background(RemileStyle.surface, in: RoundedRectangle(cornerRadius: 6))
             }
+            .background {
+                HStack(spacing: gap) {
+                    card.fill(RemileStyle.surface)
+                    card.fill(RemileStyle.surface)
+                }
+                .accessibilityHidden(true)
+            }
+            .overlay {
+                let rule = RemileStyle.divider(contrast)
+                HStack(spacing: gap) {
+                    card.strokeBorder(rule, lineWidth: 1)
+                    card.strokeBorder(rule, lineWidth: 1)
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+        }
+        .task {
+            guard comparison == nil else { return }
+            let local = local, remote = remote
+            let worker = Task.detached(priority: .userInitiated) { OverleafComparisonRows(local: local, remote: remote) }
+            let rows = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+            if !Task.isCancelled { comparison = rows }
         }
     }
 
-    private func line(_ value: OverleafComparisonRows.Line?, changed: Bool, tint: Color, width: CGFloat) -> some View {
+    private func cardTitle(_ title: LocalizedStringKey, width: CGFloat) -> some View {
+        Text(title)
+            .font(RemileType.callout.weight(.semibold))
+            .padding(.vertical, RemileControl.spacing)
+            .frame(width: width)
+            .background(RemileStyle.editorBar, in: UnevenRoundedRectangle(topLeadingRadius: 8, topTrailingRadius: 8))
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func rowTint(_ line: OverleafComparisonRows.Line?, color: Color, width: CGFloat) -> some View {
+        RoundedRectangle(cornerRadius: 3)
+            .fill(line == nil ? .clear : color.opacity(0.17))
+            .frame(width: width)
+    }
+
+    private func line(_ value: OverleafComparisonRows.Line?, width: CGFloat) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: RemileControl.spacing) {
             if let value {
                 Text(verbatim: String(value.number))
@@ -431,7 +488,6 @@ private struct ComparisonColumns: View, Equatable {
         }
         .frame(width: width, alignment: .leading)
         .padding(.vertical, 2)
-        .background(changed && value != nil ? tint.opacity(0.17) : .clear)
     }
 }
 

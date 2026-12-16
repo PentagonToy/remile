@@ -91,12 +91,14 @@ struct TeXWorkspace: View {
                 ReaderSplit(sizing: .files, minimum: 160, maximum: 300, minimumContent: 580,
                             label: "project files", revealToken: navigationToken, paneSurface: RemileStyle.sidebar,
                             contentSurface: sourceLeadingSurface, dividerToolbars: (0, RemileControl.toolHit),
+                            dividerToolbarFocus: (false, isPaneFocused(.source)),
                             pane: { projectSidebar }, content: {
                     GeometryReader { editorGeometry in
                         ReaderSplit(sizing: .equal, minimum: 260, maximum: max(1400, geometry.size.width), minimumContent: 280,
                                     label: "LaTeX source", revealToken: navigationToken,
                                     paneSurface: usesPaper || previewSurface != nil || showingAsset ? sourceSurface : nil,
                                     contentSurface: previewSurface, dividerToolbars: (RemileControl.toolHit, previewToolbarHeight),
+                                    dividerToolbarFocus: (isPaneFocused(.source), isPaneFocused(.preview)),
                                     overlaysBoundary: previewToolbarHeight > 0,
                                     pane: { sourcePane(availableHeight: editorGeometry.size.height) }, content: { previewPane })
                     }
@@ -145,12 +147,13 @@ struct TeXWorkspace: View {
                     } catch { project?.message = error.localizedDescription }
                 }
             }
-            editor.citationCompletion = { [weak project = project] source, range, appending in
+            editor.citationCompletion = { [weak project = project, weak editor = editor] source, range, appending in
                 guard let project, !Task.isCancelled else { return nil }
                 if appending || ReferenceCitationCompletion.prefix(source, selection: range) != nil {
                     return await project.citations.completion(source: source, selection: range, buffers: project.buffers, appending: appending)
                 }
-                return await project.localCompletion.context(source, selection: range, file: project.selected, paths: project.treeFiles, buffers: project.buffers, main: project.main)
+                return await project.localCompletion.context(source, selection: range, file: project.selected, paths: project.treeFiles, buffers: project.buffers, main: project.main,
+                                                             checkpoint: editor?.mathCheckpoints.ticket())
             }
             editor.prepareCitation = { [weak project = project] item in
                 guard let project else { throw ReferenceFailure("The project is no longer open.") }
@@ -245,12 +248,8 @@ struct TeXWorkspace: View {
         if keyboardPane != pane { keyboardPane = pane }
     }
 
-    private func paneToolbar(_ pane: KeyboardPane) -> some View {
-        RemileStyle.editorBar.overlay {
-            if workspaceForeground && keyboardPane == pane {
-                RemileStyle.ink.opacity(contrast == .increased ? 0.14 : 0.07)
-            }
-        }
+    private func isPaneFocused(_ pane: KeyboardPane) -> Bool {
+        workspaceForeground && keyboardPane == pane && (pane == .source ? !showingAsset : previewToolbarHeight > 0)
     }
 
     @ViewBuilder private func sourcePane(availableHeight: CGFloat) -> some View {
@@ -265,7 +264,7 @@ struct TeXWorkspace: View {
                     .remileHelp(theme == TeXEditorTheme.paper.rawValue ? "Switch to the default source background" : "Switch to a paper source background")
                 Menu { ForEach([12, 14, 16, 17, 18, 20, 24, 28], id: \.self) { value in Button("\(value) pt") { fontSize = value } } } label: { Text("\(fontSize)").monospacedDigit().font(RemileType.small) }.remileHelp("Text size")
                 Button { project.syncToPDF(line: editor.selectedLine, hint: editor.sourceSyncHint); presentation.pane = "Preview" } label: { SymbolIcon(systemName: "arrow.right") }.disabled(!project.canSync).remileHelp("Show in PDF")
-            }.buttonStyle(RemileToolStyle()).padding(.horizontal, 10).frame(height: RemileControl.toolHit).background { paneToolbar(.source) }
+            }.buttonStyle(RemileToolStyle()).padding(.horizontal, 10).frame(maxWidth: .infinity).frame(height: RemileControl.toolHit).background { WorkspaceFocusBar(focused: isPaneFocused(.source)) }
             MarkdownEditor(source: project.source, controller: editor, size: CGFloat(fontSize), serif: false, texTheme: TeXEditorTheme(rawValue: theme) ?? .remile, documentID: project.selected, completionFile: project.root.appendingPathComponent(project.selected), externalRanges: project.externalEdits[project.selected] ?? [], showExternalEdits: showExternalEdits, writingReview: writing)
                 .overlay(alignment: .bottom) {
                     if equationPreview {
@@ -285,7 +284,7 @@ struct TeXWorkspace: View {
                         Spacer(minLength: 0)
                         ReaderPageControl(current: preview.page, total: preview.pages, go: preview.go)
                         ReaderZoomControls(zoom: zoom)
-                    }.buttonStyle(RemileToolStyle()).padding(.horizontal, 8).frame(height: RemileControl.toolHit).background { paneToolbar(.preview) }
+                    }.buttonStyle(RemileToolStyle()).padding(.horizontal, 8).frame(maxWidth: .infinity).frame(height: RemileControl.toolHit).background { WorkspaceFocusBar(focused: isPaneFocused(.preview)) }
                     TeXPDFPreview(document: pdf, zoom: zoom, controller: preview, jump: project.pdfJump)
                 } else {
                     RemileEmptyState("Compile to preview", systemImage: "doc.richtext").frame(maxWidth: .infinity, maxHeight: .infinity)

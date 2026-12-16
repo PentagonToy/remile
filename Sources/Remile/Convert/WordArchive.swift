@@ -2,8 +2,8 @@ import Foundation
 import zlib
 
 /// Bounded ZIP access for OOXML; entries stay in memory and never become filesystem paths.
-struct WordArchive {
-    struct Entry { let name: String; let method: UInt16; let crc: UInt32; let size: Int; let compressed: Data }
+struct WordArchive: Sendable {
+    struct Entry: Sendable { let name: String; let method: UInt16; let crc: UInt32; let size: Int; let compressed: Data }
     let entries: [Entry]
     enum Failure: LocalizedError {
         case invalid, limit

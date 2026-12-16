@@ -1,30 +1,12 @@
 #!/bin/zsh
-set -eu
-project_directory="$(cd "$(dirname "$0")/.." && pwd)"
-check_directory="${1:?Provide an absolute output directory under Agents/Repository}"
+set -euo pipefail
+project_directory="${0:A:h:h}"
+check_directory="${1:?Provide an absolute external output directory}"
+mode="${2:-}"
 case "$check_directory" in /*) ;; *) exit 1 ;; esac
-mkdir -p "$check_directory/module-cache"
-cat "$project_directory/Sources/Remile/App/StorageLocation.swift" \
-    "$project_directory/Sources/Remile/Assistant/AppleIntelligence.swift" \
-    "$project_directory/Sources/Remile/Assistant/AssistantEngine.swift" \
-    "$project_directory/Sources/Remile/Assistant/AssistantPassage.swift" \
-    "$project_directory/Sources/Remile/Assistant/Prompts/AssistantPrompts.swift" \
-    "$project_directory/Sources/Remile/Assistant/Prompts/AssistantAnswerPrompts.swift" \
-    "$project_directory/Sources/Remile/Assistant/DocumentAssistant.swift" \
-    "$project_directory/Sources/Remile/Search/SearchMarkdown.swift" \
-    "$project_directory/Sources/Remile/Search/SearchText.swift" \
-    "$project_directory/Sources/Remile/Search/SearchExpansion.swift" \
-    "$project_directory/Sources/Remile/Search/SearchLexicon.swift" \
-    "$project_directory/Sources/Remile/Search/SparseSearchRanker.swift" \
-    "$project_directory/Sources/Remile/Reference/ReferencePDFMetadata.swift" \
-    "$project_directory/Sources/Remile/Search/LibraryIndex.swift" \
-    "$project_directory/Tests/LibraryChecks/StorageFixture.swift" \
-    "$project_directory/Sources/Remile/PDF/PDFAssistantContext.swift" > "$check_directory/reader-assistant-checks.swift"
-cat >> "$check_directory/reader-assistant-checks.swift" <<'SWIFT'
-@_cdecl("__isPlatformVersionAtLeast")
-public func hostVersionAtLeast(_ major: Int32, _ minor: Int32, _ patch: Int32) -> Int32 {
-    ProcessInfo.processInfo.isOperatingSystemAtLeast(OperatingSystemVersion(majorVersion: Int(major), minorVersion: Int(minor), patchVersion: Int(patch))) ? 1 : 0
-}
-SWIFT
-cat "$project_directory/Tests/ReaderAssistantChecks/main.swift" >> "$check_directory/reader-assistant-checks.swift"
-swift -module-cache-path "$check_directory/module-cache" "$check_directory/reader-assistant-checks.swift" "$check_directory" "${2:-}"
+case "$mode" in ''|--live|--live-quality) ;; *) print -u2 "Unknown Ask check mode: $mode"; exit 1 ;; esac
+case "$check_directory" in "$project_directory"|"$project_directory"/*) exit 1 ;; esac
+cd "$project_directory"
+export REMILE_READER_ASK_CHECK="$mode"
+export REMILE_ASK_CHECK_OUTPUT="$check_directory"
+swift test --build-system native --scratch-path "$check_directory/swift-build" --jobs 2 --filter 'DocumentAssistantTests.test(PDFRetrievalRespectsSelectionPermissionsAndCancellation|EvidenceCitationsAndQuestionRouting|RetentionAndScopedHistoryRoundTrip|ProviderRoutingUsesTheSameEvidenceAndHonorsBudgets|LiveReaderAsk)'

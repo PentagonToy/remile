@@ -151,33 +151,36 @@ import zlib
         let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? Int.max
         guard size <= 32_000_000 else { throw ReferenceFailure("Use a DOCX smaller than 32 MB.") }
         let data = try Data(contentsOf: url), archive = try WordArchive(data)
-        if archive.entries.contains(where: { $0.name == "remile/writer.json" }) {
-            let saved = try JSONDecoder().decode(Snapshot.self, from: archive.read("remile/writer.json"))
-            let parts = try Dictionary(uniqueKeysWithValues: archive.entries.filter { $0.name != "remile/writer.json" }.map { ($0.name, try archive.read($0.name)) })
-            guard saved.schema == 1, saved.fingerprint == fingerprint(parts) else { throw ReferenceFailure("This DOCX was changed outside Writer. Its saved editing state cannot be reused.") }
-            guard let paper = PaperSize(rawValue: saved.paper), saved.objects.count <= 100, saved.formulae.count <= 100, saved.text.count <= 25_000_000 else { throw ReferenceFailure("Unsupported Writer document.") }
-            guard saved.objects.compactMap(\.imageData).reduce(0, { $0 + $1.count }) <= 10_000_000,
-                  saved.objects.filter({ $0.kind == .image }).count <= 20,
-                  saved.objects.allSatisfy({ $0.kind != .image || $0.imageData.map(WriterImage.valid) == true }) else { throw ReferenceFailure("Invalid image data.") }
-            let pageStyle = saved.pageStyle ?? WriterPageStyle()
-            guard pageStyle.valid else { throw ReferenceFailure("Invalid page settings.") }
-            let page = paper.points(landscape: saved.landscape)
-            guard saved.objects.allSatisfy({ $0.page >= 0 && $0.page < 40 && [$0.start.x, $0.start.y, $0.end.x, $0.end.y, $0.width, $0.fontSize].allSatisfy(\.isFinite) && $0.bounds.maxX <= page.width && $0.bounds.maxY <= page.height && $0.bounds.minX >= 0 && $0.bounds.minY >= 0 && (0.5...12).contains($0.width) && (6...72).contains($0.fontSize) && $0.text.count <= 10_000 && ($0.fillOpacity == nil || ($0.fillOpacity!.isFinite && (0...1).contains($0.fillOpacity!))) && ($0.fillHex ?? 0) <= 0xFFFFFF && (1...12).contains($0.rows) && (1...12).contains($0.columns) && $0.cells.count == $0.rows * $0.columns && $0.cells.allSatisfy({ $0.count <= 2_000 }) }), Set(saved.objects.map(\.id)).count == saved.objects.count else { throw ReferenceFailure("Invalid shape settings.") }
-            let text = try NSMutableAttributedString(data: saved.text, options: [.documentType: NSAttributedString.DocumentType.rtfd], documentAttributes: nil)
-            guard text.length <= 200_000 else { throw ReferenceFailure("This document is too long for Writer.") }
-            for formula in saved.formulae where formula.location >= 0 && formula.location < text.length && formula.source.utf8.count <= 10_000 { text.addAttribute(.init("remile.formula"), value: formula.source, range: NSRange(location: formula.location, length: 1)) }
-            model.load(text: text, objects: saved.objects, paper: saved.paper, landscape: saved.landscape, pageStyle: pageStyle)
-            return true
-        } else {
-            // Preserve unknown objects rather than silently discarding them during editing.
-            let xml = String(decoding: try archive.read("word/document.xml"), as: UTF8.self)
-            guard !xml.contains(":drawing"), !xml.contains(":pict"), !xml.contains(":tbl"), !xml.contains(":oMath"), !xml.contains("headerReference"), !xml.contains("footerReference") else { throw ReferenceFailure("This DOCX has unsupported layout. Open it in Word or convert it to PDF.") }
-            let text = try NSAttributedString(data: data, options: [.documentType: NSAttributedString.DocumentType.officeOpenXML], documentAttributes: nil)
-            guard text.length <= 200_000 else { throw ReferenceFailure("This document is too long for Writer.") }
-            model.load(text: text, objects: [], paper: PaperSize.a4.rawValue, landscape: false)
-            return false
-        }
+        if try restoreSnapshot(from: archive, into: model) { return true }
+        // Preserve unknown objects rather than silently discarding them during editing.
+        let xml = String(decoding: try archive.read("word/document.xml"), as: UTF8.self)
+        guard !xml.contains(":drawing"), !xml.contains(":pict"), !xml.contains(":tbl"), !xml.contains(":oMath"), !xml.contains("headerReference"), !xml.contains("footerReference") else { throw ReferenceFailure("This DOCX has unsupported layout. Open it in Word or convert it to PDF.") }
+        let text = try NSAttributedString(data: data, options: [.documentType: NSAttributedString.DocumentType.officeOpenXML], documentAttributes: nil)
+        guard text.length <= 200_000 else { throw ReferenceFailure("This document is too long for Writer.") }
+        model.load(text: text, objects: [], paper: PaperSize.a4.rawValue, landscape: false)
+        return false
     }
+
+    static func restoreSnapshot(from archive: WordArchive, into model: WriterModel) throws -> Bool {
+        guard archive.entries.contains(where: { $0.name == "remile/writer.json" }) else { return false }
+        let saved = try JSONDecoder().decode(Snapshot.self, from: archive.read("remile/writer.json"))
+        let parts = try Dictionary(uniqueKeysWithValues: archive.entries.filter { $0.name != "remile/writer.json" }.map { ($0.name, try archive.read($0.name)) })
+        guard saved.schema == 1, saved.fingerprint == fingerprint(parts) else { throw ReferenceFailure("This DOCX was changed outside Writer. Its saved editing state cannot be reused.") }
+        guard let paper = PaperSize(rawValue: saved.paper), saved.objects.count <= 100, saved.formulae.count <= 100, saved.text.count <= 25_000_000 else { throw ReferenceFailure("Unsupported Writer document.") }
+        guard saved.objects.compactMap(\.imageData).reduce(0, { $0 + $1.count }) <= 10_000_000,
+              saved.objects.filter({ $0.kind == .image }).count <= 20,
+              saved.objects.allSatisfy({ $0.kind != .image || $0.imageData.map(WriterImage.valid) == true }) else { throw ReferenceFailure("Invalid image data.") }
+        let pageStyle = saved.pageStyle ?? WriterPageStyle()
+        guard pageStyle.valid else { throw ReferenceFailure("Invalid page settings.") }
+        let page = paper.points(landscape: saved.landscape)
+        guard saved.objects.allSatisfy({ $0.page >= 0 && $0.page < 40 && [$0.start.x, $0.start.y, $0.end.x, $0.end.y, $0.width, $0.fontSize].allSatisfy(\.isFinite) && $0.bounds.maxX <= page.width && $0.bounds.maxY <= page.height && $0.bounds.minX >= 0 && $0.bounds.minY >= 0 && (0.5...12).contains($0.width) && (6...72).contains($0.fontSize) && $0.text.count <= 10_000 && ($0.fillOpacity == nil || ($0.fillOpacity!.isFinite && (0...1).contains($0.fillOpacity!))) && ($0.fillHex ?? 0) <= 0xFFFFFF && (1...12).contains($0.rows) && (1...12).contains($0.columns) && $0.cells.count == $0.rows * $0.columns && $0.cells.allSatisfy({ $0.count <= 2_000 }) }), Set(saved.objects.map(\.id)).count == saved.objects.count else { throw ReferenceFailure("Invalid shape settings.") }
+        let text = try NSMutableAttributedString(data: saved.text, options: [.documentType: NSAttributedString.DocumentType.rtfd], documentAttributes: nil)
+        guard text.length <= 200_000 else { throw ReferenceFailure("This document is too long for Writer.") }
+        for formula in saved.formulae where formula.location >= 0 && formula.location < text.length && formula.source.utf8.count <= 10_000 { text.addAttribute(.init("remile.formula"), value: formula.source, range: NSRange(location: formula.location, length: 1)) }
+        model.load(text: text, objects: saved.objects, paper: saved.paper, landscape: saved.landscape, pageStyle: pageStyle)
+        return true
+    }
+
     private static func zip(_ parts: [String: Data]) throws -> Data {
         var output = Data(), central = Data()
         func append(_ number: Int, _ bytes: Int, to data: inout Data) { for index in 0..<bytes { data.append(UInt8(truncatingIfNeeded: number >> (index * 8))) } }

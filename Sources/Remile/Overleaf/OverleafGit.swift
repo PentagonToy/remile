@@ -106,6 +106,11 @@ enum OverleafGit {
         let conflict: Bool
         var id: String { path }
     }
+    static func sameTree(_ first: String, _ second: String, at root: URL) throws -> Bool {
+        let trees = try run(["show", "-s", "--format=%T", first, second], at: root).text.split(separator: "\n")
+        return trees.count == 2 && trees[0] == trees[1]
+    }
+
     static func restoresOlderTree(_ commit: String, than remote: String, at root: URL) throws -> Bool {
         let trees = try run(["show", "-s", "--format=%T", commit, remote], at: root).text.split(separator: "\n")
         guard trees.count == 2, trees[0] != trees[1] else { return false }
@@ -343,7 +348,8 @@ enum OverleafGit {
             remote = try run(["rev-parse", "FETCH_HEAD"], at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         let stage = stageDirectory ?? reviewRoot.appendingPathComponent(UUID().uuidString)
-        if try run(["rev-parse", "HEAD"], at: root).text.trimmingCharacters(in: .whitespacesAndNewlines) == remote,
+        let originalHead = try head(root)
+        if originalHead == remote,
            try run(["status", "--porcelain", "--untracked-files=normal"], at: root).data.isEmpty {
             return Review(connection: connection, root: root, stage: stage, fingerprint: "", remoteHead: remote, transport: transport, changes: [], localChanges: false)
         }
@@ -369,10 +375,23 @@ enum OverleafGit {
             if dirty { _ = try run(["-c", "commit.gpgsign=false", "commit", "-m", "Local writing changes"], at: stage) }
             let localFiles = try OverleafSourceFiles.scan(stage)
             let localHead = try run(["rev-parse", "HEAD"], at: stage).text.trimmingCharacters(in: .whitespacesAndNewlines)
-            let merge = try run(["-c", "commit.gpgsign=false", "merge", "--no-commit", remote], at: stage, allowFailure: true)
-            let conflicts = Set(try run(["diff", "--name-only", "--diff-filter=U", "-z"], at: stage).text.split(separator: "\0").map(String.init))
-            guard merge.status == 0 || !conflicts.isEmpty else { throw Failure("These revisions could not be merged. The local project is unchanged.") }
-            let base = try run(["merge-base", localHead, remote], at: stage).text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let conflicts: Set<String>
+            let base: String
+            let ancestor = try run(["merge-base", localHead, remote], at: stage, allowFailure: true)
+            let commonHead = ancestor.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if originalHead != remote, commonHead != originalHead, try sameTree(originalHead, remote, at: stage) {
+                // A rewritten history with identical source is already a shared base.
+                base = originalHead
+                conflicts = []
+            } else {
+                guard ancestor.status == 0 else {
+                    throw OverleafGitSync.ReviewRequired("Overleaf history no longer shares a base with this copy. Your work is kept.")
+                }
+                base = commonHead
+                let merge = try run(["-c", "commit.gpgsign=false", "merge", "--no-commit", remote], at: stage, allowFailure: true)
+                conflicts = Set(try run(["diff", "--name-only", "--diff-filter=U", "-z"], at: stage).text.split(separator: "\0").map(String.init))
+                guard merge.status == 0 || !conflicts.isEmpty else { throw Failure("These revisions could not be merged. The local project is unchanged.") }
+            }
             let localNames = try run(["diff", "--name-only", "-z", base, localHead, "--"], at: stage).text.split(separator: "\0").map(String.init)
             let remoteNames = try run(["diff", "--name-only", "-z", base, remote, "--"], at: stage).text.split(separator: "\0").map(String.init)
             func content(_ ref: String, _ path: String) throws -> String {

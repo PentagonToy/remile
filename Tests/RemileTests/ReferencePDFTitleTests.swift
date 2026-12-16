@@ -130,6 +130,37 @@ final class ReferencePDFTitleTests: XCTestCase {
         XCTAssertEqual(offline.records.first?.attachments.count, 1)
     }
 
+    @MainActor func testImportDiscardsPreparedMetadataWhenPDFChangesDuringLookup() async throws {
+        let defaults = UserDefaults.standard
+        let domain = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        var online = domain
+        online[NetworkAccessGate.preference] = false
+        defaults.setVolatileDomain(online, forName: UserDefaults.argumentDomain)
+        defer { defaults.setVolatileDomain(domain, forName: UserDefaults.argumentDomain) }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("Paper.pdf")
+        let originalDOI = "10.1000/reference-case"
+        let original = try makePDF(infoTitle: "The original study of reacting flows", body: ["doi: " + originalDOI])
+        try XCTUnwrap(original.dataRepresentation()).write(to: file)
+        let replacementTitle = "A replacement study of acoustic resonance"
+        let replacement = try XCTUnwrap(try makePDF(infoTitle: replacementTitle, body: [replacementTitle]).dataRepresentation())
+        let repository = ReferenceRepository(root: root.appendingPathComponent("Library"))
+
+        let imported = try await ReferenceRecognition.importFiles([file], repository: repository, library: ReferenceLibrary.primaryID, matchingExisting: false) { draft in
+            XCTAssertEqual(draft.fields["doi"], originalDOI)
+            try replacement.write(to: file, options: .atomic)
+            return ReferenceRecord(fields: ["doi": originalDOI, "author": "Original, Author", "year": "2025"])
+        }
+        let record = try XCTUnwrap(imported.records.first)
+        XCTAssertEqual(record.title, replacementTitle)
+        XCTAssertNil(record.fields["doi"])
+        XCTAssertTrue(record.authors.isEmpty)
+        let attachment = try XCTUnwrap(record.attachments.first)
+        XCTAssertEqual(try Data(contentsOf: repository.attachmentURL(attachment)), replacement)
+    }
+
     @MainActor func testInactiveImportDestinationSkipsMetadataLookup() async throws {
         let defaults = UserDefaults.standard
         let domain = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
@@ -156,7 +187,7 @@ final class ReferencePDFTitleTests: XCTestCase {
         }
     }
 
-    @MainActor func testImportFindsAnOlderPaperByTitleWithoutAnEmbeddedDOI() async throws {
+    @MainActor func testSearchCollectionFindsAnOlderPaperByTitleWithoutAnEmbeddedDOI() async throws {
         let defaults = UserDefaults.standard
         let domain = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
         var online = domain
@@ -187,13 +218,13 @@ final class ReferencePDFTitleTests: XCTestCase {
             ])
         }
         let repository = ReferenceRepository(root: root.appendingPathComponent("Library"), keyRule: .surnameYearTwoWords)
-        let result = try await ReferenceRecognition.importFiles([file], repository: repository, library: ReferenceLibrary.primaryID,
-                                                                 matchingExisting: false, lookup: fixture == nil ? stub : nil)
-        let record = try XCTUnwrap(result.records.first)
+        let record = try await ReferenceCollect.saveWithMetadata(file, library: ReferenceLibrary.primaryID,
+                                                                 repository: repository, lookup: fixture == nil ? stub : nil)
         XCTAssertEqual(ReferenceDuplicates.normaliseDOI(record.fields["doi"] ?? ""), doi)
         XCTAssertEqual(record.year, "1979")
         XCTAssertEqual(ReferenceText.firstAuthorFamily(in: record.authors), "Clark")
         XCTAssertTrue(record.citationKey.hasPrefix("Clark_1979_"))
+        XCTAssertEqual(record.citationKey, ReferenceKeyRule.surnameYearTwoWords.key(for: record))
         XCTAssertEqual(ReferenceText.authors(record.authors).count, 3)
         XCTAssertEqual(record.attachments.count, 1)
     }
@@ -499,9 +530,9 @@ final class ReferencePDFTitleTests: XCTestCase {
         let index = LibraryIndex(location: root.appendingPathComponent("Index.sqlite"))
         try await index.add(documents)
         try await index.refresh { _ in }
-        let titleHits = try await index.rankedSearch(titleQuery)
+        let titleHits = try await index.rankedPage(titleQuery).hits
         XCTAssertEqual(titleHits.first?.page, 2)
-        let coverHits = try await index.rankedSearch(coverOnlyQuery)
+        let coverHits = try await index.rankedPage(coverOnlyQuery).hits
         XCTAssertFalse(coverHits.contains { $0.page == 1 })
     }
 

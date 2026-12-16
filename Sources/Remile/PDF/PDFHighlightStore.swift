@@ -56,16 +56,7 @@ actor PDFHighlightStore {
         return Self.digest(data)
     }
     nonisolated static func replace(url: URL, expected: Data, data: Data) throws {
-        var coordinationError: NSError?, writeError: Error?
-        NSFileCoordinator().coordinate(writingItemAt: url, options: .forReplacing, error: &coordinationError) { coordinated in
-            do {
-                try Task.checkCancellation()
-                let current = try Data(contentsOf: coordinated, options: .mappedIfSafe)
-                guard Self.digest(current) == expected else { throw Failure.changed }
-                try data.write(to: coordinated, options: .atomic)
-            } catch { writeError = error }
-        }
-        if let coordinationError { throw coordinationError }
-        if let writeError { throw writeError }
+        do { try PDFFileAccess.replace(url, with: data) { Self.digest($0) == expected } }
+        catch StorageFileAccess.SaveFailure.changed { throw Failure.changed }
     }
 }

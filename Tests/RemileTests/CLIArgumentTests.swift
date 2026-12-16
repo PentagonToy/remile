@@ -69,6 +69,19 @@ final class CLIArgumentTests: XCTestCase {
         { accepts(command) }
     }
 
+    func testRenderedExportSelection() throws {
+        accepts("read", ["/tmp/project", "--format", "text", "--file", "sections/methods.tex"])
+        accepts("export", ["--kind", "docx", "--pages", "2-4,7", "--output", "/tmp/pages.docx", "--target", target])
+        accepts("export", ["/tmp/one.pdf", "--kind", "markdown", "--output", "/tmp/new.md"])
+        rejects("read", ["--format", "text", "--file", "../outside.tex"])
+        rejects("export", ["--kind", "pdf", "--pages", "2"])
+        rejects("export", ["/tmp/one.pdf", "--kind", "docx", "--target", target])
+        XCTAssertEqual(Array(try TeXRenderedExport.pages("7,2-4,3", count: 8)), [2, 3, 4, 7])
+        for invalid in ["0", "7-2", "2,,3", "7-9"] {
+            XCTAssertThrowsError(try TeXRenderedExport.pages(invalid, count: 8))
+        }
+    }
+
     func testExplicitTargetsAndRevisions() {
         accepts("documents")
         accepts("files", ["--target", target])

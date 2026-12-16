@@ -76,7 +76,7 @@ final class SearchIndexUpdateTests: XCTestCase {
         XCTAssertEqual(updatedIDs[first.path], ids[first.path])
         XCTAssertEqual(updatedIDs[second.path], ids[second.path])
         XCTAssertEqual(try Data(contentsOf: first), firstBytes)
-        let hits = try await index.rankedSearch("ammonia")
+        let hits = try await index.rankedPage("ammonia").hits
         XCTAssertTrue(hits.contains { $0.path == added.path })
 
         let reopened = LibraryIndex(location: database)
@@ -88,7 +88,7 @@ final class SearchIndexUpdateTests: XCTestCase {
         XCTAssertEqual(preparation, "disk", "Unchanged refresh after relaunch reuses the prepared search cache")
     }
 
-    func testWorkerBatchesKeepEveryDocumentPairedWithItsPath() async throws {
+    func testWorkersKeepEveryDocumentPairedWithItsPath() async throws {
         let root = try folder()
         defer { try? FileManager.default.removeItem(at: root) }
         let documents = root.appendingPathComponent("documents")
@@ -105,14 +105,46 @@ final class SearchIndexUpdateTests: XCTestCase {
         }
         let index = LibraryIndex(location: root.appendingPathComponent("index.sqlite"), indexWorkers: 2)
         try await index.add(documents)
-        _ = try await refresh(index)
+        let progress = try await refresh(index).filter { $0.total == names.count }
+        XCTAssertEqual(progress.first?.completed, 0)
+        XCTAssertEqual(progress.last?.completed, names.count)
+        XCTAssertEqual(progress.map(\.completed), progress.map(\.completed).sorted())
         let summary = try await index.summary()
         XCTAssertEqual(summary.documents, names.count)
         XCTAssertEqual(summary.failed, 0)
         for name in names {
-            let hits = try await index.rankedSearch(name)
+            let hits = try await index.rankedPage(name).hits
             XCTAssertEqual(hits.map(\.name), [name])
         }
+    }
+
+    func testCancelledWorkerQueueCanRefreshAgain() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let documents = root.appendingPathComponent("documents")
+        try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
+        for number in 0..<4 {
+            try "Indexed note \(number).".write(to: documents.appendingPathComponent("\(number).md"), atomically: true, encoding: .utf8)
+        }
+        let index = LibraryIndex(location: root.appendingPathComponent("index.sqlite"), indexWorkers: 2)
+        try await index.add(documents)
+        let task = Task {
+            try await index.refresh { progress in
+                if progress.total == 4 && progress.completed == 0 {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                }
+            }
+        }
+        do {
+            try await task.value
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {}
+        let cancelled = try await index.summary()
+        XCTAssertEqual(cancelled.documents, 0)
+        _ = try await refresh(index)
+        let retried = try await index.summary()
+        XCTAssertEqual(retried.documents, 4)
+        XCTAssertEqual(retried.failed, 0)
     }
 
     func testChangesFailuresAndDeletionsAreStillUpdated() async throws {
@@ -135,9 +167,9 @@ final class SearchIndexUpdateTests: XCTestCase {
         let summary = try await index.summary()
         XCTAssertEqual(summary.documents, 2)
         XCTAssertEqual(summary.failed, 1)
-        let obsolete = try await index.rankedSearch("obsolete")
+        let obsolete = try await index.rankedPage("obsolete").hits
         XCTAssertFalse(obsolete.contains { $0.path == removed.path })
-        let changed = try await index.rankedSearch("ammonia")
+        let changed = try await index.rankedPage("ammonia").hits
         XCTAssertTrue(changed.contains { $0.path == edited.path })
     }
 
@@ -156,24 +188,47 @@ final class SearchIndexUpdateTests: XCTestCase {
         _ = try await refresh(index, folderID: added)
         let summary = try await index.summary()
         XCTAssertEqual(summary.documents, 2, "Adding a folder preserves other folders' cached documents")
-        let hits = try await index.rankedSearch("ammonia")
+        let hits = try await index.rankedPage("ammonia").hits
         XCTAssertTrue(hits.contains { $0.path.hasPrefix(second.path + "/") })
     }
 
-    func testExplicitRebuildStillProcessesUnchangedFiles() async throws {
+    func testExplicitRebuildReindexesUnchangedMetadataWithoutRefreshingOtherFolders() async throws {
         let root = try folder()
         defer { try? FileManager.default.removeItem(at: root) }
-        let documents = root.appendingPathComponent("documents")
-        try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
-        try pdf(documents.appendingPathComponent("same.pdf"), text: "Combustion unchanged.")
+        let target = root.appendingPathComponent("target"), other = root.appendingPathComponent("other")
+        let timestamp = Date(timeIntervalSince1970: 1_700_000_000)
+        let files = [target, other].map { $0.appendingPathComponent("notes.md") }
+        for file in files {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try "# Alpha".write(to: file, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.modificationDate: timestamp], ofItemAtPath: file.path)
+        }
         let index = LibraryIndex(location: root.appendingPathComponent("index.sqlite"))
-        let id = try await index.add(documents)
+        let id = try await index.add(target)
+        try await index.add(other)
         _ = try await refresh(index)
+
+        for file in files {
+            let handle = try FileHandle(forWritingTo: file)
+            try handle.write(contentsOf: Data("# Omega".utf8))
+            try handle.close()
+            try FileManager.default.setAttributes([.modificationDate: timestamp], ofItemAtPath: file.path)
+        }
+        _ = try await refresh(index)
+        let skipped = try await index.search("omega")
+        XCTAssertTrue(skipped.isEmpty, "Incremental refresh skips unchanged metadata")
+
         let before = try await index.snapshot()
         let progress = try await refresh(index, folderID: id, force: true)
         XCTAssertTrue(progress.contains { !$0.preparingSearch && $0.total == 1 })
         let after = try await index.snapshot()
         XCTAssertEqual(after.generation, before.generation + 1)
+        let rebuilt = try await index.search("omega")
+        XCTAssertEqual(rebuilt.map(\.path), [files[0].path])
+
+        _ = try await refresh(index, folderID: id, force: true)
+        let repeated = try await index.search("omega")
+        XCTAssertEqual(repeated.map(\.path), [files[0].path])
     }
 
     func testSearchScopeAppliesBeforeRankingAndPagination() async throws {
@@ -217,6 +272,73 @@ final class SearchIndexUpdateTests: XCTestCase {
         XCTAssertEqual(strict.hits.map(\.sectionTitle), ["Follow-up"])
     }
 
+    func testSpellingSuggestionsRespectSearchScope() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = root.appendingPathComponent("first"), second = root.appendingPathComponent("second")
+        for directory in [first, second] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        try "# Experiment\n\nElectrochemistry electrodes.".write(
+            to: second.appendingPathComponent("experiment.md"), atomically: true, encoding: .utf8
+        )
+        try pdf(first.appendingPathComponent("other.pdf"), text: "Catalyst measurements.")
+        try "References\n[1] Spectroscopy methods 2020\n[2] Experimental methods 2021".write(
+            to: second.appendingPathComponent("bibliography.md"), atomically: true, encoding: .utf8
+        )
+        let index = LibraryIndex(location: root.appendingPathComponent("index.sqlite"))
+        let firstID = try await index.add(first)
+        let secondID = try await index.add(second)
+        _ = try await refresh(index)
+
+        let matching = try await index.spellingSuggestions("electrochmeistry", filter: .init(folderID: secondID, fileName: "experiment", kind: .markdown))
+        let wrongFolder = try await index.spellingSuggestions("electrochmeistry", filter: .init(folderID: firstID))
+        let wrongKind = try await index.spellingSuggestions("electrochmeistry", filter: .init(kind: .pdf))
+        let wrongFile = try await index.spellingSuggestions("electrochmeistry", filter: .init(fileName: "other"))
+        XCTAssertEqual(matching, ["electrochemistry"])
+        XCTAssertTrue(wrongFolder.isEmpty)
+        XCTAssertTrue(wrongKind.isEmpty)
+        XCTAssertTrue(wrongFile.isEmpty)
+
+        let withoutBibliography = try await index.spellingSuggestions("spectrosocpy", includeBibliography: false)
+        let withBibliography = try await index.spellingSuggestions("spectrosocpy", includeBibliography: true)
+        XCTAssertTrue(withoutBibliography.isEmpty)
+        XCTAssertEqual(withBibliography, ["spectroscopy"])
+    }
+
+    func testBoostCanReuseBaseRankingWithoutChangingHitsOrUsingAStaleIndex() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let documents = root.appendingPathComponent("documents")
+        try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
+        try "Catalyst reaction evidence and pressure measurements.".write(to: documents.appendingPathComponent("first.md"), atomically: true, encoding: .utf8)
+        try "Catalyst reaction protocol with a control.".write(to: documents.appendingPathComponent("second.md"), atomically: true, encoding: .utf8)
+        let index = LibraryIndex(location: root.appendingPathComponent("index.sqlite"))
+        try await index.add(documents)
+        _ = try await refresh(index)
+
+        let query = "catalyst reaction", expansions = ["pressure measurements"]
+        let original = try await index.rankedPage(query, limit: 1, retainingBase: true)
+        let base = try XCTUnwrap(original.base)
+        let reused = try await index.rankedPage(query, expansions: expansions, limit: 1, reuse: base)
+        let fresh = try await index.rankedPage(query, expansions: expansions, limit: 1)
+        XCTAssertEqual(reused.hits.map(\.id), fresh.hits.map(\.id))
+        XCTAssertEqual(reused.hits.map(\.score), fresh.hits.map(\.score))
+        XCTAssertEqual(reused.hasMore, fresh.hasMore)
+
+        let filter = LibrarySearchFilter(fileName: "second")
+        let filtered = try await index.rankedPage(query, expansions: expansions, filter: filter, reuse: base)
+        XCTAssertEqual(filtered.hits.map { $0.name }, ["second"])
+
+        try "A new catalyst reaction experiment with pressure measurements.".write(to: documents.appendingPathComponent("third.md"), atomically: true, encoding: .utf8)
+        _ = try await refresh(index)
+        let updated = try await index.rankedPage(query, expansions: expansions, reuse: base)
+        let rebuilt = try await index.rankedPage(query, expansions: expansions)
+        XCTAssertEqual(updated.hits.map(\.id), rebuilt.hits.map(\.id))
+        XCTAssertEqual(updated.hits.map(\.score), rebuilt.hits.map(\.score))
+        XCTAssertEqual(Set(updated.hits.map { $0.name }), ["first", "second", "third"])
+    }
+
     func testStatusAndScopedRetryLeaveHealthyAndOtherFoldersUntouched() async throws {
         let root = try folder()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -251,7 +373,7 @@ final class SearchIndexUpdateTests: XCTestCase {
         XCTAssertEqual(try pageIDs(database)[healthy.path], ids[healthy.path])
         let remaining = try await index.indexedDocuments(coverage: .failed)
         XCTAssertEqual(remaining.map(\.path), [other.path])
-        let repaired = try await index.rankedSearch("catalyst")
+        let repaired = try await index.rankedPage("catalyst").hits
         XCTAssertEqual(repaired.map(\.path), [repair.path])
     }
 }

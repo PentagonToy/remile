@@ -71,7 +71,7 @@ An inserted library reference is added to the selected project bibliography. A c
 
 Clean up reviews metadata and duplicates within the current library or collection. Matches in other libraries do not highlight rows. Choose Merge all to combine every checked group, or uncheck groups to merge selected ones. Open a group to choose its base record and resolve individual fields. Distinct PDFs and Zotero source identities are retained. Merged entries are removed without going to Trash. One Undo restores a batch merge.
 
-Undo and Redo cover recent changes. Empty Trash permanently removes discarded records and unshared files after confirmation.
+Undo and Redo cover recent changes. In Trash, select one or more references and choose **Delete Permanently…** from the context menu. **Empty Trash…** removes every discarded item. Both actions ask for confirmation and keep PDFs shared with other references.
 
 ## Storage and other Macs
 

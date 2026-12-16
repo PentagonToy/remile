@@ -5,6 +5,7 @@ final class SparseSearchRanker {
     struct Posting { let unit: Int; var value: Float }
     struct Page: Codable { let rowID: Int64; let start: Int; let count: Int; let heading: Set<Int> }
     struct Match { let rowID: Int64; let score: Double }
+    let id = UUID()
     private var vocabulary: [String: Int] = [:]
     private var rawVocabulary: [String: Int] = [:]
     private var pages: [Page] = []
@@ -156,7 +157,7 @@ final class SparseSearchRanker {
         for i in result.indices { maxima[chunkOwners[i]] = max(maxima[chunkOwners[i]], result[i]) }
         return maxima
     }
-    private func b0(_ query: String, allowed: Set<Int64>?) throws -> [Float] {
+    func baseScores(_ query: String, allowed: Set<Int64>?) throws -> [Float] {
         let weightedTerms = queryTerms(query)
         let terms = weightedTerms.map(\.0), passage = bm25(weightedTerms, passages: true)
         var result = bm25(weightedTerms)
@@ -231,10 +232,10 @@ final class SparseSearchRanker {
         }
         return heap.sorted(by: better)
     }
-    func search(_ query: String, expansions: [String] = [], allowed: Set<Int64>? = nil, offset: Int = 0, limit: Int = 200) throws -> [Match] {
+    func search(_ query: String, expansions: [String] = [], allowed: Set<Int64>? = nil, offset: Int = 0, limit: Int = 200, baseScores: [Float]? = nil) throws -> [Match] {
         guard offset >= 0, limit > 0, offset <= Int.max - limit else { throw CocoaError(.coderInvalidValue) }
         guard allowed?.isEmpty != true else { return [] }
-        let original = try b0(query, allowed: allowed)
+        let original = try baseScores ?? self.baseScores(query, allowed: allowed)
         let base = order(original, allowed: allowed, limit: expansions.isEmpty ? offset + limit : pages.count)
         guard !expansions.isEmpty else { return base.dropFirst(offset).prefix(limit).map { Match(rowID: pages[$0].rowID, score: Double(original[$0])) } }
         var expanded = Array(repeating: Float(0), count: pages.count)

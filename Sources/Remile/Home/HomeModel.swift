@@ -392,20 +392,24 @@ final class HomeModel: ObservableObject {
         boosting = !text.isEmpty && SearchBoostPolicy.canUse(query: text)
         guard !text.isEmpty else { return }
         let offerCorrections = UserDefaults.standard.object(forKey: SearchQuestion.spellingPreference) as? Bool ?? true
-        searchTask = Task {
+        searchTask = Task { [self] in
             do {
-                let response = try await librarySearch(text, offset: offset, filter: submission.filter) { [weak self] base in
+                let includeBibliography = SearchScope.includesBibliography
+                let response = try await librarySearch(text, offset: offset, includeBibliography: includeBibliography, filter: submission.filter) { [weak self] base in
                     guard let self, generation == self.searchGeneration else { return }
                     self.results = base.hits; self.searchHasMore = base.hasMore; self.searching = false
                     self.searchDuration = ProcessInfo.processInfo.systemUptime - started
                     self.selectResult(self.visibleHits.first)
                 }
                 let hits = response.hits
-                let suggestions = offerCorrections && hits.isEmpty ? try await index.spellingSuggestions(text) : []
+                let suggestions = offerCorrections && offset == 0 && hits.isEmpty
+                    ? try await index.spellingSuggestions(text, includeBibliography: includeBibliography, filter: submission.filter)
+                    : []
                 try Task.checkCancellation()
                 guard generation == searchGeneration else { return }
                 searchDuration = ProcessInfo.processInfo.systemUptime - started
-                results = hits; searchHasMore = response.hasMore; spellingSuggestions = suggestions; searching = false; boosting = false; boostApplied = !response.phrases.isEmpty
+                if !response.phrases.isEmpty { results = hits }
+                searchHasMore = response.hasMore; spellingSuggestions = suggestions; searching = false; boosting = false; boostApplied = !response.phrases.isEmpty
                 if let selected = selectedHit, let retained = hits.first(where: { $0.id == selected.id }) { selectedHit = retained }
                 else { selectResult(visibleHits.first) }
             } catch is CancellationError { }
@@ -419,14 +423,17 @@ final class HomeModel: ObservableObject {
 
     /// The CLI and UI share one engine and policy; a failed or paused boost returns B0.
     func librarySearch(_ text: String, boost: Bool = true, offset: Int = 0, includeBibliography: Bool = SearchScope.includesBibliography, filter: LibrarySearchFilter = .init(), onBase: ((LibrarySearchPage) -> Void)? = nil) async throws -> (hits: [LibraryHit], phrases: [String], hasMore: Bool) {
-        let original = try await index.rankedPage(text, offset: offset, includeBibliography: includeBibliography, filter: filter)
+        let canBoost = boost && SearchBoostPolicy.canUse(query: text)
+        let original = try await index.rankedPage(text, offset: offset, includeBibliography: includeBibliography,
+                                                  filter: filter, retainingBase: canBoost)
         try Task.checkCancellation(); onBase?(original)
         guard boost, SearchBoostPolicy.canUse(query: text) else { return (original.hits, [], original.hasMore) }
         do {
             let phrases = try await searchBoost.phrases(for: text)
             try Task.checkCancellation()
             guard !phrases.isEmpty, SearchBoostPolicy.canUse(query: text) else { return (original.hits, [], original.hasMore) }
-            let page = try await index.rankedPage(text, expansions: phrases, offset: offset, includeBibliography: includeBibliography, filter: filter)
+            let page = try await index.rankedPage(text, expansions: phrases, offset: offset, includeBibliography: includeBibliography,
+                                                  filter: filter, reuse: original.base)
             try Task.checkCancellation()
             guard SearchBoostPolicy.canUse(query: text) else { return (original.hits, [], original.hasMore) }
             return (page.hits, phrases, page.hasMore)
@@ -534,7 +541,8 @@ final class HomeModel: ObservableObject {
         if url.pathExtension.lowercased() == "docx" { openWriter(url); return }
         if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true { openTeX(url); return }
         if url.pathExtension.lowercased() == "tex" { openTeX(url.deletingLastPathComponent()); return }
-        guard closeTeX(), !opening else { return }
+        guard !opening else { return }
+        let previousEditor = automationTarget
         opening = true
         Task {
             defer {
@@ -543,13 +551,14 @@ final class HomeModel: ObservableObject {
             }
             do {
                 let data = try await Task.detached(priority: .userInitiated) { try StoragePaths.readDocument(url) }.value
+                guard automationTarget == previousEditor else { return }
                 try openPreparedDocument(url, data: data)
             } catch { self.error = error.localizedDescription }
         }
     }
 
     func openPreparedDocument(_ url: URL, data: Data, recordRecent: Bool = true) throws {
-        try reader.open(url, data: data, recordRecent: recordRecent)
+        try reader.open(url, data: data, recordRecent: recordRecent, beforeReplacing: { closeTeX() })
         if reader.url == url { resumeEditor(); if recordRecent { self.recordRecent(url) } }
     }
 
@@ -620,9 +629,9 @@ final class HomeModel: ObservableObject {
     }
 
     @discardableResult func closeTeX(retainConnection: Bool = true) -> Bool {
-        guard closeWriter() else { return false }
         guard pdfSearchEditing.confirmLeaving() else { return false }
         guard texProject?.confirmLeaving() != false else { return false }
+        guard closeWriter() else { return false }
         if let project = texProject {
             if !retainConnection || !overleaf.retainWarmProject(project) {
                 Task {
@@ -703,12 +712,18 @@ final class HomeModel: ObservableObject {
         return model
     }
     func openWriter(_ url: URL) {
-        guard !opening, closeTeX(), reader.close() else { return }
+        guard !opening else { return }
+        let previousEditor = automationTarget
         let model = makeWriter(); opening = true; error = nil
         Task {
             defer { opening = false }
-            if await model.openFile(url) { writer = model; resumeEditor() }
-            else { error = model.error }
+            let loaded = await model.openFile(url, recordRecent: false)
+            guard automationTarget == previousEditor else { return }
+            guard loaded else { error = model.error; return }
+            guard reader.close(beforeClosing: { closeTeX() }) else { return }
+            writer = model
+            resumeEditor()
+            recordRecent(url)
         }
     }
     func newWriter() {

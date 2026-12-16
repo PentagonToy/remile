@@ -19,6 +19,14 @@ enum MathMarkup {
         return templates
     }()
 
+    static let textArgumentCommands = Set(Parser.textStyles.keys).union(["tag", "operatorname"])
+    static let completionArgumentCounts: [String: Int] = Dictionary(uniqueKeysWithValues:
+        completionTemplates.compactMap { template in
+            guard let brace = template.firstIndex(of: "{") else { return nil }
+            return (String(template[template.index(after: template.startIndex)..<brace]), template[brace...].count / 2)
+        }
+    )
+
     static func completionPreview(_ command: String) -> String? {
         guard command.first == "\\" else { return nil }
         switch command {

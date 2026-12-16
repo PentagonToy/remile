@@ -254,13 +254,25 @@ struct ReferenceRepository: Sendable {
             catalogue.libraries = libraries
         }
     }
+    func emptyTrash() throws { try purgeTrash(selection: nil) }
+
+    func deleteTrashedRecords(_ selection: [UUID: UUID]) throws {
+        guard !selection.isEmpty else { return }
+        try purgeTrash(selection: selection)
+    }
+
     /// Commit catalogue removal first. Only unreferenced managed PDFs are then removed.
-    func emptyTrash() throws {
-        defer { history?.clear() }
-        let removed: [ReferenceAttachment] = try catalogueTransaction { catalogue in
+    private func purgeTrash(selection: [UUID: UUID]?) throws {
+        let removedIDs: Set<UUID> = try catalogueTransaction(recordHistory: false) { catalogue in
             var libraries = catalogue.libraries ?? [.primary]
             let deleted = Set(libraries.filter { $0.trashed != nil }.map(\.id))
-            let discarded = catalogue.records.filter { $0.trashed != nil || deleted.contains($0.library) || $0.collectionID.map(deleted.contains) == true }
+            let discarded = catalogue.records.filter {
+                let trashed = $0.trashed != nil || deleted.contains($0.library) || $0.collectionID.map(deleted.contains) == true
+                return trashed && (selection == nil || selection?[$0.id] == $0.revision)
+            }
+            if let selection, discarded.count != selection.count {
+                throw ReferenceFailure("The selection changed. Select the references in Trash again.")
+            }
             let discardedIDs = Set(discarded.map(\.id))
             let recovery = root.appendingPathComponent("Recovery")
             if FileManager.default.fileExists(atPath: recovery.path) {
@@ -273,24 +285,31 @@ struct ReferenceRepository: Sendable {
                     }
                 }
             }
-            catalogue.records.removeAll { $0.trashed != nil || deleted.contains($0.library) || $0.collectionID.map(deleted.contains) == true }
-            libraries.removeAll { deleted.contains($0.id) }
-            catalogue.libraries = libraries
-            catalogue.garbage = (catalogue.garbage ?? []) + discarded.flatMap(\.attachments)
-            return catalogue.garbage ?? []
+            catalogue.records.removeAll { discardedIDs.contains($0.id) }
+            if selection == nil {
+                libraries.removeAll { deleted.contains($0.id) }
+                catalogue.libraries = libraries
+            }
+            let attachments = discarded.flatMap(\.attachments)
+            catalogue.garbage = (catalogue.garbage ?? []) + attachments
+            return Set((selection == nil ? catalogue.garbage ?? [] : attachments).map(\.id))
         }
-        try catalogueTransaction { catalogue in
+        history?.clear()
+        try catalogueTransaction(recordHistory: false) { catalogue in
             let retained = Set(catalogue.records.flatMap(\.attachments).map(\.id))
-            for file in removed where !retained.contains(file.id) {
+            for file in catalogue.garbage ?? [] where removedIDs.contains(file.id) && !retained.contains(file.id) {
                 let url = attachmentURL(file)
                 if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
             }
-            catalogue.garbage = []
+            catalogue.garbage?.removeAll { removedIDs.contains($0.id) }
             let passages = root.appendingPathComponent("Passages")
             if FileManager.default.fileExists(atPath: passages.path) {
                 let retainedRecords = Set(catalogue.records.map(\.id))
                 for file in try FileManager.default.contentsOfDirectory(at: passages, includingPropertiesForKeys: nil) {
-                    if file.pathExtension == "json", let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent), !retainedRecords.contains(id) { try FileManager.default.removeItem(at: file) }
+                    if file.pathExtension == "json", let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent),
+                       !retainedRecords.contains(id), selection == nil || selection?[id] != nil {
+                        try FileManager.default.removeItem(at: file)
+                    }
                 }
             }
         }
@@ -536,13 +555,15 @@ struct ReferenceRepository: Sendable {
                     guard urls.allSatisfy({ $0.pathExtension.lowercased() == "pdf" }) else { throw ReferenceFailure("Drop PDFs onto a reference. Import BibTeX into the library.") }
                 }
                 var result = ImportResult(), total = 0
-                func attach(_ attachment: ReferenceAttachment, to record: inout ReferenceRecord) {
-                    if record.attachments.contains(where: { $0.sha256 == attachment.sha256 }) {
+                var filesByHash: [String: [ReferenceAttachment]]?
+                func attach(_ attachment: ReferenceAttachment, to record: inout ReferenceRecord) -> Bool {
+                    guard !record.attachments.contains(where: { $0.sha256 == attachment.sha256 }) else {
                         result.alreadyAttached += 1
-                    } else {
-                        record.attachments.append(attachment)
-                        result.attached += 1
+                        return false
                     }
+                    record.attachments.append(attachment)
+                    result.attached += 1
+                    return true
                 }
                 for url in urls {
                     try Task.checkCancellation()
@@ -559,23 +580,43 @@ struct ReferenceRepository: Sendable {
                         result.records += added
                         result.added += added.count
                     } else if ext == "pdf" {
-                        let data = try Data(contentsOf: url, options: .mappedIfSafe)
-                        guard data.count <= 200_000_000, let pdf = PDFDocument(data: data), !pdf.isLocked, pdf.pageCount > 0 else { throw ReferenceFailure("Choose an unlocked, readable PDF.") }
-                        var attachment = ReferenceAttachment(name: url.lastPathComponent, sha256: SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined(), bytes: data.count)
-                        let existing = records.flatMap(\.attachments).first { $0.sha256 == attachment.sha256 && (try? Data(contentsOf: attachmentURL($0), options: .mappedIfSafe)).map { SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined() == attachment.sha256 } == true }
-                        if let existing { attachment = existing }
+                        // Only reuse validation for owned snapshots, so in-place writes cannot change the imported bytes.
+                        let canReuse = size <= ReferenceRecognition.maxReusablePDFBytes
+                        let data = try Data(contentsOf: url, options: canReuse ? [] : .mappedIfSafe)
+                        guard data.count <= 200_000_000 else { throw ReferenceFailure("Choose an unlocked, readable PDF.") }
+                        let digest = SourceDigest.hex(try SourceDigest.cancellableSHA256(data))
+                        let prepared = recognisedPDFs[url].flatMap { $0.digest == digest ? $0.draft : nil }
+                        let draft: ReferenceRecord?
+                        if canReuse, data.count <= ReferenceRecognition.maxReusablePDFBytes, let prepared {
+                            draft = prepared
+                        } else {
+                            guard let pdf = PDFDocument(data: data), !pdf.isLocked, pdf.pageCount > 0 else {
+                                throw ReferenceFailure("Choose an unlocked, readable PDF.")
+                            }
+                            draft = target == nil ? prepared ?? ReferencePDFMetadata.extract(pdf, fallback: url.deletingPathExtension().lastPathComponent).draft : nil
+                        }
+                        if filesByHash == nil {
+                            filesByHash = Dictionary(grouping: records.flatMap(\.attachments), by: \.sha256)
+                        }
+                        let existing = try filesByHash?[digest]?.first { candidate in
+                            try Task.checkCancellation()
+                            guard let stored = try? Data(contentsOf: attachmentURL(candidate), options: .mappedIfSafe) else { return false }
+                            if canReuse && data.count <= ReferenceRecognition.maxReusablePDFBytes { return stored == data }
+                            // The incoming mapping may change independently of its computed digest.
+                            return SourceDigest.hex(try SourceDigest.cancellableSHA256(stored)) == digest
+                        }
+                        let attachment = existing ?? ReferenceAttachment(name: url.lastPathComponent, sha256: digest, bytes: data.count)
                         let destination = attachmentURL(attachment)
                         if existing == nil {
-                        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-                        try data.write(to: destination, options: .withoutOverwriting); created.append(destination)
-                        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
+                            try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                            try data.write(to: destination, options: .withoutOverwriting); created.append(destination)
+                            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
                         }
+                        let attached: Bool
                         if let target, let index = records.firstIndex(where: { $0.id == target }) {
-                            attach(attachment, to: &records[index])
+                            attached = attach(attachment, to: &records[index])
                             records[index].revision = UUID(); records[index].modified = Date()
-                        } else {
-                            let draft = recognisedPDFs[url].flatMap { $0.digest == attachment.sha256 ? $0.draft : nil }
-                                ?? ReferencePDFMetadata.extract(pdf, fallback: url.deletingPathExtension().lastPathComponent).draft
+                        } else if let draft {
                             let fields = draft.fields
                             let library = destinationLibrary.parentID ?? destinationLibrary.id
                             let doi = ReferenceDuplicates.normaliseDOI(fields["doi"] ?? "")
@@ -588,7 +629,7 @@ struct ReferenceRepository: Sendable {
                             }
                             if rejectAmbiguous, matches.count > 1 { throw ReferenceFailure("Several references match. Resolve them in Reference first.") }
                             if matchingExisting, matches.count == 1, let index = matches.first {
-                                attach(attachment, to: &records[index])
+                                attached = attach(attachment, to: &records[index])
                                 if ReferenceKind.classify(draft) != .manual {
                                     for (key, value) in fields where records[index].fields[key]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false { records[index].fields[key] = value }
                                 }
@@ -601,6 +642,14 @@ struct ReferenceRepository: Sendable {
                                 record.key = uniqueKey((keyRule ?? .current).key(for: record), in: records.filter { $0.library == record.library }); records.append(record)
                                 result.records.append(record)
                                 result.added += 1
+                                attached = true
+                            }
+                        } else { attached = false }
+                        if existing == nil {
+                            if attached { filesByHash?[digest, default: []].append(attachment) }
+                            else {
+                                try FileManager.default.removeItem(at: destination)
+                                created.removeLast()
                             }
                         }
                     } else { throw ReferenceFailure("Reference accepts PDF and BibTeX files.") }
@@ -707,13 +756,15 @@ struct ReferenceRepository: Sendable {
             return result
         }
     }
-    func catalogueTransaction<T>(historyMove: Bool? = nil, recordHistory: Bool = true, _ action: (inout Catalogue) throws -> T) throws -> T {
+    func catalogueTransaction<T>(historyMove: Bool? = nil, recordHistory: Bool = true, updatePDFSharing: Bool = true, _ action: (inout Catalogue) throws -> T) throws -> T {
         try withLibraryLock {
             let startingVersion = version()
             var catalogue = try readCatalogue()
             let before = catalogue
             let result = try action(&catalogue)
-            if historyMove == nil, before != catalogue { try sharePaperPDFs(in: &catalogue) }
+            if historyMove == nil, updatePDFSharing, Self.pdfSharingChanged(from: before, to: catalogue) {
+                try sharePaperPDFs(in: &catalogue)
+            }
             try validate(catalogue.records)
             if historyMove == nil, before == catalogue { return result }
             let libraries = catalogue.libraries ?? [.primary]

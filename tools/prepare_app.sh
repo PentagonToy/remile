@@ -16,6 +16,11 @@ if [[ "$version" == *-beta.* ]]; then
     (( build_suffix < 999 )) || { print -u2 'Beta build number is too large.'; exit 1; }
 fi
 build_number=$(( (release_numbers[1] * 10000 + release_numbers[2] * 100 + release_numbers[3]) * 1000 + build_suffix ))
+sparkle_public_key="${REMILE_SPARKLE_PUBLIC_KEY:-}"
+if [[ -n "$sparkle_public_key" && ! "$sparkle_public_key" =~ '^[A-Za-z0-9+/]{43}=$' ]]; then
+    print -u2 'Supply a base64 Sparkle public key.'
+    exit 1
+fi
 swift build --build-system native --scratch-path "$output_directory/swift-build" -c release --product Remile
 binary_directory="$(swift build --build-system native --scratch-path "$output_directory/swift-build" -c release --show-bin-path)"
 application="$output_directory/remile.app"
@@ -35,6 +40,16 @@ cp -R others/licences/remarkable-tools "$application/Contents/Resources/Licences
 cp others/licences/SEARCH-WORDS.txt "$application/Contents/Resources/Licences/"
 cp others/licences/COPILOT-LANGUAGE-SERVER.txt "$application/Contents/Resources/Licences/"
 cp "$binary_directory/Remile" "$application/Contents/MacOS/Remile"
+framework="$application/Contents/Frameworks/Sparkle.framework"
+mkdir -p "$application/Contents/Frameworks"
+rm -rf -- "$framework"
+ditto "$binary_directory/Sparkle.framework" "$framework"
+sparkle_tools="$output_directory/swift-build/artifacts/sparkle/Sparkle"
+cp "$sparkle_tools/LICENSE" "$application/Contents/Resources/Licences/Sparkle.txt"
+executable="$application/Contents/MacOS/Remile"
+if ! otool -l "$executable" | awk '/path @executable_path\/\.\.\/Frameworks \(offset/ { found = 1 } END { exit !found }'; then
+    install_name_tool -add_rpath '@executable_path/../Frameworks' "$executable"
+fi
 swift tools/render_icons.swift others/brand/icons/remile_icon_light_rounded.svg "$output_directory/Remile.iconset"
 iconutil -c icns "$output_directory/Remile.iconset" -o "$application/Contents/Resources/Remile.icns"
 cat > "$application/Contents/Info.plist" <<PLIST
@@ -82,6 +97,16 @@ cat > "$application/Contents/Info.plist" <<PLIST
 </dict></array>
 </dict></plist>
 PLIST
+if [[ -n "$sparkle_public_key" ]]; then
+    plist="$application/Contents/Info.plist"
+    plutil -insert SUFeedURL -string 'https://github.com/PentagonToy/remile/releases/latest/download/appcast.xml' "$plist"
+    plutil -insert SUPublicEDKey -string "$sparkle_public_key" "$plist"
+    plutil -insert SUEnableAutomaticChecks -bool NO "$plist"
+    plutil -insert SUAllowsAutomaticUpdates -bool NO "$plist"
+    plutil -insert SUVerifyUpdateBeforeExtraction -bool YES "$plist"
+    plutil -insert SURequireSignedFeed -bool YES "$plist"
+    plutil -insert SURequireFeedBundleIdentifier -bool YES "$plist"
+fi
 mkdir -p "$application/Contents/Resources/Extensions/reMarkable"
 cp others/extensions/remarkable/ink.py others/extensions/remarkable/ssh.py others/extensions/remarkable/runtime.json "$application/Contents/Resources/Extensions/reMarkable/"
 mkdir -p "$application/Contents/Resources/CLI"
@@ -94,11 +119,14 @@ if [[ -z "$signing_identity" && -f "$local_identity" ]]; then
     signing_identity="$(<"$local_identity")"
     local_signing=true
 fi
-if [[ -z "$signing_identity" || "$signing_identity" == "-" ]]; then
-    codesign --force --sign - "$application"
-elif $local_signing; then
-    codesign --force --sign "$signing_identity" "$application"
-else
-    codesign --force --options runtime --timestamp --sign "$signing_identity" "$application"
+if [[ -z "$signing_identity" ]]; then signing_identity="-"; fi
+sign_options=()
+if [[ "$signing_identity" != "-" ]] && ! $local_signing; then
+    sign_options=(--options runtime --timestamp)
 fi
+sparkle_version="$framework/Versions/Current"
+for item in "$sparkle_version/Autoupdate" "$sparkle_version/Updater.app" "$sparkle_version"/XPCServices/*.xpc "$sparkle_version"; do
+    codesign --force "${sign_options[@]}" --sign "$signing_identity" "$item"
+done
+codesign --force "${sign_options[@]}" --sign "$signing_identity" "$application"
 print "$application"

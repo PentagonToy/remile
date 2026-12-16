@@ -4,12 +4,13 @@ import CryptoKit
 
 /// Fill missing fields without overwriting edits. reMarkable PDFs may also use an exact title match.
 enum ReferenceRecognition {
+    static let maxReusablePDFBytes = 16 * 1024 * 1024
     struct PreparedPDF: Sendable {
         let digest: String
         let draft: ReferenceRecord
         let book: ReferenceBookLookup.Evidence?
 
-        init(digest: String, draft: ReferenceRecord, book: ReferenceBookLookup.Evidence? = nil) {
+        fileprivate init(digest: String, draft: ReferenceRecord, book: ReferenceBookLookup.Evidence? = nil) {
             self.digest = digest
             self.draft = draft
             self.book = book
@@ -132,7 +133,7 @@ enum ReferenceRecognition {
         return result
     }
     static func importFiles(_ urls: [URL], repository: ReferenceRepository, library: UUID, matchingExisting: Bool,
-                            lookup: (@Sendable (ReferenceRecord) async throws -> ReferenceRecord)? = nil) async throws -> ReferenceRepository.ImportResult {
+                            rejectAmbiguous: Bool = false, lookup: (@Sendable (ReferenceRecord) async throws -> ReferenceRecord)? = nil) async throws -> ReferenceRepository.ImportResult {
         guard !urls.isEmpty, urls.count <= 100, urls.allSatisfy(\.isFileURL) else { throw ReferenceFailure("Choose up to 100 PDF or BibTeX files.") }
         try repository.requireStorage()
         guard !repository.isReadOnly else { throw ReferenceFailure("Reference is read only. Select Enable Editing.") }
@@ -186,7 +187,8 @@ enum ReferenceRecognition {
         }
         try Task.checkCancellation()
         guard repository.root == root else { throw ReferenceFailure("Storage changed. Import the files again.") }
-        return try repository.importWithResult(urls, libraryID: library, matchingExisting: matchingExisting, recognisedPDFs: metadata)
+        return try repository.importWithResult(urls, libraryID: library, matchingExisting: matchingExisting,
+                                               rejectAmbiguous: rejectAmbiguous, recognisedPDFs: metadata)
     }
 
     private static func lookupKey(_ record: ReferenceRecord, doi: String, fallback: String) -> String {
@@ -200,10 +202,10 @@ enum ReferenceRecognition {
         return autoreleasepool {
             guard let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
                   info.isRegularFile == true, info.isSymbolicLink != true, let size = info.fileSize, size <= 200_000_000,
-                  let bytes = try? Data(contentsOf: url, options: .mappedIfSafe), bytes.count <= 200_000_000,
+                  let bytes = try? Data(contentsOf: url, options: size <= maxReusablePDFBytes ? [] : .mappedIfSafe), bytes.count <= 200_000_000,
                   let pdf = PDFDocument(data: bytes), !pdf.isLocked, pdf.pageCount > 0 else { return nil }
             let extraction = ReferencePDFMetadata.extract(pdf, fallback: url.deletingPathExtension().lastPathComponent)
-            let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+            let digest = SourceDigest.hex(SHA256.hash(data: bytes))
             return PreparedPDF(digest: digest, draft: extraction.draft, book: extraction.book)
         }
     }

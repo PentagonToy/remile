@@ -4,14 +4,48 @@ import PDFKit
 
 @MainActor enum EditorCLI {
     static func run(_ arguments: [String]) -> Int32 {
+        let command = arguments.first ?? "help", options = Array(arguments.dropFirst())
+        func option(_ key: String) -> String? { options.firstIndex(of: key).flatMap { options.indices.contains($0 + 1) ? options[$0 + 1] : nil } }
+        let textOutput = (command == "read" && option("--format") == "text") ||
+            (command == "export" && option("--kind") == "text" && option("--output") == nil)
         do {
-            let command = arguments.first ?? "help", options = Array(arguments.dropFirst())
             try EditorCLIArguments.validate(command: command, options: options)
-            func option(_ key: String) -> String? { options.firstIndex(of: key).flatMap { options.indices.contains($0 + 1) ? options[$0 + 1] : nil } }
             switch command {
             case "version", "--version": return emit(["ok": true, "version": RemileRelease.current])
             case "help", "--help":
-                return emit(["ok": true, "usage": "remile --cli COMMAND. Commands for open documents accept --target UUID from documents or status.", "commands": ["overleaf list [--query TEXT] | show|open|read|review --id overleaf:PROJECT_ID [--connection UUID] [--target UUID] [--show with open] [--file relative.tex] [--format json|markdown|bundle] [--output /absolute/new-file]", "review [/absolute/project] [--run|--stop|--clear|--criteria] [--file relative.tex] [--format markdown|json] [--output /absolute/new-file] (run/clear/stop use the running app)", "version", "documents", "diagnostics", "reference recognise --id UUID --expected-revision UUID | storage | passages --id UUID | save-passage --id UUID --attachment UUID --expected-sha256 HASH --page N --start UTF16 --length UTF16 | evidence --id UUID --attachment UUID [--page N] | suggest (--library UUID | --libraries UUID,UUID) [--query text] [--context sentence] [--limit 1..50] | citation --id UUID [--kind latex|markdown] | libraries | list [--library UUID] [--query text] [--sort title|author|publication|year|publisher|key|type|added] [--order asc|desc] [--limit 1..200] [--offset N] [--trash] | show --id UUID | export [--library UUID] [--id UUID] [--output /absolute/new.bib] | import --library UUID --source-file /absolute/file.pdf|file.bib | collect --library UUID --source-file /absolute/file.pdf | update|attach --id UUID --expected-revision UUID --source-file /absolute/file | detach --id UUID --expected-revision UUID --attachment UUID | trash|restore|regenerate-key --id UUID --expected-revision UUID", "library-search \"question or keywords\" [--no-boost] [--offset N]", "pdf-regions /absolute/document.pdf [--page N] [--tables] [--region ID --output /absolute/new.png|new.tsv|new.md --expected-sha256 HASH]", "pdf-read [/absolute/document.pdf] [--page N] [--find text] [--render /absolute/new.png]", "comments [/absolute/document.pdf] [--format markdown|json] [--output /absolute/new.md|new.json]","combine /absolute/one /absolute/two --output /absolute/new.pdf|new.md", "compress /absolute/input.pdf --output /absolute/new.pdf [--quality small|balanced|high] [--grayscale]", "status", "writer-page [--columns 1|2] [--header text|--clear-header] [--footer text|--clear-footer] [--top-line on|off] [--bottom-line on|off] [--page-numbers on|off] [--expected-sha256 HASH] [--target UUID]", "writer-object --id UUID [--wrap on|off] [--lock on|off] [--expected-sha256 HASH] [--target UUID]", "writer-view [--zoom 0.25..2|--fit] [--rulers on|off] [--target UUID]", "logs [--tail characters]", "read [--file relative.tex]", "read --id local:UUID|overleaf:PROJECT_ID [--file relative/path] [--connection UUID] [--target UUID]", "select --file relative.tex", "replace --file relative.tex --source-file /absolute/file --expected-sha256 HASH", "save [--output /absolute/new-project-directory]", "compile [--scratch] [--submission-check]", "submission-compare [--status]", "history", "doctor", "transform --action strip-notes|embed-bibliography|restore-bibliography|toggle-comment|indent|outdent [--file relative.tex] [--start UTF16 --length UTF16] [--apply --expected-sha256 HASH]", "rename --file relative.tex --name NEW [--kind project]", "files [--target UUID]", "move --file relative-path --to relative-path [--target UUID]", "export --kind pdf|source --output /absolute/new-file", "open (/absolute/path | --id local:UUID) --show", "resolve --id local:UUID", "inspect /absolute/project", "build /absolute/project --output /absolute/new-directory [--main main.tex]"]])
+                return emit(["ok": true, "usage": "remile --cli COMMAND. Commands for open documents accept --target UUID from documents or status.", "commands": ["overleaf list [--query TEXT] | show|open|read|review --id overleaf:PROJECT_ID [--connection UUID] [--target UUID] [--show with open] [--file relative.tex] [--format json|markdown|bundle] [--output /absolute/new-file]", "review [/absolute/project] [--run|--stop|--clear|--criteria] [--file relative.tex] [--format markdown|json] [--output /absolute/new-file] (run/clear/stop use the running app)", "version", "documents", "diagnostics", "reference recognise --id UUID --expected-revision UUID | storage | passages --id UUID | save-passage --id UUID --attachment UUID --expected-sha256 HASH --page N --start UTF16 --length UTF16 | evidence --id UUID --attachment UUID [--page N] | suggest (--library UUID | --libraries UUID,UUID) [--query text] [--context sentence] [--limit 1..50] | citation --id UUID [--kind latex|markdown] | libraries | list [--library UUID] [--query text] [--sort title|author|publication|year|publisher|key|type|added] [--order asc|desc] [--limit 1..200] [--offset N] [--trash] | show --id UUID | export [--library UUID] [--id UUID] [--output /absolute/new.bib] | import --library UUID --source-file /absolute/file.pdf|file.bib | collect --library UUID --source-file /absolute/file.pdf | update|attach --id UUID --expected-revision UUID --source-file /absolute/file | detach --id UUID --expected-revision UUID --attachment UUID | trash|restore|regenerate-key --id UUID --expected-revision UUID", "library-search \"question or keywords\" [--no-boost] [--offset N]", "pdf-regions /absolute/document.pdf [--page N] [--tables] [--region ID --output /absolute/new.png|new.tsv|new.md --expected-sha256 HASH]", "pdf-read [/absolute/document.pdf] [--page N] [--find text] [--render /absolute/new.png]", "comments [/absolute/document.pdf] [--format markdown|json] [--output /absolute/new.md|new.json]","combine /absolute/one /absolute/two --output /absolute/new.pdf|new.md", "compress /absolute/input.pdf --output /absolute/new.pdf [--quality small|balanced|high] [--grayscale]", "status", "writer-page [--columns 1|2] [--header text|--clear-header] [--footer text|--clear-footer] [--top-line on|off] [--bottom-line on|off] [--page-numbers on|off] [--expected-sha256 HASH] [--target UUID]", "writer-object --id UUID [--wrap on|off] [--lock on|off] [--expected-sha256 HASH] [--target UUID]", "writer-view [--zoom 0.25..2|--fit] [--rulers on|off] [--target UUID]", "logs [--tail characters]", "read [--file relative.tex]", "read [/absolute/project|input.tex|input.pdf] --format text [--main main.tex] [--file relative.tex] [--pages 2-4,7]", "read --id local:UUID|overleaf:PROJECT_ID [--file relative/path] [--connection UUID] [--target UUID]", "select --file relative.tex", "replace --file relative.tex --source-file /absolute/file --expected-sha256 HASH", "save [--output /absolute/new-project-directory]", "compile [--scratch] [--submission-check]", "submission-compare [--status]", "history", "doctor", "transform --action strip-notes|embed-bibliography|restore-bibliography|toggle-comment|indent|outdent [--file relative.tex] [--start UTF16 --length UTF16] [--apply --expected-sha256 HASH]", "rename --file relative.tex --name NEW [--kind project]", "files [--target UUID]", "move --file relative-path --to relative-path [--target UUID]", "export --kind pdf|source --output /absolute/new-file", "export [/absolute/project|input.tex|input.pdf] --kind docx|markdown|text [--main main.tex] [--file relative.tex] [--pages 2-4,7] [--output /absolute/new-file]", "open (/absolute/path | --id local:UUID) --show", "resolve --id local:UUID", "inspect /absolute/project", "build /absolute/project --output /absolute/new-directory [--main main.tex]"]])
+            case "export" where option("--kind").flatMap(TeXRenderedExport.Format.init(rawValue:)) != nil,
+                 "read" where option("--format") == "text":
+                let format = option("--kind").flatMap(TeXRenderedExport.Format.init(rawValue:)) ?? .text
+                let file = option("--file"), pages = option("--pages"), output = option("--output")
+                if let path = options.first, path.hasPrefix("/") {
+                    let input = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
+                    let destination = try TeXRenderedExport.destination(output, format: format)
+                    let document: PDFDocument?
+                    if input.pathExtension.lowercased() == "pdf", !input.hasDirectoryPath {
+                        guard file == nil, option("--main") == nil else { throw Failure("Use --pages to select content in a PDF.") }
+                        document = PDFDocument(url: input)
+                    } else {
+                        let directory = try input.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
+                        guard directory || input.pathExtension.lowercased() == "tex" else { throw Failure("Choose a LaTeX project, .tex file or PDF.") }
+                        guard directory || (file == nil && option("--main") == nil) else {
+                            throw Failure("Use the project directory with --main or --file.")
+                        }
+                        let root = directory ? input : input.deletingLastPathComponent()
+                        let paths = try TeXFileSystem.paths(root)
+                        let buffers = try sourceBuffers(in: root, paths: paths)
+                        let defaultMain = buffers["main.tex"] != nil ? "main.tex" : mainCandidates(in: buffers).first ?? "main.tex"
+                        let main = directory ? option("--main") ?? defaultMain : input.lastPathComponent
+                        let pdf = try TeXRenderedExport.renderProject(root: root, main: main, file: file, buffers: buffers, configuration: .current)
+                        document = PDFDocument(data: pdf)
+                    }
+                    guard let document else { throw Failure("Choose a readable PDF.") }
+                    let response = try TeXRenderedExport.response(document, pages: pages, format: format, output: destination)
+                    return textOutput ? emitRendered(response) : emit(response)
+                }
+                var request = EditorBridge.Request(operation: "rendered-export", target: option("--target").flatMap(UUID.init(uuidString:)), file: file)
+                request.kind = format.rawValue; request.output = output; request.pages = pages
+                return try send(request)
             case "read" where option("--id") != nil:
                 guard let id = option("--id") else { throw Failure("Provide a document ID.") }
                 let file = option("--file"), target = option("--target").flatMap(UUID.init(uuidString:))
@@ -138,11 +172,8 @@ import PDFKit
             case "inspect", "build":
                 guard let path = options.first, path.hasPrefix("/") else { throw Failure("Provide an absolute project directory.") }
                 let root = URL(fileURLWithPath: path), paths = try TeXFileSystem.paths(root)
-                var buffers: [String: String] = [:]
-                for file in paths where ["tex", "bib", "sty", "cls"].contains((file as NSString).pathExtension.lowercased()) {
-                    let bytes = try Data(contentsOf: root.appendingPathComponent(file)); guard bytes.count <= 4_000_000, let source = String(data: bytes, encoding: .utf8) else { throw Failure("Source is too large or is not UTF-8.") }; buffers[file] = source
-                }
-                let mains = buffers.keys.filter { buffers[$0]!.contains("\\documentclass") }.sorted()
+                let buffers = try sourceBuffers(in: root, paths: paths)
+                let mains = mainCandidates(in: buffers)
                 if command == "inspect" { return emit(["ok": true, "root": root.path, "files": paths, "mainCandidates": mains, "latexmk": TeXConfiguration.current.available]) }
                 guard let output = option("--output"), output.hasPrefix("/"), !FileManager.default.fileExists(atPath: output), !URL(fileURLWithPath: output).standardizedFileURL.path.hasPrefix(root.standardizedFileURL.path + "/") else { throw Failure("Use a new absolute output directory outside the project.") }
                 let main = option("--main") ?? (mains.contains("main.tex") ? "main.tex" : mains.first ?? "")
@@ -177,8 +208,28 @@ import PDFKit
                 return try send(request)
             default: throw Failure("Unknown command. Use --cli help.")
             }
-        } catch { return emit(["ok": false, "error": error.localizedDescription]) }
+        } catch {
+            let failure: [String: Any] = ["ok": false, "error": error.localizedDescription]
+            if textOutput { return emitRendered(failure) }
+            return emit(failure)
+        }
     }
+    private static func sourceBuffers(in root: URL, paths: [String]) throws -> [String: String] {
+        var buffers: [String: String] = [:]
+        for file in paths where ["tex", "bib", "sty", "cls"].contains((file as NSString).pathExtension.lowercased()) {
+            let bytes = try Data(contentsOf: root.appendingPathComponent(file))
+            guard bytes.count <= 4_000_000, let source = String(data: bytes, encoding: .utf8) else {
+                throw Failure("Source is too large or is not UTF-8.")
+            }
+            buffers[file] = source
+        }
+        return buffers
+    }
+
+    private static func mainCandidates(in buffers: [String: String]) -> [String] {
+        buffers.keys.filter { buffers[$0]?.contains("\\documentclass") == true }.sorted()
+    }
+
     private static func send(_ request: EditorBridge.Request) throws -> Int32 {
     let folder = EditorBridge.directory
     guard FileManager.default.fileExists(atPath: folder.path) else { throw Failure("Start remile. before using commands for open documents.") }
@@ -186,11 +237,12 @@ import PDFKit
     defer { try? FileManager.default.removeItem(at: input); try? FileManager.default.removeItem(at: output) }
     try JSONEncoder().encode(request).write(to: input, options: [.atomic]); try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: input.path)
     let waitsForProjectRename = request.operation == "rename" && request.kind == "project"
-    let timeout: TimeInterval = request.operation == "overleaf" && request.action == "review" ? 120 :
+    let timeout: TimeInterval = request.operation == "rendered-export" && request.file != nil ? TeXConfiguration.current.timeLimitSeconds + 15 :
+        request.operation == "overleaf" && request.action == "review" ? 120 :
         waitsForProjectRename || ["library-search", "reference-recognise"].contains(request.operation) ? 60 : 10
     let deadline = Date().addingTimeInterval(timeout)
     while Date() < deadline {
-        if FileManager.default.fileExists(atPath: output.path) { let response = try JSONSerialization.jsonObject(with: Data(contentsOf: output)) as? [String: Any] ?? [:]; return emit(response) }
+        if FileManager.default.fileExists(atPath: output.path) { let response = try JSONSerialization.jsonObject(with: Data(contentsOf: output)) as? [String: Any] ?? [:]; return request.operation == "rendered-export" && request.kind == "text" && request.output == nil ? emitRendered(response) : emit(response) }
         Thread.sleep(forTimeInterval: 0.05)
     }
     throw Failure("The app did not respond. Close modal dialogues and try again.")
@@ -202,6 +254,18 @@ import PDFKit
         func set(_ value: Result<PDFCompressor.Result, Error>) { lock.lock(); result = value; lock.unlock() }
     }
     private struct Failure: LocalizedError { let errorDescription: String?; init(_ message: String) { errorDescription = message } }
+    private static func emitRendered(_ response: [String: Any]) -> Int32 {
+        if response["ok"] as? Bool == true, let text = response["text"] as? String {
+            FileHandle.standardOutput.write(Data((text + "\n").utf8))
+            return 0
+        }
+        if let message = response["error"] as? String {
+            FileHandle.standardError.write(Data((message + "\n").utf8))
+            return 1
+        }
+        return emit(response)
+    }
+
     private static func emit(_ value: [String: Any]) -> Int32 {
         let bytes = (try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])) ?? Data("{}".utf8)
         FileHandle.standardOutput.write(bytes); FileHandle.standardOutput.write(Data("\n".utf8)); return value["ok"] as? Bool == false ? 1 : 0

@@ -99,7 +99,7 @@ Task { @MainActor in
         UserDefaults.standard.setVolatileDomain(searchOverrides, forName: UserDefaults.argumentDomain)
         let home = HomeModel(index: index)
         let question = "What is a linear system of equations?"
-        let base = try await index.rankedSearch(question)
+        let base = try await index.rankedPage(question).hits
         let offlineSearch = try await home.librarySearch(question)
         require(offlineSearch.phrases.isEmpty && offlineSearch.hits.map(\.id) == base.map(\.id), "Actual search pipeline uses only B0 in offline mode")
         searchOverrides[NetworkAccessGate.preference] = false

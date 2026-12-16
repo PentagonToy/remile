@@ -20,6 +20,33 @@ import XCTest
         XCTAssertEqual(Array((store.stringArray(forKey: keys[0]) ?? []).prefix(3)), ["/tmp/remile-new-document.pdf", project, markdown])
         XCTAssertEqual(store.dictionary(forKey: keys[2])?[project] as? Double, 10)
     }
+    func testFailedDocumentOpensKeepTheCurrentWriterVisible() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = HomeModel(index: LibraryIndex(location: root.appendingPathComponent("index.sqlite")),
+                              overleaf: OverleafLibrary(directory: root.appendingPathComponent("overleaf")))
+        model.newWriter()
+        let current = try XCTUnwrap(model.writer)
+        current.replaceBody(NSAttributedString(string: "Unsaved writing"))
+
+        let invalid = [("docx", Data("Invalid document".utf8)), ("pdf", Data("Invalid PDF".utf8)), ("md", Data([0xff]))]
+        for (extensionName, bytes) in invalid {
+            let input = root.appendingPathComponent("corrupt." + extensionName)
+            try bytes.write(to: input)
+            model.open(input, inNewPDFTab: false)
+            for _ in 0..<200 where model.opening {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            XCTAssertFalse(model.opening)
+            XCTAssertNotNil(model.error)
+            XCTAssertTrue(model.writer === current)
+            XCTAssertTrue(model.showsEditor)
+            XCTAssertEqual(current.storage.string, "Unsaved writing")
+            XCTAssertTrue(current.dirty)
+        }
+    }
+
     func testLibraryDocumentAndDraftKeepIndependentStateInTheSameWorkspace() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

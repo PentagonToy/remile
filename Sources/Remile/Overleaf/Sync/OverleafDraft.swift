@@ -48,6 +48,81 @@ struct OverleafDraft: Codable {
     let base: String
     let text: String
 
+    private enum CodingKeys: String, CodingKey { case path, base, text, prefix, suffix, previous, edited }
+
+    private init(path: String, base: String, text: String) {
+        self.path = path
+        self.base = base
+        self.text = text
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        path = try values.decode(String.self, forKey: .path)
+        if let legacyBase = try values.decodeIfPresent(String.self, forKey: .base) {
+            base = legacyBase
+            text = try values.decode(String.self, forKey: .text)
+        } else {
+            let prefix = try values.decode(String.self, forKey: .prefix)
+            let suffix = try values.decode(String.self, forKey: .suffix)
+            base = prefix + (try values.decode(String.self, forKey: .previous)) + suffix
+            text = prefix + (try values.decode(String.self, forKey: .edited)) + suffix
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(path, forKey: .path)
+        var base = base, text = text
+        try base.withUTF8 { previous in
+            try text.withUTF8 { edited in
+                let limit = min(previous.count, edited.count)
+                var prefix = Self.sharedBytes(previous, edited, limit: limit, fromEnd: false)
+                while prefix > 0 && (Self.continuation(in: previous, at: prefix) || Self.continuation(in: edited, at: prefix)) {
+                    prefix -= 1
+                }
+                var suffix = Self.sharedBytes(previous, edited, limit: limit - prefix, fromEnd: true)
+                while suffix > 0 && (Self.continuation(in: previous, at: previous.count - suffix) ||
+                                    Self.continuation(in: edited, at: edited.count - suffix)) {
+                    suffix -= 1
+                }
+                // One atomic record remains sufficient to recover both versions.
+                if prefix + suffix >= 4096 {
+                    try values.encode(String(decoding: previous.prefix(prefix), as: UTF8.self), forKey: .prefix)
+                    try values.encode(String(decoding: previous.suffix(suffix), as: UTF8.self), forKey: .suffix)
+                    try values.encode(String(decoding: previous[prefix..<previous.count - suffix], as: UTF8.self), forKey: .previous)
+                    try values.encode(String(decoding: edited[prefix..<edited.count - suffix], as: UTF8.self), forKey: .edited)
+                } else {
+                    try values.encode(String(decoding: previous, as: UTF8.self), forKey: .base)
+                    try values.encode(String(decoding: edited, as: UTF8.self), forKey: .text)
+                }
+            }
+        }
+    }
+
+    private static func continuation(in bytes: UnsafeBufferPointer<UInt8>, at index: Int) -> Bool {
+        index < bytes.count && bytes[index] & 0xC0 == 0x80
+    }
+
+    private static func sharedBytes(_ a: UnsafeBufferPointer<UInt8>, _ b: UnsafeBufferPointer<UInt8>,
+                                    limit: Int, fromEnd: Bool) -> Int {
+        let block = 4096
+        var count = 0
+        while limit - count >= block {
+            let startA = fromEnd ? a.count - count - block : count
+            let startB = fromEnd ? b.count - count - block : count
+            guard memcmp(a.baseAddress!.advanced(by: startA), b.baseAddress!.advanced(by: startB), block) == 0 else { break }
+            count += block
+        }
+        while count < limit {
+            let indexA = fromEnd ? a.count - count - 1 : count
+            let indexB = fromEnd ? b.count - count - 1 : count
+            guard a[indexA] == b[indexB] else { break }
+            count += 1
+        }
+        return count
+    }
+
     static func directory(_ root: URL) -> URL { root.appendingPathComponent(".git/remile-drafts") }
 
     private static func file(_ path: String, root: URL) -> URL {
@@ -56,7 +131,7 @@ struct OverleafDraft: Codable {
 
     static func write(path: String, base: String, text: String, root: URL) throws {
         if base == text { try remove(path, root: root); return }
-        guard OverleafSourceFiles.validPath(path), text.utf8.count <= textLimit else { throw OverleafSourceFiles.Failure.invalid }
+        guard OverleafSourceFiles.validPath(path), base.utf8.count <= textLimit, text.utf8.count <= textLimit else { throw OverleafSourceFiles.Failure.invalid }
         let directory = try TeXFileSystem.url(".git/remile-drafts", root: root)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try JSONEncoder().encode(Self(path: path, base: base, text: text)).write(to: file(path, root: root), options: .atomic)

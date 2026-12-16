@@ -5,6 +5,25 @@ import XCTest
 @testable import Remile
 
 final class MarkdownRenderingTests: XCTestCase {
+    @MainActor func testEditOnlyPreviewDefersOutlineAndGeneratesAnchorsOnDemand() async {
+        let model = MarkdownPreviewModel()
+        let url = directory.appendingPathComponent("fixture.md")
+        let first = "# First heading\n\nA sentence."
+        await model.render(first, url: url, includeHTML: false, includeOutline: false)
+        XCTAssertEqual(model.wordCount, 5)
+        XCTAssertTrue(model.sections.isEmpty)
+        XCTAssertNil(model.html)
+
+        await model.render(first, url: url, includeHTML: false, includeOutline: true)
+        XCTAssertEqual(model.sections.map(\.title), ["First heading"])
+        XCTAssertNil(model.html)
+
+        let revised = "# Revised heading"
+        await model.render(revised, url: url, includeHTML: true, includeOutline: false)
+        XCTAssertEqual(model.sections.map(\.title), ["Revised heading"])
+        XCTAssertTrue(model.html?.contains(#"id="section-1""#) == true)
+    }
+
     func testPreviewMarksFormattedExternalLinkOnce() throws {
         let source = "[Read the **paper**](https://example.invalid) and [unsafe](javascript:alert)"
         let url = directory.appendingPathComponent("fixture.md")

@@ -38,7 +38,7 @@ import UniformTypeIdentifiers
     }
     @Published private(set) var editRevision = 0
     @Published var collections: [TeXCollections.Group] = []
-    enum NewItemKind { case file(String), folder(String), collection(UUID?), rename(String), renameCollection(UUID, String) }
+    enum NewItemKind { case file(String, collection: UUID?), folder(String), collection(UUID?), rename(String), renameCollection(UUID, String) }
     struct NewItemDraft: Identifiable {
         let id = UUID()
         let kind: NewItemKind
@@ -54,6 +54,8 @@ import UniformTypeIdentifiers
         didSet {
             if !openFiles.contains(selected) { openFiles.append(selected) }
             guard oldValue != selected else { return }
+            if !outline.isEmpty { outline = [] }
+            scheduleOutline(delay: .zero)
             restoreEditMarks(for: selected)
             refreshSharedEditMarks(for: selected)
             captureHistory(file: oldValue)
@@ -82,7 +84,14 @@ import UniformTypeIdentifiers
     }
     @Published var main: String {
         didSet {
-            if oldValue != main { outputCurrent = false; scheduleOutline(); if pdf != nil { message = "Edited · recompile" } }
+            if oldValue != main {
+                outputCurrent = false
+                if selected == oldValue || selected == main {
+                    if !outline.isEmpty { outline = [] }
+                    scheduleOutline(delay: .zero)
+                }
+                if pdf != nil { message = "Edited · recompile" }
+            }
             var choices = UserDefaults.standard.dictionary(forKey: "latex.mainDocuments") as? [String: String] ?? [:]
             choices[root.path] = main; UserDefaults.standard.set(choices, forKey: "latex.mainDocuments")
         }
@@ -135,6 +144,7 @@ import UniformTypeIdentifiers
             }
         }
         scheduleHistory()
+        outlineIndex.invalidate(files)
         scheduleOutline()
     }
     @Published private(set) var externalEdits: [String: [NSRange]] = [:]
@@ -152,6 +162,7 @@ import UniformTypeIdentifiers
     @Published private(set) var alternateTeX: TeXInstallation?
     var editSource: ((String, String, String, String, Bool) -> Bool)?
     private var outlineTask: Task<Void, Never>?
+    private var outlineIndex = TeXOutlineItem.Index()
     @Published var revisions: [TeXHistory.Revision] = []
     @Published var showsHistory = false
     @Published private(set) var backFiles: [String] = []
@@ -215,7 +226,7 @@ import UniformTypeIdentifiers
         openFiles = [initial]
         treeFolders = snapshot.treeFolders
         collections = snapshot.collections
-        revisions = historyEnabled ? TeXHistory.read(root) : []; outline = TeXOutlineItem.project(snapshot.buffers, main: initial); captureHistory(file: initial)
+        revisions = historyEnabled ? TeXHistory.read(root) : []; outline = outlineIndex.outline(snapshot.buffers, main: initial); captureHistory(file: initial)
         restoreEditMarks(for: initial)
         refreshSharedEditMarks(for: initial)
     }
@@ -286,7 +297,7 @@ import UniformTypeIdentifiers
             }
             current[path] = bytes
         }
-        guard try OverleafGit.head(root) == head else { throw OverleafGit.Failure("Git history changed during sync. Review changes.") }
+        guard try OverleafGit.head(root) == head else { throw OverleafGitSync.ReviewRequired("Git history changed during sync. Review changes.") }
         var recoveredDrafts: [OverleafDraft.Recovery] = []
         let merged = try OverleafGitSync.reconcile(base: base, current: current, result: result) { path, text in
             recoveredDrafts.append(try OverleafDraft.keepRecoveryCopy(path: path, text: text, root: root))
@@ -629,15 +640,25 @@ import UniformTypeIdentifiers
     func goForward() {
         guard let file = forwardFiles.popLast() else { return }; navigating = true; backFiles.append(selected); selected = file; navigating = false
     }
-    private func scheduleOutline() {
+    private func scheduleOutline(delay: Duration = .milliseconds(350)) {
         outlineTask?.cancel()
         outlineTask = Task { @MainActor [weak self] in
-            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
-            guard let self else { return }
-            let main = self.main, sources = self.buffers, revision = self.editRevision
-            let worker = Task.detached { TeXOutlineItem.project(sources, main: main) }
-            let outline = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
-            guard !Task.isCancelled, self.main == main, self.editRevision == revision else { return }
+            if delay > .zero {
+                do { try await Task.sleep(for: delay) } catch { return }
+            }
+            guard !Task.isCancelled, let self else { return }
+            let selected = self.selected, includes = self.selected == self.main
+            let sources = self.buffers, revision = self.editRevision
+            let index = self.outlineIndex
+            let worker = Task.detached {
+                var next = index
+                let outline = next.outline(sources, main: selected, includes: includes)
+                return (outline, next)
+            }
+            let (outline, next) = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+            guard !Task.isCancelled, self.selected == selected, (self.main == selected) == includes,
+                  self.editRevision == revision else { return }
+            self.outlineIndex = next
             if self.outline != outline { self.outline = outline }
         }
     }
@@ -779,9 +800,9 @@ import UniformTypeIdentifiers
             } catch { message = error.localizedDescription }
         }
     }
-    func newFile(in parent: String = "") {
-        guard !compiling else { return }
-        newItemError = nil; newItemDraft = NewItemDraft(kind: .file(parent))
+    func newFile(in parent: String = "", collection: UUID? = nil) {
+        guard !overleafEditingLocked, !compiling else { return }
+        newItemError = nil; newItemDraft = NewItemDraft(kind: .file(parent, collection: collection))
     }
     func newFolder(in parent: String = "") {
         guard !compiling else { return }
@@ -802,7 +823,10 @@ import UniformTypeIdentifiers
                 guard let index = collections.firstIndex(where: { $0.id == id }) else { throw TeXFileSystem.Failure(errorDescription: "This collection no longer exists.") }
                 var groups = collections; groups[index].name = name
                 try TeXCollections.write(groups, root: root); collections = groups
-            case .file(let parent):
+            case .file(let parent, let collection):
+                if let collection, !collections.contains(where: { $0.id == collection }) {
+                    throw TeXFileSystem.Failure(errorDescription: "This collection no longer exists.")
+                }
                 guard !name.contains("/"), !name.hasPrefix("."), !name.contains("\n"), !name.contains("\r") else { throw TeXFileSystem.Failure(errorDescription: "Choose a file name without slashes, line breaks or a leading dot.") }
                 guard files.count < 2000, treeFiles.count < 10000 else { throw CocoaError(.fileWriteOutOfSpace) }
                 let path = parent.isEmpty ? name : parent + "/" + name
@@ -810,6 +834,7 @@ import UniformTypeIdentifiers
                 guard !FileManager.default.fileExists(atPath: url.path) else { throw TeXFileSystem.Failure(errorDescription: "That name already exists.") }
                 try Data().write(to: url, options: .withoutOverwriting)
                 original[path] = ""; updateBuffer(path, to: ""); files.append(path); files.sort(); treeFiles.append(path); treeFiles.sort()
+                if let collection { collect(path, in: collection) }
                 fileRevision += 1; visit(file: path)
             case .folder(let parent):
                 guard !name.contains("/"), !name.hasPrefix(".") else { throw TeXFileSystem.Failure(errorDescription: "Choose a folder name without slashes or a leading dot.") }
@@ -1094,6 +1119,27 @@ import UniformTypeIdentifiers
         guard let location = diagnosticLocation(diagnostic, allowFileOnly: true) else { return }
         showsHistory = false
         selected = location.file; sourceJump = SourceJump(location: location, marksLine: diagnostic.line != nil)
+    }
+
+    func exportRendered(_ format: TeXRenderedExport.Format) {
+        guard outputCurrent, pdf != nil else { message = "Compile the current source before exporting."; return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: format.fileExtension) ?? .data]
+        panel.nameFieldStringValue = displayName + "." + format.fileExtension
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard outputCurrent, let bytes = pdf?.dataRepresentation() else {
+            message = "Compile the current source before exporting."; return
+        }
+        Task { @MainActor [weak self] in
+            do {
+                try await Task.detached(priority: .utility) {
+                    guard let document = PDFDocument(data: bytes) else { throw TeXRenderedExport.Failure("Could not read the compiled PDF.") }
+                    let pages = try TeXRenderedExport.extract(document, pages: nil)
+                    try TeXRenderedExport.write(pages, format: format, to: url, replacing: true)
+                }.value
+                self?.message = "Exported " + url.lastPathComponent
+            } catch { self?.message = error.localizedDescription }
+        }
     }
 
     func export() {

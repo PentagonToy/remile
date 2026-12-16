@@ -143,10 +143,10 @@ struct DocumentActionIcon: View {
     enum Action { case save, export }
     let action: Action
     var body: some View {
-        SymbolIcon(systemName: action == .save ? "square.and.arrow.down" : "tray.and.arrow.up",
+        SymbolIcon(systemName: action == .save ? "square.and.arrow.down" : "square.and.arrow.up",
                    pointSize: action == .save ? RemileSymbol.saveSize : RemileSymbol.exportSize,
-                   opticalOffset: action == .save ? RemileSymbol.saveOffset : 0)
-            .foregroundStyle(RemileStyle.ink).accessibilityHidden(true)
+                   opticalOffset: action == .save ? RemileSymbol.saveOffset : RemileSymbol.exportOffset)
+            .foregroundStyle(RemileStyle.ink)
     }
 }
 
@@ -160,8 +160,11 @@ enum RemileSymbol {
     static let emptySlot: CGFloat = 44
     static let emptySize: CGFloat = 32
     static let saveSize: CGFloat = 15
-    static let exportSize: CGFloat = 13
+    static let exportSize: CGFloat = 17
     static let saveOffset: CGFloat = -1.5
+    static let exportOffset: CGFloat = -1
+    static let drawingPencilOffset: CGFloat = -1
+    static let highlighterOffset: CGFloat = -0.5
     static let statusDotSize: CGFloat = 5
     static let statusDotInset: CGFloat = 1
     static let statusDotBorder: CGFloat = 1

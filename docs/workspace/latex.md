@@ -16,11 +16,11 @@ A source ZIP opens into a new project folder. The ZIP stays unchanged. Source re
 
 Drop files or folders into **Files** or onto a project folder. Folder imports keep their nested structure. Compiling refreshes the list after changes made outside the app. To list or move files from a terminal, use the [CLI](../cli.md#open-editor).
 
-Use **Files** to browse the on-disk project, **Groups** to organise files without moving them, and **Outline** to jump to headings. Click a file to open it, or press Return on a selected file. Use **Filter files** to find a name or relative path.
+Use **Files** to browse the on-disk project, **Groups** to organise files without moving them, and **Outline** to jump to headings. Click a file to open it, or press Return on a selected file. Use **Filter files** to find a name or relative path. Hover over a shortened name to see the full path.
 
-Right-click a file, folder or collection and choose **Rename** to edit its row. For a file such as `figure.svg`, typing replaces the selected name `figure` and keeps `.svg`. Return or a click elsewhere saves a valid name. Escape cancels. EPS, SVG and raster graphics use the image icon. PDFs use the document icon.
+Right-click a file, folder or collection and choose **Rename** to edit its row. For a file such as `figure.svg`, typing replaces the selected name `figure` and keeps `.svg`. Return or a click elsewhere saves a valid name. Escape cancels. EPS, SVG and raster graphics use the image icon. PDFs use the document icon. Choose **New file** on a folder or collection to name the file inside it. A file created in a collection is also listed in **Files** at its project path. You can drag files to **Drop to Trash** from either **Files** or **Groups**.
 
-Outline follows the project’s sections. Drag the divider to give either the source or PDF more room.
+Open the main document to see the project outline. Other files show their own headings. Click a disclosure arrow to fold a section, or click the heading to jump to it. Drag the divider to give either the source or PDF more room.
 
 Use **Fit** to show the whole PDF page within the available space. The zoom menu offers **Fit height** and **Fit width**. Recompiling keeps your place in the preview. The same behaviour applies in Overleaf.
 
@@ -33,6 +33,10 @@ Source line numbers are on by default. Change **Settings → Advanced → LaTeX 
 Double-click in the PDF to return to the corresponding source. Word context refines the target when it matches clearly. Ambiguous text and figures keep the SyncTeX location. Selecting text alone does not move the source. Type `\cite{` to search your bibliography and Reference while writing. [Find and add citations →](../reference.md#cite-while-writing)
 
 Type `\input{`, `\include{` or `\includegraphics{` to see matching project files. Keep typing to narrow the list by filename or folder path. `\ref{…}` and `\eqref{…}` suggest labels from the project. Completing a supported `\begin{…}` inserts its matching end and places the cursor inside. These suggestions use local project data without a network request.
+
+## Export
+
+Choose **Export** in LaTeX or Overleaf to save the PDF, a Word document, Markdown or the project source ZIP. Compile the current source before exporting Word or Markdown. Both formats contain editable text from the PDF. Use the [CLI](../cli.md#rendered-latex-text-and-editable-exports) to select pages or a TeX file.
 
 ## Find and complete
 
@@ -87,7 +91,7 @@ Double-click a flagged term in the source to add it to the shared personal dicti
 
 In **Writing tools**, choose **Embed references**, then **Review changes**. Check the bibliography block before choosing **Apply to editor**. **Restore references** reconnects the original `.bib` files if they are still present and the embedded block is intact. Edits elsewhere in the source stay in place.
 
-Choose **Remove unused references** or **Remove unused acronyms** in Writing tools. The tool builds the main document and removes entries with clear evidence of non-use. Ambiguous entries and projects with multiple main documents are skipped. Press **⌘Z** to undo the cleanup. Save writes the edits to your existing source files.
+Choose **Unused references** or **Unused acronyms** in Writing tools. The tool builds the main document and removes entries with clear evidence of non-use. Ambiguous entries and projects with multiple main documents are skipped. Press **⌘Z** to undo the cleanup. Save writes the edits to your existing source files.
 
 <details>
 <summary>Watch how to embed a BibTeX bibliography</summary>
@@ -107,7 +111,7 @@ Choose **Remove unused references** or **Remove unused acronyms** in Writing too
 | <img class="remile-guide-symbol" src="../../others/symbols/guide/history.svg" alt="" width="24" height="24"> **History** | Compare saved local source versions. |
 | <img class="remile-guide-symbol" src="../../others/symbols/guide/terminal.svg" alt="" width="24" height="24"> **Build logs / PDF** | Open compiler output; click again to return to the previous PDF position. |
 | <img class="remile-guide-symbol" src="../../others/symbols/guide/books.svg" alt="" width="24" height="24"> **Reference** | Choose citations and their bibliography destination. |
-| <img class="remile-guide-symbol" src="../../others/symbols/guide/export.svg" alt="" width="24" height="24"> **Export** | Export the PDF or project sources. |
+| <img class="remile-guide-symbol" src="../../others/symbols/guide/export.svg" alt="" width="24" height="24"> **Export** | Export PDF, Word, Markdown or project sources. |
 | <img class="remile-guide-symbol" src="../../others/symbols/guide/play.svg" alt="" width="24" height="24"> **Compile** | Build the PDF. The adjacent menu holds build options. |
 
 [Shared buttons and status marks](../buttons.md)

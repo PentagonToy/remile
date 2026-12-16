@@ -42,6 +42,7 @@ struct ReferenceWorkspace: View {
         @Published var duplicateReview: DuplicateGroup?
         @Published var parentLibrary: UUID?
         @Published var emptyTrash = false
+        @Published var permanentlyDeleting: [ReferenceRecord] = []
         @Published var connectingLibrary: ReferenceLibrary?
     }
     @FocusState private var namingLibrary: Bool
@@ -171,6 +172,18 @@ struct ReferenceWorkspace: View {
                 Button("Cancel", role: .cancel) { state.deletingLibrary = nil }
                 Button("Move to Trash", role: .destructive) { if let library = state.deletingLibrary { model.deleteLibrary(library) }; state.deletingLibrary = nil }
             } message: { Text("You can restore ‘\(state.deletingLibrary?.name ?? "")’ and its references.") }
+            .alert("Delete permanently?", isPresented: Binding(get: { !state.permanentlyDeleting.isEmpty },
+                                                               set: { if !$0 { state.permanentlyDeleting = [] } })) {
+                Button("Cancel", role: .cancel) { state.permanentlyDeleting = [] }
+                Button("Delete Permanently", role: .destructive) {
+                    model.deleteTrashedRecords(state.permanentlyDeleting)
+                    state.permanentlyDeleting = []
+                }
+            } message: {
+                let count = state.permanentlyDeleting.count
+                Text(count == 1 ? "Permanently deletes this reference and its unshared PDFs."
+                                : "Permanently deletes these \(count) references and their unshared PDFs.")
+            }
             .alert("Empty Trash?", isPresented: $state.emptyTrash) {
                 Button("Cancel", role: .cancel) { }
                 Button("Empty Trash", role: .destructive) { model.emptyTrash() }
@@ -566,6 +579,12 @@ struct ReferenceWorkspace: View {
                 menu.addItem(.separator())
             }
             addBibTeXActions(chosen, to: menu)
+            if !model.repository.isReadOnly {
+                menu.addItem(.separator())
+                ReferenceContextMenu.add("Delete Permanently…", to: menu, symbol: "trash") {
+                    state.permanentlyDeleting = chosen
+                }
+            }
             return menu
         }
         if chosen.count == 1 {
@@ -577,7 +596,7 @@ struct ReferenceWorkspace: View {
         if chosen.count == 1 {
             ReferenceContextMenu.add("Edit…", to: menu, symbol: "square.and.pencil") { model.error = nil; state.editor = Entry(record: record) }
         }
-        ReferenceContextMenu.add("Update metadata…", to: menu, symbol: "arrow.triangle.2.circlepath") {
+        ReferenceContextMenu.add("Update metadata…", to: menu, symbol: "arrow.clockwise") {
             model.error = nil
             state.metadata = MetadataSelection(records: chosen)
         }
@@ -628,7 +647,7 @@ struct ReferenceWorkspace: View {
             ReferenceContextMenu.add("Attach PDF…", to: pdf, symbol: "paperclip") { model.chooseFiles(target: record) }
             if !record.attachments.isEmpty {
                 pdf.addItem(.separator())
-                ReferenceContextMenu.add(record.attachments.count == 1 ? "Remove attachment" : "Remove attachments…", to: pdf, symbol: "paperclip.badge.ellipsis") { removeAttachments(record) }
+                ReferenceContextMenu.add(record.attachments.count == 1 ? "Remove attachment" : "Remove attachments…", to: pdf, symbol: "minus.circle") { removeAttachments(record) }
             }
         }
         if let ids = model.duplicates[record.id] {

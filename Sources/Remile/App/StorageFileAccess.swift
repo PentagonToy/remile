@@ -10,4 +10,21 @@ enum StorageFileAccess {
             throw NSError(domain: "Remile", code: 1, userInfo: [NSLocalizedDescriptionKey: "This library is read only. Save a copy outside the library."])
         }
     }
+
+    enum SaveFailure: Error { case changed }
+
+    static func replace(_ url: URL, with bytes: Data, validating validate: (URL) throws -> Void) throws {
+        let target = url.resolvingSymlinksInPath().standardizedFileURL
+        var coordinationError: NSError?, writeError: Error?
+        NSFileCoordinator().coordinate(writingItemAt: target, options: .forReplacing, error: &coordinationError) { coordinated in
+            do {
+                try Task.checkCancellation()
+                try requireWritable(coordinated)
+                try validate(coordinated)
+                try bytes.write(to: coordinated, options: .atomic)
+            } catch { writeError = error }
+        }
+        if let coordinationError { throw coordinationError }
+        if let writeError { throw writeError }
+    }
 }

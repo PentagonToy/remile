@@ -86,10 +86,22 @@ enum ReferenceCitationCompletion {
         let query = ReferenceCitationIndex.fold(query), words = query.split(whereSeparator: \.isWhitespace).map(String.init)
         let queryTerms = ReferenceRelevance.tokens(query)
         let contextTerms = ReferenceRelevance.contextTerms(context)
-        let frequencies = project.frequencies.merging(library.frequencies, uniquingKeysWith: +)
         let count = project.count + library.count
-        let libraryByKey = Dictionary(grouping: library.entries, by: { $0.record.citationKey })
-        var matches: [(entry: ReferenceCitationIndex.Entry, local: Bool, priority: Int, score: Double)] = []
+        let weights = ReferenceRelevance.weights(contextTerms, count: count) {
+            (project.frequencies[$0] ?? 0) + (library.frequencies[$0] ?? 0)
+        }
+        let keysMissingAbstracts = Set(project.entries.lazy.filter { $0.document.abstract.isEmpty }.map { $0.record.citationKey })
+        let libraryByKey = Dictionary(grouping: library.entries.lazy.filter { keysMissingAbstracts.contains($0.record.citationKey) },
+                                      by: { $0.record.citationKey })
+        typealias Match = (entry: ReferenceCitationIndex.Entry, local: Bool, priority: Int, score: Double)
+        func precedes(_ left: Match, _ right: Match) -> Bool {
+            if contextTerms.count < 2, left.local != right.local { return left.local }
+            if left.priority != right.priority { return left.priority < right.priority }
+            if left.score != right.score { return left.score > right.score }
+            if left.local != right.local { return left.local }
+            return left.entry.key < right.entry.key
+        }
+        var matches: [Match] = []
         var keys = usedKeys
         for (index, local) in [(project, true), (library, false)] {
             for entry in index.entries {
@@ -108,16 +120,16 @@ enum ReferenceCitationCompletion {
                 else if !queryTerms.isEmpty && queryTerms.allSatisfy({ document.terms[$0] != nil }) { priority = 2 }
                 else { continue }
                 guard keys.insert(entry.record.citationKey).inserted else { continue }
-                matches.append((entry, local, priority, ReferenceRelevance.score(document, contextTerms: contextTerms, frequencies: frequencies, count: count)))
+                let candidate: Match = (entry, local, priority, ReferenceRelevance.score(document, weights: weights))
+                if let insertion = matches.firstIndex(where: { precedes(candidate, $0) }) {
+                    matches.insert(candidate, at: insertion)
+                    if matches.count > limit { matches.removeLast() }
+                } else if matches.count < limit {
+                    matches.append(candidate)
+                }
             }
         }
-        return matches.sorted {
-            if contextTerms.count < 2, $0.local != $1.local { return $0.local }
-            if $0.priority != $1.priority { return $0.priority < $1.priority }
-            if $0.score != $1.score { return $0.score > $1.score }
-            if $0.local != $1.local { return $0.local }
-            return $0.entry.key < $1.entry.key
-        }.prefix(limit).map {
+        return matches.map {
             Suggestion(record: $0.entry.record, project: $0.local)
         }
     }

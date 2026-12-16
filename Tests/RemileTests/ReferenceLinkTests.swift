@@ -12,11 +12,18 @@ final class ReferenceLinkTests: XCTestCase {
         repository = ReferenceRepository(root: folder.appendingPathComponent("Library"), keyRule: .surnameYearWord)
     }
     override func tearDownWithError() throws { try FileManager.default.removeItem(at: folder) }
-    private func pdf(_ width: Double = 200) throws -> URL {
+    private func pdf(_ width: Double = 200, text: String? = nil) throws -> URL {
         let file = folder.appendingPathComponent(UUID().uuidString + ".pdf")
         var box = CGRect(x: 0, y: 0, width: width, height: 300)
         let context = try XCTUnwrap(CGContext(file as CFURL, mediaBox: &box, nil))
-        context.beginPDFPage(nil); context.endPDFPage(); context.closePDF()
+        context.beginPDFPage(nil)
+        if let text {
+            context.textPosition = CGPoint(x: 20, y: 200)
+            let line = NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 13)])
+            CTLineDraw(CTLineCreateWithAttributedString(line), context)
+        }
+        context.endPDFPage()
+        context.closePDF()
         return file
     }
     private func item(_ revision: String = "one") -> RemarkableCloudItem {
@@ -133,6 +140,89 @@ final class ReferenceLinkTests: XCTestCase {
         XCTAssertEqual(try repository.records().first { $0.id == first.id }, first)
         XCTAssertNotEqual(try repository.records().first { $0.id == second.id }?.attachments[0].sha256, first.attachments[0].sha256)
     }
+    @MainActor func testSavedPassageRevealsAnUnchangedAttachmentCopy() throws {
+        let quote = "Fixture source"
+        let file = try pdf(text: quote)
+        let first = try XCTUnwrap(repository.importFiles([file]).first)
+        let library = try repository.addLibrary("Other")
+        let second = try XCTUnwrap(repository.importFiles([file], libraryID: library.id).first)
+        let original = try XCTUnwrap(second.attachments.first)
+        XCTAssertEqual(first.attachments, second.attachments)
+
+        let document = try XCTUnwrap(PDFDocument(url: repository.attachmentURL(original)))
+        let text = try XCTUnwrap(document.page(at: 0)?.string)
+        let range = (text as NSString).range(of: quote)
+        XCTAssertNotEqual(range.location, NSNotFound)
+        let passage = try ReferencePassages.save(recordID: second.id, attachmentID: original.id,
+                                                expectedSHA256: original.sha256, page: 1, range: range, repository: repository)
+        let copy = try repository.prepareAttachment(original, for: second)
+        XCTAssertNotEqual(copy.id, original.id)
+        XCTAssertTrue(passage.matches(copy))
+
+        let view = PDFView(frame: CGRect(x: 0, y: 0, width: 400, height: 400))
+        view.document = try XCTUnwrap(PDFDocument(url: repository.attachmentURL(copy)))
+        let reader = ReferencePDFReader()
+        reader.view = view
+        reader.source = copy
+        reader.reveal(passage)
+        XCTAssertEqual(view.currentSelection?.string, quote)
+
+        view.clearSelection()
+        var changed = copy
+        changed.sha256 = String(repeating: "0", count: 64)
+        reader.source = changed
+        XCTAssertFalse(passage.matches(changed))
+        reader.reveal(passage)
+        XCTAssertNil(view.currentSelection)
+    }
+
+    func testBatchImportSharesIdenticalFilesButSkipsChangedManagedCopies() throws {
+        let file = try pdf()
+        let duplicate = folder.appendingPathComponent("Same PDF.pdf")
+        try FileManager.default.copyItem(at: file, to: duplicate)
+        let imported = try repository.importWithResult([file, duplicate])
+        XCTAssertEqual(imported.added, 2)
+        let shared = try XCTUnwrap(imported.records.first?.attachments.first)
+        XCTAssertEqual(imported.records.last?.attachments, [shared])
+
+        let changed = try Data(contentsOf: pdf(240))
+        try changed.write(to: repository.attachmentURL(shared), options: .atomic)
+        let other = try repository.addLibrary("Other")
+        let replacement = try XCTUnwrap(repository.importFiles([file], libraryID: other.id).first?.attachments.first)
+        XCTAssertNotEqual(replacement.id, shared.id)
+        XCTAssertEqual(try Data(contentsOf: repository.attachmentURL(shared)), changed)
+        XCTAssertEqual(try Data(contentsOf: repository.attachmentURL(replacement)), try Data(contentsOf: file))
+    }
+
+    func testEditingNotesSkipsSharingUntilAPaperIdentifierChanges() throws {
+        let source = try XCTUnwrap(repository.importFiles([pdf()]).first)
+        var identified = source
+        identified.fields["doi"] = "10.1000/sharing"
+        let withDOI = try repository.update(identified, expected: source.revision)
+        let attachment = try XCTUnwrap(withDOI.attachments.first)
+        let url = repository.attachmentURL(attachment)
+        let bytes = try Data(contentsOf: url)
+        try FileManager.default.removeItem(at: url)
+        let target = try XCTUnwrap(repository.add([ReferenceRecord(fields: ["title": "Metadata", "doi": "10.1000/sharing"])]).first)
+        XCTAssertTrue(target.attachments.isEmpty)
+
+        try bytes.write(to: url, options: .atomic)
+        var modified = target
+        modified.fields["note"] = "My reading notes"
+        let noted = try repository.update(modified, expected: target.revision)
+        let stillPending = try XCTUnwrap(repository.records().first { $0.id == target.id })
+        XCTAssertTrue(stillPending.attachments.isEmpty)
+        XCTAssertEqual(stillPending.fields["note"], "My reading notes")
+
+        var changedDOI = noted
+        changedDOI.fields.removeValue(forKey: "doi")
+        let withoutDOI = try repository.update(changedDOI, expected: noted.revision)
+        changedDOI = withoutDOI
+        changedDOI.fields["doi"] = "10.1000/sharing"
+        try repository.update(changedDOI, expected: withoutDOI.revision)
+        XCTAssertEqual(try repository.records().first { $0.id == target.id }?.attachments, [attachment])
+    }
+
     func testSourceMatchingNeverTreatsDifferentDOIsAsExactMatches() {
         var source = ReferenceRecord(fields: ["doi": "https://doi.org/10.1000/test"])
         let target = ReferenceRecord(fields: ["doi": "10.1000/test"])

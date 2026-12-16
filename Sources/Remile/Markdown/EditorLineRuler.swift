@@ -4,8 +4,8 @@ import AppKit
     static let gutterWidth: CGFloat = 46
     private var firstVisibleLine = (offset: 0, number: 1)
 
-    func sourceChanged() {
-        firstVisibleLine = (0, 1)
+    func sourceChanged(at location: Int) {
+        if location <= firstVisibleLine.offset { firstVisibleLine = (0, 1) }
         needsDisplay = true
     }
 

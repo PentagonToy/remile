@@ -4,8 +4,23 @@ import Darwin
 
 extension ReferenceRepository {
     func sharePaperPDFs() throws {
-        try catalogueTransaction { catalogue in try sharePaperPDFs(in: &catalogue) }
+        try catalogueTransaction(updatePDFSharing: false) { catalogue in try sharePaperPDFs(in: &catalogue) }
     }
+    static func pdfSharingChanged(from before: Catalogue, to after: Catalogue) -> Bool {
+        let hiddenBefore = Set((before.libraries ?? []).lazy.filter { $0.trashed != nil }.map(\.id))
+        let hiddenAfter = Set((after.libraries ?? []).lazy.filter { $0.trashed != nil }.map(\.id))
+        if hiddenBefore != hiddenAfter || before.records.count != after.records.count { return true }
+        return zip(before.records, after.records).contains { old, new in
+            guard old != new else { return false }
+            return old.id != new.id || old.library != new.library || old.collectionID != new.collectionID
+                || (old.trashed == nil) != (new.trashed == nil) || old.attachments != new.attachments
+                || (old.remarkable == nil) != (new.remarkable == nil)
+                || old.linkedReferences != new.linkedReferences || old.disconnectedReferences != new.disconnectedReferences
+                || old.detachedPDFs != new.detachedPDFs
+                || (old.fields != new.fields && ReferenceSourceIdentity.identifiers(old) != ReferenceSourceIdentity.identifiers(new))
+        }
+    }
+
     /// Strong identifiers link files, never titles alone. Local fields and keys remain independent.
     func sharePaperPDFs(in catalogue: inout Catalogue) throws {
         let hidden = Set((catalogue.libraries ?? []).filter { $0.trashed != nil }.map(\.id))

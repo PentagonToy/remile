@@ -1,6 +1,6 @@
 # Installation and updates
 
-remile. 0.3.1 targets macOS 14 and later. The published DMG contains an Apple Silicon app and its [CLI](../cli.md).
+remile. 0.3.2 targets macOS 14 and later. The published DMG contains an Apple Silicon app and its [CLI](../cli.md).
 
 ## Install
 
@@ -15,7 +15,7 @@ Official release apps and DMGs are Developer ID signed and Apple-notarised. Home
 
 ## Updates
 
-Quit remile. before replacing the app. Use Homebrew for Homebrew installations. Settings → General checks for newer stable releases and opens the matching download in a browser. This check sends no document content or account credentials. Open the new DMG and choose **Install** to replace a previous DMG installation.
+Choose **remile. → Check for Updates…** or check from **Settings → General**. Builds configured with the signed update feed show release notes and can install from inside remile. Other builds link to the matching download. Checks send no document content or account credentials. Use Homebrew to update a cask installation, or open a downloaded DMG and choose **Install**.
 
 ## Build and package
 
@@ -24,3 +24,18 @@ Quit remile. before replacing the app. Use Homebrew for Homebrew installations. 
 Run `tools/prepare_dmg.sh /absolute/remile.app /absolute/output` to create `remile-VERSION-ARCH.dmg`, `SHA256SUMS` and a draft Homebrew cask. The installer opens with a single remile.app icon on a paper background. Keep the tested source commit, app version and `vVERSION` release tag aligned. Publish the matching DMG and checksum, then update the tap with that checksum.
 
 For a local development build, `REMILE_SIGN_IDENTITY=-` selects ad-hoc signing. Keep signing private keys in macOS Keychain.
+
+## Prepare a signed update feed
+
+For the first release with in-app updates, create a dedicated Sparkle signing key in Keychain with Sparkle's `generate_keys --account remile`. Keep that key for subsequent releases. Pass the corresponding public key as `REMILE_SPARKLE_PUBLIC_KEY` when running `tools/prepare_app.sh` with the Developer ID identity. Builds without a public key use the GitHub download link.
+
+After signing, notarising and stapling the final DMG, put it in a clean distribution directory with an optional same-stem Markdown release-notes file. Use the `generate_appcast` tool in the SwiftPM scratch directory under `artifacts/sparkle/Sparkle/bin/`. Set `VERSION` below to the release version and replace the two example paths.
+
+```sh
+VERSION=0.3.2
+/path/to/generate_appcast --account remile --maximum-deltas 0 --embed-release-notes \
+  --download-url-prefix "https://github.com/PentagonToy/remile/releases/download/v${VERSION}/" \
+  /absolute/distribution
+```
+
+Upload `appcast.xml` with the DMG and checksum to the stable GitHub release. The app reads the feed from the latest stable release. Keep the final DMG bytes unchanged after generating the feed. Homebrew installations continue to use `brew upgrade --cask remile`.

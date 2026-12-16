@@ -4,7 +4,7 @@ import XCTest
 @testable import Remile
 
 final class CopilotCompletionTests: XCTestCase {
-    @MainActor func testWriterTabAcceptsCopilotInBodyAndTextObjects() async {
+    @MainActor func testWriterTabAcceptsCopilotFromOneLetterInBodyAndTextObjects() async {
         _ = NSApplication.shared
         let defaults = UserDefaults.standard
         let original = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
@@ -21,11 +21,11 @@ final class CopilotCompletionTests: XCTestCase {
 
         var requests = 0, accepted = 0, cellMoves = 0
         let assistance = EditorAssistance(copilot: { context, file, latex in
-            XCTAssertEqual(context.prefix.prefix, "tur")
+            XCTAssertEqual(context.prefix.prefix, "t")
             XCTAssertTrue(file?.lastPathComponent.hasPrefix("Writer-") == true)
             XCTAssertFalse(latex)
             requests += 1
-            return .init(text: "bulence", accepted: { _ in accepted += 1 })
+            return .init(text: "urbulence", accepted: { _ in accepted += 1 })
         })
         let frame = NSRect(x: 0, y: 0, width: 720, height: 800)
         let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
@@ -46,21 +46,21 @@ final class CopilotCompletionTests: XCTestCase {
         for view in [body, cell] as [WriterCompletionText] {
             XCTAssertTrue(window.makeFirstResponder(view))
             view.setSelectedRange(NSRange(location: 0, length: 0))
-            view.insertText("tur", replacementRange: view.selectedRange())
-            XCTAssertEqual(view.selectedRange(), NSRange(location: 3, length: 0))
+            view.insertText("t", replacementRange: view.selectedRange())
+            XCTAssertEqual(view.selectedRange(), NSRange(location: 1, length: 0))
             let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-            while !view.subviews.contains(where: { ($0 as? NSTextField)?.stringValue == "bulence" }),
+            while !view.subviews.contains(where: { ($0 as? NSTextField)?.stringValue == "urbulence" }),
                   ContinuousClock.now < deadline {
                 try? await Task.sleep(for: .milliseconds(10))
             }
-            XCTAssertTrue(view.subviews.contains { ($0 as? NSTextField)?.stringValue == "bulence" })
+            XCTAssertTrue(view.subviews.contains { ($0 as? NSTextField)?.stringValue == "urbulence" })
             view.insertTab(nil)
             XCTAssertEqual(view.string, "turbulence")
         }
         XCTAssertEqual(model.storage.string, "turbulence")
         XCTAssertEqual(model.undo.undoActionName, "Accept Suggestion")
         model.undo.undo()
-        XCTAssertEqual(model.storage.string, "tur")
+        XCTAssertEqual(model.storage.string, "t")
         XCTAssertEqual(requests, 2)
         XCTAssertEqual(accepted, 2)
         XCTAssertEqual(cellMoves, 0)
@@ -91,6 +91,12 @@ final class CopilotCompletionTests: XCTestCase {
         XCTAssertNil(context.suffix(from: item("turbulence", start: 7, end: 11)))
         XCTAssertNil(context.suffix(from: item(" will increase", start: 10, end: 10)))
 
+        let completeWord = "I love"
+        let completePrefix = try XCTUnwrap(InlineWordCompletion(before: completeWord, allowNextWord: true))
+        let continuationContext = CopilotWordContext(before: "Heading\n" + completeWord, after: "", prefix: completePrefix)
+        XCTAssertEqual(continuationContext.suffix(from: item(" you", start: 6, end: 6))?.text, " you")
+        XCTAssertEqual(continuationContext.suffix(from: item("love you", start: 2, end: 6))?.acceptedLength, 8)
+
         let initialWord = "Results "
         let boundary = try XCTUnwrap(InlineWordCompletion(before: initialWord, allowNextWord: true))
         let next = CopilotWordContext(before: "Heading\n" + initialWord, after: "", prefix: boundary)
@@ -114,6 +120,26 @@ final class CopilotCompletionTests: XCTestCase {
         XCTAssertNoThrow(try CopilotRuntime.verify(archive,
             checksum: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"))
         XCTAssertThrowsError(try CopilotRuntime.verify(archive, checksum: String(repeating: "0", count: 64)))
+    }
+
+    func testRangeMayCoverIdenticalFollowingTextButCannotRewriteIt() throws {
+        let before = "The dynamic v"
+        let after = " was measured. 🌊"
+        let prefix = try XCTUnwrap(InlineWordCompletion(before: before, minimumLetters: 1, finishesWordOnly: true))
+        let context = CopilotWordContext(before: before, after: after, prefix: prefix)
+        func item(_ text: String, tail: Int) -> [String: Any] {
+            ["insertText": text, "range": [
+                "start": ["line": 0, "character": context.column - 1],
+                "end": ["line": 0, "character": context.column + tail]
+            ]]
+        }
+        let match = try XCTUnwrap(context.suffix(from: item("viscosity was measured.", tail: 14)))
+        XCTAssertEqual(match.text, "iscosity")
+        XCTAssertTrue(match.partial)
+        XCTAssertNil(context.suffix(from: item("viscosity was computed.", tail: 14)))
+        XCTAssertNil(context.suffix(from: item("viscosity" + after, tail: after.utf16.count - 1)))
+        let spaced = try XCTUnwrap(InlineWordCompletion(before: "The result is", minimumLetters: 1, allowNextWord: true))
+        XCTAssertNil(spaced.proseSuffix(from: "is stable", after: " stable."))
     }
 
     @MainActor func testEditorSwitchKeepsExtensionAvailable() throws {

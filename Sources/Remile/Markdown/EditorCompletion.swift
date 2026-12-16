@@ -53,10 +53,10 @@ enum EditorCompletion {
         template.prefix { $0 != "{" && !$0.isWhitespace }
     }
 
-    static func mathPreference(for items: [Item], in text: NSString, caret: Int) -> Bool? {
+    static func mathPreference(for items: [Item], in text: NSString, caret: Int, checkpoint: TeXMathEditing.Checkpoints.Ticket? = nil) -> Bool? {
         guard items.contains(where: { mathCommands.contains($0.label) }),
               items.contains(where: { !mathCommands.contains($0.label) }) else { return nil }
-        return TeXMathEditing.isInMath(text, caret: caret)
+        return TeXMathEditing.isInMath(text, caret: caret, checkpoint: checkpoint)
     }
 
     static func orderedCommands(_ items: [Item], matching typed: String, inMath: Bool?) -> [Item] {
@@ -117,7 +117,7 @@ enum EditorCompletion {
         return Context(range: NSRange(location: cursor - name.utf16.count, length: name.utf16.count + closing), items: items)
     }
 
-    static func context(_ source: String, selection: NSRange, tex: Bool, explicit: Bool = false) -> Context? {
+    static func context(_ source: String, selection: NSRange, tex: Bool, explicit: Bool = false, checkpoint: TeXMathEditing.Checkpoints.Ticket? = nil) -> Context? {
         let value = source as NSString
         guard selection.length == 0, selection.location > 0, selection.location <= value.length else { return nil }
         let available = tex ? environments : ["align", "aligned", "cases", "matrix", "pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix", "gathered", "smallmatrix"]
@@ -158,7 +158,7 @@ enum EditorCompletion {
             items.append(commandItem(template, text: value, cursor: selection.location))
         }
         guard !items.isEmpty else { return nil }
-        let inMath = tex ? mathPreference(for: items, in: value, caret: command.location) : nil
+        let inMath = tex ? mathPreference(for: items, in: value, caret: command.location, checkpoint: checkpoint) : nil
         let ranked = orderedCommands(items, matching: typed, inMath: inMath)
         return Context(range: command, items: Array(ranked.prefix(8)), inMath: inMath)
     }
@@ -184,8 +184,8 @@ enum EditorCompletion {
     func isRefreshing(afterEditIn view: NSTextView) -> Bool {
         visible && self.view === view && source != view.string
     }
-    func show(in view: NSTextView, tex: Bool, custom: EditorCompletion.Context? = nil, prepare: ((EditorCompletion.Item) throws -> Void)? = nil, failure: ((String) -> Void)? = nil, explicit: Bool = false) {
-        guard view.window?.firstResponder === view, !view.hasMarkedText(), let context = custom ?? EditorCompletion.context(view.string, selection: view.selectedRange(), tex: tex, explicit: explicit), let window = view.window else { dismiss(); return }
+    func show(in view: NSTextView, tex: Bool, custom: EditorCompletion.Context? = nil, checkpoint: TeXMathEditing.Checkpoints.Ticket? = nil, prepare: ((EditorCompletion.Item) throws -> Void)? = nil, failure: ((String) -> Void)? = nil, explicit: Bool = false) {
+        guard view.window?.firstResponder === view, !view.hasMarkedText(), let context = custom ?? EditorCompletion.context(view.string, selection: view.selectedRange(), tex: tex, explicit: explicit, checkpoint: checkpoint), let window = view.window else { dismiss(); return }
         self.prepare = prepare; self.failure = failure
         self.view = view; self.context = context; source = view.string; caret = view.selectedRange(); index = 0
         let panel = self.panel ?? NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)

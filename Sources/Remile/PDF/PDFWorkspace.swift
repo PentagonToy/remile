@@ -26,6 +26,7 @@ struct PDFWorkspace: View {
     }
     @Environment(\.undoManager) private var undoManager
     @FocusState private var searchFocused: Bool
+    @State private var documentFocused = false
     @StateObject private var zoom = ReaderZoom()
     @StateObject private var slides = PDFSlidePresentation()
 
@@ -67,6 +68,10 @@ struct PDFWorkspace: View {
 
     var body: some View {
         workspaceContent
+        .background(WindowResponderObserver { responder in
+            let focused = session.containsKeyboardResponder(responder)
+            if documentFocused != focused { documentFocused = focused }
+        })
         .focusedSceneValue(\.workspaceActions, pdfActions)
         .onAppear {
             readingSession?.pdfSession = session
@@ -81,7 +86,7 @@ struct PDFWorkspace: View {
             assistant.useHistory(fileURL.map { "pdf:" + $0.path })
             session.undoManager = undoManager
             session.readingURL = fileURL
-            session.load(data)
+            session.load(data, validatedDocument: readingSession?.takePreparedPDFDocument(for: data))
             if pdfTabVisible { readingSession?.checkPDFFile() }
             if showsAnnotationPanel { session.loadComments() }
             revealLibraryPage()
@@ -187,6 +192,8 @@ struct PDFWorkspace: View {
     private var readingHeader: some View {
         VStack(spacing: 0) {
             readingControls
+                .frame(maxWidth: .infinity)
+                .background { WorkspaceFocusBar(focused: pdfTabVisible && documentFocused) }
             if session.isEditing || session.showsOverview || session.editingError != nil {
                 VStack(alignment: .leading, spacing: 0) {
                     if session.isEditing || session.showsOverview { editingStrip.transition(.opacity) }
@@ -200,7 +207,7 @@ struct PDFWorkspace: View {
                     }
                 }.background(RemileStyle.surface)
             }
-        }.background(RemileStyle.editorBar)
+        }
     }
 
 
@@ -290,7 +297,9 @@ struct PDFWorkspace: View {
             if !session.showsOverview {
             Button { session.beginComment() } label: { SymbolIcon(systemName: "text.bubble") }.accessibilityLabel("Add note")
                 .disabled(session.document?.allowsCommenting != true).remileHelp("Add a note at the selection or current page")
-            Button { session.highlightSelection() } label: { SymbolIcon(systemName: "highlighter") }.accessibilityLabel("Highlight selected text")
+            Button { session.highlightSelection() } label: {
+                SymbolIcon(systemName: "highlighter", opticalOffset: RemileSymbol.highlighterOffset)
+            }.accessibilityLabel("Highlight selected text")
                 .disabled(!session.canHighlight).remileHelp("Highlight selected text")
             Menu {
                 Button("Select Text") { session.drawingTool = nil }
@@ -304,11 +313,12 @@ struct PDFWorkspace: View {
                     }
                 }
             } label: {
+                let tool = session.drawingTool ?? .ink
                 HStack(spacing: 6) {
-                    SymbolIcon(systemName: session.drawingTool?.symbol ?? "pencil.line")
-                        .font(RemileType.control).frame(width: 20, height: 28)
-
-                    SymbolIcon(systemName: "chevron.down")
+                    SymbolIcon(systemName: tool.symbol,
+                               opticalOffset: tool == .ink ? RemileSymbol.drawingPencilOffset : 0)
+                        .frame(height: RemileControl.height)
+                    SymbolIcon(systemName: "chevron.down", slot: RemileControl.iconSlot - 4, pointSize: RemileSymbol.detailSize)
                 }.foregroundStyle(session.drawingTool != nil ? RemileStyle.accent : RemileStyle.ink).contentShape(Rectangle())
                     .accessibilityElement(children: .ignore).accessibilityLabel("Draw or add shapes")
             }

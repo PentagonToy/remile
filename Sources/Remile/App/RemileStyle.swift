@@ -195,3 +195,22 @@ struct SettingsHint: View {
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
+
+/// Keep the surface continuous and place the keyboard focus cue at the document edge.
+struct WorkspaceFocusBar: View {
+    let focused: Bool
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        RemileStyle.editorBar
+            .overlay(alignment: .bottom) {
+                if focused {
+                    Rectangle().fill(RemileStyle.accent.opacity(contrast == .increased ? 1 : 0.72))
+                        .frame(height: (contrast == .increased ? 2 : 1) / max(1, displayScale))
+                }
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}

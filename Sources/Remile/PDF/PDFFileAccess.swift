@@ -30,6 +30,13 @@ enum PDFFileAccess {
         return Snapshot(version: version, data: data)
     }
 
+    static func replace(_ url: URL, with bytes: Data, ifUnchanged matches: (Data) -> Bool) throws {
+        try StorageFileAccess.replace(url, with: bytes) { coordinated in
+            let current = try Data(contentsOf: coordinated, options: .mappedIfSafe)
+            guard matches(current) else { throw StorageFileAccess.SaveFailure.changed }
+        }
+    }
+
     struct Application: Identifiable {
         let url: URL
         let name: String

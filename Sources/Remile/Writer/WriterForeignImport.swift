@@ -2,11 +2,8 @@ import AppKit
 
 /// Reuse the bounded local Word image/shape renderer. Unsupported layout never disappears silently.
 @MainActor enum WriterForeignImport {
-    static func load(_ url: URL, into model: WriterModel) async throws -> Bool {
-        let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? Int.max
-        guard size <= 32_000_000 else { throw ReferenceFailure("Use a DOCX smaller than 32 MB.") }
-        let archive = try WordArchive(Data(contentsOf: url, options: .mappedIfSafe))
-        if archive.entries.contains(where: { $0.name == "remile/writer.json" }) { return try WriterArchive.open(url, model: model) }
+    static func load(_ archive: WordArchive, into model: WriterModel) async throws {
+        if try WriterArchive.restoreSnapshot(from: archive, into: model) { return }
         let document = try WordXML.parse(archive.read("word/document.xml"))
         guard document.descendants("tbl").isEmpty, document.descendants("headerReference").isEmpty, document.descendants("footerReference").isEmpty else {
             throw ReferenceFailure("This Word layout needs Word or a PDF copy.")
@@ -34,6 +31,5 @@ import AppKit
         if let failure { throw failure }
         model.load(text: text, objects: [], paper: PaperSize.a4.rawValue, landscape: false)
         model.foreignDocument = WriterForeignDocument(archive: archive, text: text)
-        return false
     }
 }

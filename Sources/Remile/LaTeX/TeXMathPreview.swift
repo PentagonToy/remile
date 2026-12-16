@@ -16,7 +16,7 @@ final class TeXMathPreviewState: ObservableObject {
     private var lastDocument: String?
     private var task: Task<Void, Never>?
 
-    func schedule(in view: NSTextView, document: String) {
+    func schedule(in view: NSTextView, document: String, checkpoint: TeXMathEditing.Checkpoints.Ticket? = nil) {
         task?.cancel()
         task = Task { @MainActor [weak self, weak view] in
             do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
@@ -27,7 +27,7 @@ final class TeXMathPreviewState: ObservableObject {
             let source = view.string, selection = view.selectedRange()
             let previous = self.lastDocument == document ? self.lastFormula : nil
             let scan = Task.detached(priority: .userInitiated) { () -> (TeXMathEditing.Formula?, String?) in
-                guard var formula = TeXMathEditing.formula(source, selection: selection) else { return (nil, nil) }
+                guard var formula = TeXMathEditing.formula(source, selection: selection, checkpoint: checkpoint) else { return (nil, nil) }
                 formula.highlightOffset = nil
                 guard formula != previous, !Task.isCancelled else { return (formula, nil) }
                 let markup = try? MathMarkup.render(formula.source, display: formula.display)

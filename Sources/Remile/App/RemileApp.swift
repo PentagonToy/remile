@@ -19,7 +19,10 @@ final class RemileDelegate: NSObject, NSApplicationDelegate {
             await EditorBridge.serve({ RemileWindows.shared.active }, showHome: { RemileWindows.shared.requestHome() })
         }
     }
-    func applicationWillTerminate(_ notification: Notification) { automationTask?.cancel() }
+    func applicationWillTerminate(_ notification: Notification) {
+        automationTask?.cancel()
+        AssistantHistory.finishPendingOperations()
+    }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard quitSync == nil else { return .terminateLater }
         sender.keyWindow?.makeFirstResponder(nil)
@@ -147,6 +150,9 @@ private struct RemileWindow: View {
 private struct RemileCommands: Commands {
     @ObservedObject private var windows = RemileWindows.shared
     var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            Button("Check for Updates…") { Task { await RemileUpdates.shared.check(showResult: true) } }
+        }
         if let model = windows.active { HomeCommands(model: model) }
         else {
             CommandGroup(replacing: .newItem) {

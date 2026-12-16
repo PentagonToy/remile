@@ -32,7 +32,9 @@ struct AssistantPanel: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 18) {
-                        if assistant.turns.isEmpty {
+                        if assistant.loadingHistory {
+                            ProgressView("Loading history…").controlSize(.small)
+                        } else if assistant.turns.isEmpty {
                             Text("Ask about this document").font(RemileType.callout).foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity).padding(.top, 30)
                         }
@@ -72,7 +74,7 @@ struct AssistantPanel: View {
                     SymbolIcon(systemName: "arrow.up").foregroundStyle(RemileStyle.onAccent)
                         .frame(width: 28, height: 28).background(RemileStyle.brand, in: Circle()).contentShape(Rectangle())
                 }.buttonStyle(.plain).padding(4)
-                    .disabled(provider == "Off" || assistant.working || (passages.isEmpty && retrieve == nil))
+                    .disabled(provider == "Off" || assistant.working || assistant.loadingHistory || (passages.isEmpty && retrieve == nil))
                     .remileHelp(provider == "Off" ? "AI is off. Choose AI above to send a message." : assistant.question.isEmpty ? "Summarize document" : "Send message").accessibilityLabel("Send message")
             }
             .background(RemileStyle.sidebar, in: RoundedRectangle(cornerRadius: 7))

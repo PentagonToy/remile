@@ -4,6 +4,67 @@ import Combine
 @testable import Remile
 
 @MainActor final class WriterPaginationTests: XCTestCase {
+    func testWriterSavingThroughAnAliasChecksTheCurrentDOCXBeforeReplacingIt() throws {
+        _ = NSApplication.shared
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let source = folder.appendingPathComponent("source.docx")
+        let alias = folder.appendingPathComponent("alias.docx")
+        let copy = folder.appendingPathComponent("copy.docx")
+        let writer = WriterModel()
+        let canvas = WriterCanvas(model: writer)
+        canvas.rebuild()
+        defer { canvas.suspend() }
+        writer.replaceBody(NSAttributedString(string: "Initial draft"))
+        XCTAssertTrue(writer.save(to: source), writer.error ?? "")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: source)
+
+        writer.replaceBody(NSAttributedString(string: "Saved through the alias"))
+        XCTAssertTrue(writer.save(to: alias), writer.error ?? "")
+        XCTAssertNotNil(try? FileManager.default.destinationOfSymbolicLink(atPath: alias.path))
+        XCTAssertEqual(try Data(contentsOf: source), try Data(contentsOf: alias))
+
+        let otherWriter = WriterModel()
+        let otherCanvas = WriterCanvas(model: otherWriter)
+        otherCanvas.rebuild()
+        defer { otherCanvas.suspend() }
+        otherWriter.replaceBody(NSAttributedString(string: "Edited elsewhere"))
+        XCTAssertTrue(otherWriter.save(to: source), otherWriter.error ?? "")
+        let outside = try Data(contentsOf: source)
+        writer.replaceBody(NSAttributedString(string: "Keep my unsaved changes"))
+        XCTAssertFalse(writer.save(to: alias))
+        XCTAssertTrue(writer.dirty)
+        XCTAssertTrue(writer.error?.contains("changed outside Writer") == true)
+        XCTAssertEqual(try Data(contentsOf: source), outside)
+        XCTAssertTrue(writer.save(to: copy), writer.error ?? "")
+        XCTAssertFalse(writer.dirty)
+        XCTAssertEqual(try Data(contentsOf: source), outside)
+    }
+
+    func testOpeningWriterDOCXRestoresItsNativeSnapshot() async throws {
+        _ = NSApplication.shared
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("Draft.docx")
+        let writer = WriterModel()
+        let canvas = WriterCanvas(model: writer)
+        canvas.rebuild()
+        defer { canvas.suspend() }
+        writer.replaceBody(NSAttributedString(string: "Native Writer snapshot"))
+        writer.resizePaper(writer.paper, landscape: true)
+        XCTAssertTrue(writer.save(to: url), writer.error ?? "")
+
+        let reopened = WriterModel()
+        let didOpen = await reopened.openFile(url)
+        XCTAssertTrue(didOpen, reopened.error ?? "")
+        XCTAssertEqual(reopened.storage.string, "Native Writer snapshot")
+        XCTAssertTrue(reopened.landscape)
+        XCTAssertEqual(reopened.url, url)
+        XCTAssertFalse(reopened.dirty)
+    }
+
     func testCaretInSameStyleDoesNotPublishToolbarChanges() throws {
         let (model, desk, window) = makeDesk(size: CGSize(width: 900, height: 800))
         defer { desk.suspend(); window.contentView = nil }

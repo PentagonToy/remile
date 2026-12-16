@@ -25,21 +25,61 @@ enum OverleafGitSync {
         let recovery: URL
         var resumed = false
     }
+    private static func verifiedReference(_ connection: OverleafConnection) -> String {
+        "refs/remile/verified-overleaf/" + connection.id.uuidString.lowercased()
+    }
+
+    static func verifiedBase(_ connection: OverleafConnection, at root: URL, transport: String? = nil) throws -> String? {
+        let head = try OverleafGit.head(root)
+        let branch = try OverleafGit.run(["symbolic-ref", "--quiet", "HEAD"], at: root, allowFailure: true)
+        guard branch.text.trimmingCharacters(in: .whitespacesAndNewlines) == "refs/heads/" + connection.branch else { return nil }
+        let verified = try OverleafGit.run(["rev-parse", "--verify", verifiedReference(connection)], at: root, allowFailure: true)
+        if verified.status == 0 { return verified.text.trimmingCharacters(in: .whitespacesAndNewlines) == head ? head : nil }
+        // Earlier versions retained confirmed publications for the checkout's configured remote.
+        let origin = try OverleafGit.run(["config", "--get", "remote.origin.url"], at: root, allowFailure: true)
+        guard origin.status == 0, origin.text.trimmingCharacters(in: .newlines) == (transport ?? connection.remote) else { return nil }
+        let publication = try OverleafGit.run(["rev-parse", "--verify", recentPublication], at: root, allowFailure: true)
+        return publication.status == 0 && publication.text.trimmingCharacters(in: .whitespacesAndNewlines) == head ? head : nil
+    }
+
+    private static func rememberVerifiedBase(_ prepared: Prepared) throws {
+        let review = prepared.review
+        let command = "verify HEAD \(prepared.head)\nupdate \(verifiedReference(review.connection)) \(prepared.head)\n"
+        let result = try OverleafGit.run(["update-ref", "--stdin"], at: review.root, allowFailure: true, input: Data(command.utf8))
+        guard result.status == 0 else { throw OverleafGit.SnapshotChanged() }
+    }
+
+    private static func canReprepare(from previous: String, to current: String, at root: URL) throws -> Bool {
+        try OverleafGit.run(["merge-base", "--is-ancestor", previous, current], at: root, allowFailure: true).status == 0
+            || OverleafGit.sameTree(previous, current, at: root)
+    }
+
     /// Reprepare once when the remote advances or pending local work changes.
     static func synchronise(_ connection: OverleafConnection, root: URL, recovery: URL, transport: String? = nil,
-                            allowPush: Bool = true, rejecting: OverleafReviewSnapshot.Change? = nil,
+                            allowPush: Bool = true, verifiedBase: String? = nil, rejecting: OverleafReviewSnapshot.Change? = nil,
                             recovered: ((OverleafDraft.Recovery) -> Void)? = nil,
                             record: OverleafGit.RecordTransfer? = nil) throws -> (prepared: Prepared, remoteChanged: Bool) {
         var fetchedRemote: String?
         for attempt in 0..<2 {
             try Task.checkCancellation()
-            let prepared = try prepare(connection, root: root, recovery: recovery, transport: transport,
-                                       fetchedRemote: fetchedRemote, mergeOverlappingText: allowPush, rejecting: rejecting,
-                                       recovered: recovered, record: record)
-            let remoteChanged = prepared.review.remoteHead != prepared.originalHead
-            if prepared.review.changes.isEmpty && !prepared.resumed { return (prepared, remoteChanged) }
+            let canPublish = try allowPush || (verifiedBase != nil && OverleafGit.head(root) == verifiedBase)
+            let prepared: Prepared
             do {
-                let confirmed = try confirmPublication(prepared, allowPush: allowPush, rejecting: rejecting, recovered: recovered, record: record)
+                prepared = try prepare(connection, root: root, recovery: recovery, transport: transport,
+                                       fetchedRemote: fetchedRemote, mergeOverlappingText: canPublish, rejecting: rejecting,
+                                       recovered: recovered, record: record)
+            } catch is OverleafGit.SnapshotChanged where attempt == 0 {
+                continue
+            }
+            if canPublish, !allowPush, prepared.originalHead != verifiedBase { throw OverleafGit.SnapshotChanged() }
+            let remoteChanged = prepared.review.remoteHead != prepared.originalHead
+            if prepared.review.changes.isEmpty && !prepared.resumed {
+                if prepared.originalHead == prepared.head { try rememberVerifiedBase(prepared) }
+                return (prepared, remoteChanged)
+            }
+            do {
+                let confirmed = try confirmPublication(prepared, allowPush: canPublish, rejecting: rejecting,
+                                                       recovered: recovered, record: record)
                 return (try OverleafSyncRecovery.incorporatingConfirmedRemote(prepared, head: confirmed), remoteChanged || confirmed != prepared.head)
             }
             catch let error where error is RemoteAdvanced || error is OverleafGit.SnapshotChanged {
@@ -150,6 +190,7 @@ enum OverleafGitSync {
         }
         // Update the index after advancing the expected branch. Never reset a working file.
         _ = try OverleafGit.run(["read-tree", "--reset", "HEAD"], at: root)
+        try rememberVerifiedBase(prepared)
     }
     static func containsPublication(_ prepared: Prepared, at remote: String) throws -> Bool {
         if prepared.head == remote { return true }
@@ -174,7 +215,7 @@ enum OverleafGitSync {
         try Task.checkCancellation()
         let review = prepared.review
         guard try OverleafGit.head(review.root) == prepared.originalHead else {
-            throw OverleafGit.Failure("The local Git history changed. Check changes before syncing.")
+            throw ReviewRequired("The local Git history changed. Check changes before syncing.")
         }
         // A fresh download already verified this head and fetched it into the local repository.
         if !prepared.resumed, prepared.head == review.remoteHead { return review.remoteHead }
@@ -191,7 +232,7 @@ enum OverleafGitSync {
             else if prepared.originalHead == prepared.head {
                 throw ReviewRequired("Overleaf history no longer contains the installed sync. Review changes. Your local work and recovery copy are kept.")
             } else if remote != review.remoteHead {
-                if try OverleafGit.run(["merge-base", "--is-ancestor", review.remoteHead, remote], at: review.stage, allowFailure: true).status == 0 { throw RemoteAdvanced(head: remote) }
+                if try canReprepare(from: review.remoteHead, to: remote, at: review.stage) { throw RemoteAdvanced(head: remote) }
                 throw ReviewRequired("Overleaf history changed while sync was interrupted. Review changes. Your local work and recovery copy are kept.")
             }
         }
@@ -204,7 +245,7 @@ enum OverleafGitSync {
             if !prepared.resumed {
                 let remote = try fetch(.verify)
                 if remote != review.remoteHead {
-                    if try OverleafGit.run(["merge-base", "--is-ancestor", review.remoteHead, remote], at: review.stage, allowFailure: true).status == 0 { throw RemoteAdvanced(head: remote) }
+                    if try canReprepare(from: review.remoteHead, to: remote, at: review.stage) { throw RemoteAdvanced(head: remote) }
                     throw ReviewRequired("Overleaf history changed before publishing. Review changes. Your local work is kept.")
                 }
             }
@@ -219,7 +260,7 @@ enum OverleafGitSync {
                 let remote = try fetch()
                 if try containsPublication(prepared, at: remote) { observed = remote }
                 else if remote != review.remoteHead,
-                        try OverleafGit.run(["merge-base", "--is-ancestor", review.remoteHead, remote], at: review.stage, allowFailure: true).status == 0 { throw RemoteAdvanced(head: remote) }
+                        try canReprepare(from: review.remoteHead, to: remote, at: review.stage) { throw RemoteAdvanced(head: remote) }
                 else { throw error }
             }
         }

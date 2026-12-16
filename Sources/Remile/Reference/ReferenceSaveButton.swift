@@ -34,7 +34,7 @@ struct ReferenceSaveButton: View {
         let library = state.library
         Task {
             do {
-                _ = try await Task.detached(priority: .userInitiated) { try ReferenceCollect.save(source, library: library) }.value
+                _ = try await Task.detached(priority: .userInitiated) { try await ReferenceCollect.saveWithMetadata(source, library: library) }.value
                 remembered = library.uuidString; state.saved = true; state.presented = false
             } catch { state.message = error.localizedDescription }
             state.busy = false

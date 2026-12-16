@@ -266,6 +266,10 @@ import UniformTypeIdentifiers
     func deleteLibrary(_ library: ReferenceLibrary) { perform { try $0.deleteLibrary(library.id); return nil } }
     func restoreLibrary(_ id: UUID) { perform { try $0.restoreLibrary(id); return nil } }
     func emptyTrash() { perform { try $0.emptyTrash(); return nil } }
+    func deleteTrashedRecords(_ records: [ReferenceRecord]) {
+        let selection = Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0.revision) })
+        perform { try $0.deleteTrashedRecords(selection); return nil }
+    }
     func reorderLibrary(_ id: UUID, before target: UUID) { perform { try $0.reorderLibrary(id, before: target); return nil } }
     func mergeAll(_ groups: [[ReferenceRecord]], completion: @escaping () -> Void) {
         perform(completion: completion, selectResult: false) { try $0.mergeAll(groups); return nil }

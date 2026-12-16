@@ -10,7 +10,7 @@ mkdir -p "$check_directory"
 checks=(git commands login titlebar)
 for check in "${checks[@]}"; do
     case "$check" in
-        git) script=check_overleaf.sh ;;
+        git) script=check_overleaf_git.sh ;;
         commands) script=check_overleaf_commands.sh ;;
         login) script=check_overleaf_login.sh ;;
         titlebar) script=check_titlebar.sh ;;

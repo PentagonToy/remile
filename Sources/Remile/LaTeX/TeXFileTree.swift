@@ -1,6 +1,25 @@
 import SwiftUI
 import AppKit
 
+private extension TeXProject.NewItemDraft {
+    var rowKey: String {
+        switch kind {
+        case .rename(let path): "file:" + path
+        case .renameCollection(let id, _): id.uuidString
+        default: "creation:" + id.uuidString
+        }
+    }
+
+    var parentRowKey: String? {
+        switch kind {
+        case .file(_, let collection?): collection.uuidString
+        case .file(let folder, nil), .folder(let folder): folder.isEmpty ? nil : "file:" + folder
+        case .collection(let parent): parent?.uuidString
+        default: nil
+        }
+    }
+}
+
 /// Native selection and drag sessions; internal drags never expose a file URL to the editor.
 struct TeXFileTree: NSViewRepresentable {
     @ObservedObject var project: TeXProject
@@ -10,7 +29,11 @@ struct TeXFileTree: NSViewRepresentable {
     func makeNSView(context: Context) -> NSScrollView {
         let outline = Outline(); outline.headerView = nil; outline.rowHeight = 29; outline.indentationPerLevel = 14
         outline.allowsMultipleSelection = true; outline.style = .plain; outline.selectionHighlightStyle = .none; outline.backgroundColor = .clear
-        let column = NSTableColumn(identifier: .init("files")); outline.addTableColumn(column); outline.outlineTableColumn = column
+        let column = NSTableColumn(identifier: .init("files"))
+        column.resizingMask = .autoresizingMask
+        outline.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+        outline.addTableColumn(column)
+        outline.outlineTableColumn = column
         outline.delegate = context.coordinator; outline.dataSource = context.coordinator
         outline.target = context.coordinator
         outline.action = #selector(Coordinator.openClickedFile(_:))
@@ -31,6 +54,15 @@ struct TeXFileTree: NSViewRepresentable {
     private final class Outline: NSOutlineView {
         var activateSelection: (() -> Void)?
 
+        override func frameOfCell(atColumn column: Int, row: Int) -> NSRect {
+            let frame = super.frameOfCell(atColumn: column, row: row)
+            guard let node = item(atRow: row) as? Node, level(forRow: row) == 0,
+                  !node.folder, node.group == nil else { return frame }
+            // Top-level files can use the space reserved for a disclosure triangle.
+            let leading = rect(ofRow: row).minX + 3
+            return NSRect(x: leading, y: frame.minY, width: max(0, frame.maxX - leading), height: frame.height)
+        }
+
         override func keyDown(with event: NSEvent) {
             let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
             if (event.keyCode == 36 || event.keyCode == 76), modifiers.isEmpty, selectedRowIndexes.count == 1 {
@@ -50,7 +82,9 @@ struct TeXFileTree: NSViewRepresentable {
             super.drawBackground(in: dirtyRect)
             guard isSelected else { return }
             NSColor(RemileStyle.accent).withAlphaComponent(isEmphasized ? 0.22 : 0.13).setFill()
-            NSBezierPath(roundedRect: bounds.insetBy(dx: 4, dy: 2), xRadius: 6, yRadius: 6).fill()
+            var card = bounds.insetBy(dx: 0, dy: 2)
+            card.size.width = min(card.width, enclosingScrollView?.contentSize.width ?? card.width)
+            NSBezierPath(roundedRect: card, xRadius: 6, yRadius: 6).fill()
         }
     }
 
@@ -60,7 +94,13 @@ struct TeXFileTree: NSViewRepresentable {
         let file: String?
         let folder: Bool
         let children: [Node]
-        init(key: String, title: String, group: UUID? = nil, file: String? = nil, folder: Bool = false, children: [Node] = []) { self.key = key; self.title = title; self.group = group; self.file = file; self.folder = folder; self.children = children }
+        let creation: TeXProject.NewItemDraft?
+
+        init(key: String, title: String, group: UUID? = nil, file: String? = nil,
+             folder: Bool = false, children: [Node] = [], creation: TeXProject.NewItemDraft? = nil) {
+            self.key = key; self.title = title; self.group = group; self.file = file
+            self.folder = folder; self.children = children; self.creation = creation
+        }
     }
     @MainActor final class Coordinator: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate, NSMenuDelegate, NSTextFieldDelegate {
         static let type = NSPasteboard.PasteboardType("local.remile.tex-items")
@@ -77,6 +117,7 @@ struct TeXFileTree: NSViewRepresentable {
             let files: [String]
             let folders: [String]
             let collections: [TeXCollections.Group]
+            let creationID: UUID?
         }
         private var loadedTree: TreeState?
         private var reloading = false
@@ -84,9 +125,9 @@ struct TeXFileTree: NSViewRepresentable {
         private var expanded = Set<String>()
         private var menuPrepared = false
         private var context: Node?
-        private var renameField: (draft: TeXProject.NewItemDraft, field: NSTextField)?
-        private var renameScheduled = false
-        private var finishingRename = false
+        private var nameField: (draft: TeXProject.NewItemDraft, field: NSTextField)?
+        private var nameEditingScheduled = false
+        private var finishingNameEdit = false
         init(_ project: TeXProject, showCollections: Bool, filter: String) {
             self.project = project
             self.showCollections = showCollections
@@ -95,15 +136,16 @@ struct TeXFileTree: NSViewRepresentable {
 
         func reload() {
             guard let outline else { return }
-            if let renameField {
-                if project.newItemDraft?.id == renameField.draft.id { return }
-                closeRename()
+            if let nameField {
+                if project.newItemDraft?.id == nameField.draft.id { return }
+                closeNameEdit()
             }
-            defer { scheduleRename() }
+            defer { scheduleNameEdit() }
             let query = filter.trimmingCharacters(in: .whitespacesAndNewlines)
+            let creation = project.newItemDraft.flatMap { $0.isRename ? nil : $0 }
             let current = TreeState(project: project.identity, main: project.main, showCollections: showCollections,
                                     filter: query, files: project.treeFiles, folders: project.treeFolders,
-                                    collections: showCollections ? project.collections : [])
+                                    collections: showCollections ? project.collections : [], creationID: creation?.id)
             let sourceChanged = lastOpened != project.selected
             guard current != loadedTree || sourceChanged else { return }
 
@@ -117,7 +159,8 @@ struct TeXFileTree: NSViewRepresentable {
             let filterChanged = current.filter != loadedTree?.filter
             let selected = Set(outline.selectedRowIndexes.compactMap { (outline.item(atRow: $0) as? Node)?.key })
             loadedTree = current
-            roots = Self.makeRoots(files: current.files, folders: current.folders, collections: current.collections, filter: query)
+            roots = Self.makeRoots(files: current.files, folders: current.folders, collections: current.collections,
+                                   filter: query, creation: creation)
             outline.reloadData()
             let collectionExpansion = Dictionary(current.collections.map { ($0.id, $0.expanded) }, uniquingKeysWith: { first, _ in first })
             restoreExpansion(in: outline, nodes: roots, groups: collectionExpansion, searching: !query.isEmpty)
@@ -132,10 +175,17 @@ struct TeXFileTree: NSViewRepresentable {
             }
         }
 
-        static func makeRoots(files: [String], folders: [String], collections: [TeXCollections.Group], filter: String) -> [Node] {
+        static func makeRoots(files: [String], folders: [String], collections: [TeXCollections.Group],
+                              filter: String, creation: TeXProject.NewItemDraft? = nil) -> [Node] {
+            func insertingCreation(in parent: String?, children: [Node]) -> [Node] {
+                guard let creation, creation.parentRowKey == parent else { return children }
+                return [Node(key: creation.rowKey, title: "", creation: creation)] + children
+            }
+
             func file(_ item: TeXFileNode) -> Node {
-                Node(key: "file:" + item.path, title: item.name, file: item.path,
-                     folder: item.children != nil, children: (item.children ?? []).map(file))
+                let key = "file:" + item.path
+                return Node(key: key, title: item.name, file: item.path, folder: item.children != nil,
+                            children: insertingCreation(in: key, children: (item.children ?? []).map(file)))
             }
             let byParent = Dictionary(grouping: collections, by: \.parent)
             let available = Set(files)
@@ -144,16 +194,20 @@ struct TeXFileTree: NSViewRepresentable {
                     let members = group.paths.filter(available.contains).map {
                         Node(key: "file:" + $0, title: ($0 as NSString).lastPathComponent, file: $0)
                     }
-                    return Node(key: group.id.uuidString, title: group.name, group: group.id,
-                                children: groups(group.id, ancestors: ancestors.union([group.id])) + members)
+                    let key = group.id.uuidString
+                    let children = groups(group.id, ancestors: ancestors.union([group.id])) + members
+                    return Node(key: key, title: group.name, group: group.id,
+                                children: insertingCreation(in: key, children: children))
                 }
             }
             let grouped = Set(collections.flatMap(\.paths))
-            let roots = groups(nil) + TeXFileNode.tree(files.filter { !grouped.contains($0) }, folders: folders).map(file)
+            let roots = insertingCreation(in: nil, children: groups(nil)
+                + TeXFileNode.tree(files.filter { !grouped.contains($0) }, folders: folders).map(file))
             guard !filter.isEmpty else { return roots }
 
             func matching(_ node: Node) -> Node? {
-                if node.title.localizedStandardContains(filter) || node.file?.localizedStandardContains(filter) == true {
+                if node.creation != nil || node.title.localizedStandardContains(filter)
+                    || node.file?.localizedStandardContains(filter) == true {
                     return node
                 }
                 let children = node.children.compactMap(matching)
@@ -204,9 +258,13 @@ struct TeXFileTree: NSViewRepresentable {
             let isMain = node.file == project.main && !node.folder
             label.textColor = isMain ? NSColor(RemileStyle.accent) : .labelColor
             label.setAccessibilityHelp(isMain ? "Main document used for compilation" : nil)
-            label.font = .systemFont(ofSize: 13); label.lineBreakMode = .byTruncatingMiddle; label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            label.font = .systemFont(ofSize: 13)
+            label.usesSingleLineMode = true
+            label.lineBreakMode = .byTruncatingTail
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             let ext = ((node.file ?? "") as NSString).pathExtension.lowercased()
-            let symbol = Self.fileSymbol(for: ext)
+            let symbol = node.creation?.symbol ?? Self.fileSymbol(for: ext)
+            label.placeholderString = node.creation?.placeholder
             icon.image = SymbolIcon.nativeImage(systemName: node.group != nil ? "square.stack.3d.up" : node.folder ? "folder" : symbol, description: node.group != nil ? "Virtual collection" : "File")
             icon.contentTintColor = node.group != nil ? NSColor(RemileStyle.accent) : .secondaryLabelColor
             let stack = NSStackView(views: [icon, label]); stack.spacing = RemileControl.spacing; stack.translatesAutoresizingMaskIntoConstraints = false
@@ -272,7 +330,7 @@ struct TeXFileTree: NSViewRepresentable {
         }
         private typealias Payload = TeXFileDragPayload
         func outlineView(_ outlineView: NSOutlineView, pasteboardWriterForItem item: Any) -> NSPasteboardWriting? {
-            guard let node = item as? Node else { return nil }
+            guard let node = item as? Node, node.creation == nil else { return nil }
             let selected = outlineView.selectedRowIndexes.compactMap { outlineView.item(atRow: $0) as? Node }
             let nodes = selected.contains(where: { $0.key == node.key }) ? selected : [node]
             let payload = Payload(project: project.identity, groups: nodes.compactMap(\.group), files: nodes.filter { $0.group == nil }.compactMap(\.file))
@@ -317,25 +375,35 @@ struct TeXFileTree: NSViewRepresentable {
         func menuNeedsUpdate(_ menu: NSMenu) {
             guard !menuPrepared else { return }; menuPrepared = true
             menu.removeAllItems(); guard let outline else { return }; let node = outline.clickedRow >= 0 ? outline.item(atRow: outline.clickedRow) as? Node : nil; context = node
-            func add(_ title: String, _ selector: Selector) { let item = NSMenuItem(title: title, action: selector, keyEquivalent: ""); item.target = self; if title == "Copy relative path" { item.toolTip = "Omits .tex for \\input. Image and PDF extensions stay." }; menu.addItem(item) }
+            func add(_ title: String, _ selector: Selector, toolTip: String? = nil) {
+                let item = NSMenuItem(title: title, action: selector, keyEquivalent: "")
+                item.target = self
+                item.toolTip = toolTip
+                menu.addItem(item)
+            }
             guard let node else {
                 add("New file", #selector(newFile)); add("New folder", #selector(newFolder)); add("New collection", #selector(newCollection)); return
             }
             if node.group != nil {
+                add("New file", #selector(newFile))
                 add("Add files…", #selector(addFiles)); add("New collection inside", #selector(newCollection))
                 add("Rename", #selector(beginRename)); menu.addItem(.separator()); add("Remove collection", #selector(removeGroup))
             } else if let path = node.file {
                 if node.folder {
                     add("New file", #selector(newFile)); add("New folder", #selector(newFolder))
-                } else {
-                    add("Open", #selector(openContextFile))
+                    menu.addItem(.separator())
                 }
-                add("Reveal in Finder", #selector(revealFile))
-                if project.connected && !node.folder { add("Download…", #selector(downloadFile)) }
-                add("Copy relative path", #selector(copyPath))
-                menu.addItem(.separator())
                 add("Rename", #selector(beginRename))
-                if !node.folder { add("Duplicate", #selector(duplicateFiles)) }
+                add("Copy path", #selector(copyPath), toolTip: "Omits .tex for \\input. Image and PDF extensions stay.")
+                if !node.folder {
+                    add("Download…", #selector(downloadFile))
+                    if mainDocumentCandidate != nil {
+                        menu.addItem(.separator())
+                        add("Set as main document", #selector(setMainDocument))
+                    }
+                    menu.addItem(.separator())
+                    add("Duplicate", #selector(duplicateFiles))
+                }
                 if !project.collections.isEmpty {
                     let paths = Set(collectionPaths)
                     let submenu = NSMenu()
@@ -369,13 +437,21 @@ struct TeXFileTree: NSViewRepresentable {
             let paths = Set(files)
             return project.treeFiles.filter { path in paths.contains(path) || prefixes.contains(where: path.hasPrefix) }
         }
-        @objc private func openContextFile() {
-            if let context, let outline { activate(row: outline.row(forItem: context)) }
+        private var mainDocumentCandidate: String? {
+            guard !project.compiling, let path = context?.file, path != project.main,
+                  (path as NSString).pathExtension.lowercased() == "tex",
+                  project.buffers[path] != nil else { return nil }
+            return path
+        }
+
+        @objc private func setMainDocument() {
+            if let path = mainDocumentCandidate { project.main = path }
         }
 
         @objc private func newFile() {
             let parent = context?.folder == true ? context?.file ?? "" : ((context?.file ?? "") as NSString).deletingLastPathComponent
-            DispatchQueue.main.async { [weak self] in self?.project.newFile(in: parent) }
+            let collection = context?.group
+            DispatchQueue.main.async { [weak self] in self?.project.newFile(in: parent, collection: collection) }
         }
         @objc private func newFolder() {
             let parent = context?.folder == true ? context?.file ?? "" : ((context?.file ?? "") as NSString).deletingLastPathComponent
@@ -398,77 +474,77 @@ struct TeXFileTree: NSViewRepresentable {
             project.newItemError = nil
             if let id = node.group { project.newItemDraft = .init(kind: .renameCollection(id, node.title)) }
             else if let path = node.file { project.newItemDraft = .init(kind: .rename(path)) }
-            scheduleRename()
+            scheduleNameEdit()
         }
-        private func scheduleRename() {
-            guard !renameScheduled, project.newItemDraft?.isRename == true else { return }
-            renameScheduled = true
+        private func scheduleNameEdit() {
+            guard !nameEditingScheduled, project.newItemDraft != nil else { return }
+            nameEditingScheduled = true
             // End menu tracking and complete the outline layout before taking focus.
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                self.renameScheduled = false
-                self.focusRename()
+                self.nameEditingScheduled = false
+                self.focusNameEdit()
             }
         }
-        private func focusRename() {
-            guard renameField == nil, let outline, outline.window != nil,
-                  let draft = project.newItemDraft, draft.isRename else { return }
-            let key: String
-            switch draft.kind {
-            case .rename(let path): key = "file:" + path
-            case .renameCollection(let id, _): key = id.uuidString
-            default: return
-            }
-            guard let node = reveal(key: key, in: roots, outline: outline) else { project.cancelNewItem(); return }
+        private func focusNameEdit() {
+            guard nameField == nil, let outline, outline.window != nil,
+                  let draft = project.newItemDraft else { return }
+            guard let node = reveal(key: draft.rowKey, in: roots, outline: outline) else { return }
             let row = outline.row(forItem: node)
             guard row >= 0 else { return }
             outline.scrollRowToVisible(row)
             guard let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: true) as? NSTableCellView,
                   let field = cell.textField else { return }
-            renameField = (draft, field)
+            nameField = (draft, field)
             field.delegate = self
-            field.setAccessibilityLabel("New name")
+            field.setAccessibilityLabel(draft.isRename ? "New name" : draft.placeholder)
             field.isEditable = true
             field.isSelectable = true
             field.drawsBackground = true
             field.backgroundColor = .textBackgroundColor
             field.selectText(nil)
-            if node.group == nil, !node.folder, let editor = field.currentEditor() {
+            if draft.isRename, node.group == nil, !node.folder, let editor = field.currentEditor() {
                 let name = field.stringValue as NSString
                 let stem = name.deletingPathExtension as NSString
                 editor.selectedRange = NSRange(location: 0, length: stem.length)
             }
         }
         func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-            guard let renameField, control === renameField.field else { return false }
+            guard let nameField, control === nameField.field else { return false }
             switch commandSelector {
             case #selector(NSResponder.insertNewline(_:)):
-                finishRename(textView.string, returnFocus: true)
+                finishNameEdit(textView.string, returnFocus: true)
             case #selector(NSResponder.cancelOperation(_:)):
                 project.cancelNewItem()
-                closeRename(returnFocus: true)
+                closeNameEdit(returnFocus: true)
                 reload()
             default: return false
             }
             return true
         }
         func controlTextDidEndEditing(_ notification: Notification) {
-            guard let renameField, notification.object as? NSTextField === renameField.field else { return }
-            finishRename(renameField.field.stringValue, returnFocus: false)
+            guard !finishingNameEdit, let nameField, notification.object as? NSTextField === nameField.field else { return }
+            if nameField.draft.isRename {
+                finishNameEdit(nameField.field.stringValue, returnFocus: false)
+            } else {
+                project.cancelNewItem()
+                closeNameEdit()
+                reload()
+            }
         }
-        private func finishRename(_ name: String, returnFocus: Bool) {
-            guard !finishingRename, let renameField, project.newItemDraft?.id == renameField.draft.id else { return }
-            finishingRename = true
-            defer { finishingRename = false }
+        private func finishNameEdit(_ name: String, returnFocus: Bool) {
+            guard !finishingNameEdit, let nameField, project.newItemDraft?.id == nameField.draft.id else { return }
+            finishingNameEdit = true
+            defer { finishingNameEdit = false }
             guard project.finishNewItem(name) else {
-                renameField.field.toolTip = project.newItemError
+                nameField.field.toolTip = project.newItemError
                 project.message = project.newItemError
                 if !returnFocus {
-                    DispatchQueue.main.async { [weak self] in self?.renameField?.field.selectText(nil) }
+                    DispatchQueue.main.async { [weak self] in self?.nameField?.field.selectText(nil) }
                 }
                 return
             }
-            if case .rename(let path) = renameField.draft.kind {
+            if case .rename(let path) = nameField.draft.kind {
                 let oldKey = "file:" + path
                 let parent = (path as NSString).deletingLastPathComponent
                 let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -479,12 +555,12 @@ struct TeXFileTree: NSViewRepresentable {
                     })
                 }
             }
-            closeRename(returnFocus: returnFocus)
+            closeNameEdit(returnFocus: returnFocus)
             reload()
         }
-        private func closeRename(returnFocus: Bool = false) {
-            guard let rename = renameField else { return }
-            renameField = nil
+        private func closeNameEdit(returnFocus: Bool = false) {
+            guard let rename = nameField else { return }
+            nameField = nil
             rename.field.delegate = nil
             if returnFocus, let outline { outline.window?.makeFirstResponder(outline) }
             else { rename.field.abortEditing() }
@@ -507,7 +583,6 @@ struct TeXFileTree: NSViewRepresentable {
                 try data.write(to: destination, options: .atomic)
             } catch { project.message = "Download failed: " + error.localizedDescription }
         }
-        @objc private func revealFile() { if let path = context?.file { NSWorkspace.shared.activateFileViewerSelecting([project.root.appendingPathComponent(path)]) } }
         @objc private func trashFile() { project.trash(selectedPaths) }
     }
 }
@@ -535,7 +610,8 @@ final class TeXTrashDropView: NSView {
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     private func paths(_ info: NSDraggingInfo) -> [String]? {
-        guard !project.compiling, let data = info.draggingPasteboard.data(forType: TeXFileTree.Coordinator.type), data.count < 256_000,
+        guard !project.overleafEditingLocked, !project.compiling,
+              let data = info.draggingPasteboard.data(forType: TeXFileTree.Coordinator.type), data.count < 256_000,
               let payload = try? JSONDecoder().decode(TeXFileDragPayload.self, from: data), payload.project == project.identity,
               payload.groups.isEmpty, !payload.files.isEmpty,
               payload.files.allSatisfy({ project.treeFiles.contains($0) || project.treeFolders.contains($0) }),

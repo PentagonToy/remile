@@ -75,12 +75,15 @@ enum ReferenceRelevance {
         }
         return String(text.suffix(1200)).trimmingCharacters(in: .whitespacesAndNewlines)
     }
-    static func score(_ document: Document, contextTerms: [String], frequencies: [String: Int], count: Int) -> Double {
-        guard contextTerms.count >= 2 else { return 0 }
+    static func weights(_ terms: [String], count: Int, frequency: (String) -> Int) -> [(term: String, idf: Double)] {
+        guard terms.count >= 2 else { return [] }
+        return terms.map { ($0, log(1 + Double(count + 1) / Double(frequency($0) + 1))) }
+    }
+
+    static func score(_ document: Document, weights: [(term: String, idf: Double)]) -> Double {
         var score = 0.0
-        for term in contextTerms {
+        for (term, idf) in weights {
             guard let frequency = document.terms[term] else { continue }
-            let idf = log(1 + Double(count + 1) / Double((frequencies[term] ?? 0) + 1))
             score += idf * (document.title.contains(term) ? 2 : 1) * Double(frequency) / (Double(frequency) + 0.5 + Double(document.terms.count) / 150)
         }
         return score

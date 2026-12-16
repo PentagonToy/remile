@@ -12,6 +12,10 @@ struct ReferencePassage: Codable, Identifiable, Equatable, Sendable {
     let length: Int
     let text: String
     let created: Date
+
+    func matches(_ source: ReferenceAttachment) -> Bool {
+        source.sha256 == sha256 && source.matches(attachment)
+    }
 }
 
 enum ReferencePassages {

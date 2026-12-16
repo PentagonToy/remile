@@ -145,6 +145,36 @@ import XCTest
         XCTAssertEqual(after.point.y, before.point.y, accuracy: 2)
     }
 
+    func testReadingPositionCoalescesPageChangesAndFlushesWhenDetached() async throws {
+        let url = try temporaryFile()
+        let session = PDFSession()
+        session.readingURL = url
+        session.load(try fixture("Reading position", pages: 3))
+        let frame = CGRect(x: 0, y: 0, width: 640, height: 840)
+        let view = PDFView(frame: frame)
+        view.displayMode = .singlePage
+        view.document = session.document
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = view
+        defer { session.stop(); window.orderOut(nil) }
+        view.layoutDocumentView()
+        session.attach(view)
+
+        view.go(to: try XCTUnwrap(session.document?.page(at: 1)))
+        view.go(to: try XCTUnwrap(session.document?.page(at: 2)))
+        for _ in 0..<20 where session.currentPage != 3 { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(session.currentPage, 3)
+        XCTAssertNil(PDFReadingPosition.read(url))
+        for _ in 0..<100 where PDFReadingPosition.read(url) == nil { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(PDFReadingPosition.read(url)?.page, 2)
+
+        view.go(to: try XCTUnwrap(session.document?.page(at: 0)))
+        for _ in 0..<20 where session.currentPage != 1 { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(PDFReadingPosition.read(url)?.page, 2)
+        session.detach(view)
+        XCTAssertEqual(PDFReadingPosition.read(url)?.page, 0)
+    }
+
     func testRefreshCannotApplyAfterCancellationOrDocumentSwitch() async throws {
         let url = try temporaryFile(), original = try fixture("Original")
         try original.write(to: url, options: .atomic)

@@ -25,6 +25,7 @@ struct ReaderSplit<Pane: View, Content: View>: View {
     var paneSurface: Color? = nil
     var contentSurface: Color? = nil
     var dividerToolbars: (pane: CGFloat, content: CGFloat) = (0, 0)
+    var dividerToolbarFocus: (pane: Bool, content: Bool) = (false, false)
     var overlaysBoundary = false
     @ViewBuilder let pane: () -> Pane
     @ViewBuilder let content: () -> Content
@@ -170,11 +171,11 @@ struct ReaderSplit<Pane: View, Content: View>: View {
                     if canResize && drawsBackground {
                         HStack(spacing: 0) {
                             if side == .leading {
-                                dividerHalf(paneSurface, toolbarHeight: dividerToolbars.pane)
-                                dividerHalf(contentSurface, toolbarHeight: dividerToolbars.content)
+                                dividerHalf(paneSurface, toolbarHeight: dividerToolbars.pane, focused: dividerToolbarFocus.pane)
+                                dividerHalf(contentSurface, toolbarHeight: dividerToolbars.content, focused: dividerToolbarFocus.content)
                             } else {
-                                dividerHalf(contentSurface, toolbarHeight: dividerToolbars.content)
-                                dividerHalf(paneSurface, toolbarHeight: dividerToolbars.pane)
+                                dividerHalf(contentSurface, toolbarHeight: dividerToolbars.content, focused: dividerToolbarFocus.content)
+                                dividerHalf(paneSurface, toolbarHeight: dividerToolbars.pane, focused: dividerToolbarFocus.pane)
                             }
                         }
                     } else if !canResize && paneVisible { paneSurface }
@@ -182,9 +183,9 @@ struct ReaderSplit<Pane: View, Content: View>: View {
             }
     }
 
-    private func dividerHalf(_ surface: Color?, toolbarHeight: CGFloat) -> some View {
+    private func dividerHalf(_ surface: Color?, toolbarHeight: CGFloat, focused: Bool) -> some View {
         VStack(spacing: 0) {
-            if toolbarHeight > 0 { RemileStyle.editorBar.frame(height: toolbarHeight) }
+            if toolbarHeight > 0 { WorkspaceFocusBar(focused: focused).frame(height: toolbarHeight) }
             surface ?? .clear
         }.frame(width: Self.handleWidth / 2)
     }

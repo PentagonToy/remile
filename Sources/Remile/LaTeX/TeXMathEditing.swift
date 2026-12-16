@@ -20,22 +20,25 @@ enum TeXMathEditing {
     ]
     private static let tableEnvironments: Set<String> = ["align", "align*", "gather", "gather*"]
     private static let literalEnvironments: Set<String> = ["verbatim", "verbatim*", "Verbatim", "lstlisting", "minted"]
-    private static let tokens = try! NSRegularExpression(
-        pattern: #"%[^\r\n]*|\\verb\*?([^a-zA-Z\s])[^\r\n]*?(?:\1|(?=[\r\n]|$))|\\(?:begin|end)\s*\{([A-Za-z*]+)\}|\\(?:text|textnormal|textrm|textsf|texttt|textbf|textit|mbox|label|ref|eqref|cite|url|operatorname)\*?\s*\{|\\(?:[A-Za-z@]+|[^\r\n])|\$\$?|[{}]"#
-    )
+    private static let literalArguments = MathMarkup.textArgumentCommands.union(["label", "ref", "eqref", "cite", "url"])
+    private static let tokens: NSRegularExpression = {
+        let arguments = literalArguments.sorted().joined(separator: "|")
+        return try! NSRegularExpression(pattern:
+            #"%[^\r\n]*|\\verb\*?([^a-zA-Z\s])[^\r\n]*?(?:\1|(?=[\r\n]|$))|\\(?:begin|end)\s*\{([A-Za-z*]+)\}|\\(?:"# +
+            arguments + #")\*?\s*\{|\\(?:[A-Za-z@]+|[^\r\n])|\$\$?|[{}]"#)
+    }()
     private static let numberingCommands = try! NSRegularExpression(
         pattern: #"(?<!\\)((?:\\\\)*)\\(?:label\s*\{[^{}]*\}|(?:notag|nonumber)(?![A-Za-z@]))"#
     )
-    private static let maximumPrefix = 512_000
     private static let maximumFormula = 4_096
 
-    static func scriptChange(_ source: String, selection: NSRange, marker: String) -> MarkdownEditing.Change? {
+    static func scriptChange(_ source: String, selection: NSRange, marker: String, checkpoint: Checkpoints.Ticket? = nil) -> MarkdownEditing.Change? {
         let text = source as NSString
         let caret = selection.location
         guard marker == "_" || marker == "^", selection.length == 0, caret > 0, caret <= text.length,
               caret == text.length || text.character(at: caret) != 123 else { return nil }
         guard !escaped(text, at: caret),
-              scan(text, caret: caret, preview: false) != nil else { return nil }
+              scan(text, caret: caret, preview: false, checkpoint: checkpoint) != nil else { return nil }
         return .init(range: selection, text: marker + "{}", selection: NSRange(location: caret + 2, length: 0))
     }
 
@@ -56,7 +59,7 @@ enum TeXMathEditing {
                                           plainDelimiters.keys.compactMap(\.last) +
                                           sizedDelimiters.values.compactMap(\.last) + ["}"])
 
-    static func delimiterChange(_ source: String, selection: NSRange, replacement: String) -> MarkdownEditing.Change? {
+    static func delimiterChange(_ source: String, selection: NSRange, replacement: String, checkpoint: Checkpoints.Ticket? = nil) -> MarkdownEditing.Change? {
         guard replacement.count == 1, let character = replacement.first, delimiterKeys.contains(character) else { return nil }
         let text = source as NSString, caret = selection.location
         guard caret <= text.length, selection.length <= text.length - caret else { return nil }
@@ -70,7 +73,7 @@ enum TeXMathEditing {
             let opening = prefix.substring(with: match.range).trimmingCharacters(in: .whitespaces)
             let delimiter = prefix.substring(from: NSMaxRange(match.range))
             if let command = sizingCommands[opening], let closing = sizedDelimiters[delimiter],
-               isInMath(text, caret: start + match.range.location) {
+               isInMath(text, caret: start + match.range.location, checkpoint: checkpoint) {
                 let closer = command + closing
                 if next.drop(while: \.isWhitespace).hasPrefix(closer) {
                     return MarkdownEditing.wrap(source, selection: selection, before: replacement, after: "")
@@ -85,7 +88,7 @@ enum TeXMathEditing {
         }
 
         if caret > 0, escaped(text, at: caret), let closer = escapedDelimiters[replacement] {
-            let inMath = isInMath(text, caret: caret - 1)
+            let inMath = isInMath(text, caret: caret - 1, checkpoint: checkpoint)
             if replacement == "{" || replacement == "|" || !inMath {
                 return MarkdownEditing.wrap(source, selection: selection, before: replacement, after: next.hasPrefix(closer) ? "" : closer)
             }
@@ -96,7 +99,7 @@ enum TeXMathEditing {
             let typed = prefix.hasSuffix(closer) && caret >= typedLength ? typedLength : 0
             let opening = caret - typed
             if (typed > 0 || ")]}>|".contains(character)), !escaped(text, at: opening),
-               isInMath(text, caret: opening) {
+               isInMath(text, caret: opening, checkpoint: checkpoint) {
                 return .init(range: NSRange(location: opening, length: typed), text: "",
                              selection: NSRange(location: opening + closer.utf16.count, length: 0))
             }
@@ -105,7 +108,7 @@ enum TeXMathEditing {
         // The general editor already pairs before whitespace and plain closers.
         if let closing = plainDelimiters[replacement], selection.length == 0, !escaped(text, at: caret),
            (next.hasPrefix("$") || next.hasPrefix(#"\)"#) || next.hasPrefix(#"\]"#) ||
-            next.hasPrefix(#"\end"#) || closingDelimiter(at: next) != nil), isInMath(text, caret: caret) {
+            next.hasPrefix(#"\end"#) || closingDelimiter(at: next) != nil), isInMath(text, caret: caret, checkpoint: checkpoint) {
             return MarkdownEditing.wrap(source, selection: selection, before: replacement, after: closing)
         }
         return nil
@@ -116,41 +119,41 @@ enum TeXMathEditing {
             escapedDelimiters.values.first(where: { tail.hasPrefix($0) })
     }
 
-    private static let argumentCommand = try! NSRegularExpression(
-        pattern: #"(?<!\\)\\(?:frac|dfrac|tfrac|binom|sqrt|hat|bar|vec|overline|underline|mathbf|mathrm|mathbb)\s*$"#
-    )
+    private static let argumentCommand = try! NSRegularExpression(pattern: #"\\([A-Za-z]+)\s*$"#)
 
-    static func tabDestination(_ source: String, selection: NSRange) -> Int? {
+    static func tabDestination(_ source: String, selection: NSRange, checkpoint: Checkpoints.Ticket? = nil) -> Int? {
         let text = source as NSString
         let caret = selection.location
         guard selection.length == 0, caret > 0, caret < text.length, !escaped(text, at: caret) else { return nil }
         if text.character(at: caret) == 92 {
             let tail = text.substring(with: NSRange(location: caret, length: min(16, text.length - caret)))
-            guard let closer = closingDelimiter(at: tail), isInMath(text, caret: caret) else { return nil }
+            guard let closer = closingDelimiter(at: tail), isInMath(text, caret: caret, checkpoint: checkpoint) else { return nil }
             return caret + closer.utf16.count
         }
-        guard text.character(at: caret) == 125, isInMath(text, caret: caret) else { return nil }
         let lowerBound = max(0, caret - maximumFormula)
-        guard let opening = openingBrace(in: text, before: caret, lowerBound: lowerBound), opening > 0 else { return nil }
+        guard text.character(at: caret) == 125,
+              let opening = openingBrace(in: text, before: caret, lowerBound: lowerBound), opening > 0 else { return nil }
         let preceding = text.character(at: opening - 1)
-        if (preceding == 94 || preceding == 95), !escaped(text, at: opening - 1) { return caret + 1 }
+        if (preceding == 94 || preceding == 95), !escaped(text, at: opening - 1),
+           isInMath(text, caret: caret, checkpoint: checkpoint) { return caret + 1 }
 
-        if let command = commandBeforeBrace(in: text, opening: opening, lowerBound: lowerBound) {
-            let isTwoPart = ["frac", "dfrac", "tfrac", "binom"].contains(command)
-            return isTwoPart && caret + 1 < text.length && text.character(at: caret + 1) == 123 ? caret + 2 : caret + 1
+        if let command = commandBeforeBrace(in: text, opening: opening, lowerBound: lowerBound),
+           isInMath(text, caret: command.start, checkpoint: checkpoint) {
+            return command.count > 1 && caret + 1 < text.length && text.character(at: caret + 1) == 123 ? caret + 2 : caret + 1
         }
         guard preceding == 125, !escaped(text, at: opening - 1),
               let first = openingBrace(in: text, before: opening - 1, lowerBound: lowerBound),
-              let command = commandBeforeBrace(in: text, opening: first, lowerBound: lowerBound),
-              ["frac", "dfrac", "tfrac", "binom"].contains(command) else { return nil }
+              let command = commandBeforeBrace(in: text, opening: first, lowerBound: lowerBound), command.count > 1,
+              isInMath(text, caret: command.start, checkpoint: checkpoint) else { return nil }
         return caret + 1
     }
 
-    private static func commandBeforeBrace(in text: NSString, opening: Int, lowerBound: Int) -> String? {
+    private static func commandBeforeBrace(in text: NSString, opening: Int, lowerBound: Int) -> (start: Int, count: Int)? {
         let prefix = text.substring(with: NSRange(location: lowerBound, length: opening - lowerBound))
         guard let match = argumentCommand.firstMatch(in: prefix, range: NSRange(location: 0, length: (prefix as NSString).length)),
-              !escaped(text, at: lowerBound + match.range.location) else { return nil }
-        return (prefix as NSString).substring(with: match.range).dropFirst().trimmingCharacters(in: .whitespacesAndNewlines)
+              !escaped(text, at: lowerBound + match.range.location),
+              let count = MathMarkup.completionArgumentCounts[(prefix as NSString).substring(with: match.range(at: 1))] else { return nil }
+        return (lowerBound + match.range.location, count)
     }
 
     private static func openingBrace(in text: NSString, before end: Int, lowerBound: Int) -> Int? {
@@ -171,17 +174,53 @@ enum TeXMathEditing {
         return !(offset - start).isMultiple(of: 2)
     }
 
-    static func formula(_ source: String, selection: NSRange) -> Formula? {
+    final class Checkpoints: @unchecked Sendable {
+        struct Ticket: Sendable {
+            fileprivate let cache: Checkpoints
+            fileprivate let revision: UInt64
+
+            fileprivate func start(before caret: Int, preview: Bool) -> Int {
+                cache.lock.withLock {
+                    guard cache.revision == revision else { return 0 }
+                    return cache.offsets[preview]?.last(where: { $0 < caret }) ?? 0
+                }
+            }
+
+            fileprivate func record(_ added: [Int], preview: Bool) {
+                guard !added.isEmpty else { return }
+                cache.lock.withLock {
+                    guard cache.revision == revision else { return }
+                    cache.offsets[preview] = Array(Set(cache.offsets[preview] ?? []).union(added).sorted().suffix(256))
+                }
+            }
+        }
+
+        private let lock = NSLock()
+        private var offsets: [Bool: [Int]] = [:]
+        private var revision: UInt64 = 0
+
+        func ticket() -> Ticket { lock.withLock { Ticket(cache: self, revision: revision) } }
+
+        func invalidate(from location: Int) {
+            lock.withLock {
+                revision &+= 1
+                offsets[false]?.removeAll { $0 >= location }
+                offsets[true]?.removeAll { $0 >= location }
+            }
+        }
+    }
+
+    static func formula(_ source: String, selection: NSRange, checkpoint: Checkpoints.Ticket? = nil) -> Formula? {
         guard selection.length == 0 else { return nil }
-        return scan(source as NSString, caret: selection.location, preview: true)
+        return scan(source as NSString, caret: selection.location, preview: true, checkpoint: checkpoint)
     }
 
-    static func isInMath(_ text: NSString, caret: Int) -> Bool {
-        scan(text, caret: caret, preview: false) != nil
+    static func isInMath(_ text: NSString, caret: Int, checkpoint: Checkpoints.Ticket? = nil) -> Bool {
+        scan(text, caret: caret, preview: false, checkpoint: checkpoint) != nil
     }
 
-    private static func scan(_ text: NSString, caret: Int, preview: Bool) -> Formula? {
-        guard caret >= 0, caret <= text.length, caret <= maximumPrefix else { return nil }
+    private static func scan(_ text: NSString, caret: Int, preview: Bool, checkpoint: Checkpoints.Ticket?) -> Formula? {
+        guard caret >= 0, caret <= text.length else { return nil }
         var delimiter: Delimiter?
         var literalEnd: String?
         var textGroupDepth = 0
@@ -190,8 +229,11 @@ enum TeXMathEditing {
         var comments: [NSRange] = []
 
         let limit = min(text.length, caret + maximumFormula)
+        let start = checkpoint?.start(before: caret, preview: preview) ?? 0
+        var lastCheckpoint = start
+        var added: [Int] = []
         tokens.enumerateMatches(in: text as String, options: [.withTransparentBounds],
-                                range: NSRange(location: 0, length: limit)) { match, _, stop in
+                                range: NSRange(location: start, length: limit - start)) { match, _, stop in
             if Task.isCancelled { stop.pointee = true; return }
             guard let match else { return }
             let range = match.range
@@ -225,6 +267,18 @@ enum TeXMathEditing {
                     comments.append(range)
                 }
                 return
+            }
+
+            // Only resume after a complete structural token with no open context.
+            defer {
+                let end = NSMaxRange(range)
+                if checkpoint != nil, end - lastCheckpoint >= 2048, end < caret,
+                   delimiter == nil, literalEnd == nil, textGroupDepth == 0,
+                   closesMath || comment || token == "}" || (environment != nil && !beginsEnvironment) {
+                    if added.count < 256 { added.append(end) }
+                    else { added[255] = end }
+                    lastCheckpoint = end
+                }
             }
 
             if let active = literalEnd {
@@ -267,6 +321,7 @@ enum TeXMathEditing {
                 }
             }
         }
+        if !Task.isCancelled { checkpoint?.record(added, preview: preview) }
         guard !Task.isCancelled, !excluded, literalEnd == nil, textGroupDepth == 0,
               let delimiter, delimiter.start <= caret else { return nil }
         if !preview { return Formula(start: delimiter.start, source: "", display: delimiter.display) }

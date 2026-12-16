@@ -19,6 +19,9 @@ struct MarkdownWorkspace: View {
     @AppStorage("editor.language") private var language = "Automatic"
     @AppStorage(EditorDictionary.preference) private var dictionary = ""
     @StateObject private var preview = MarkdownPreviewModel()
+    @State private var documentFocused = false
+    @State private var previewRefresh: UUID?
+    @State private var completedPreviewRefresh: UUID?
     @AppStorage("editor.showExternalEdits") private var showExternalEdits = false
     @AppStorage("editor.focusMode") private var focusMode = false
     @AppStorage("markdown.livePreview") private var livePreview = true
@@ -47,12 +50,21 @@ struct MarkdownWorkspace: View {
         let url: URL
         let visible: Bool
         let live: Bool
+        let outline: Bool
+        let refresh: UUID?
+    }
+    private var previewRequest: PreviewRequest? {
+        guard workspaceForeground else { return nil }
+        return PreviewRequest(source: source, url: previewURL, visible: presentation.mode != .edit,
+                              live: livePreview, outline: presentation.outline, refresh: previewRefresh)
     }
     private var editorView: some View { MarkdownEditor(source: $source, controller: editor, size: min(32, max(11, fontSize)), serif: serif, documentID: fileURL?.path, completionFile: fileURL, externalRanges: session?.externalEdits ?? [], showExternalEdits: showExternalEdits, writingReview: writing) }
     private var previewView: some View { MarkdownPreview(source: source, scale: zoom.scale, wide: zoom.wide, fileURL: fileURL, serif: serif, model: preview) }
     var body: some View {
         VStack(spacing: 0) {
             ViewThatFits(in: .horizontal) { editorToolbar(compact: false); editorToolbar(compact: true) }
+                .frame(maxWidth: .infinity)
+                .background { WorkspaceFocusBar(focused: workspaceForeground && documentFocused) }
             ReaderSplit(sizing: .outline, isPresented: presentation.outline, animatesResizing: false, minimum: 180, maximum: 300, minimumContent: 580, label: "outline", revealToken: presentation.paneReset.uuidString, paneSurface: RemileStyle.sidebar,
                         contentSurface: presentation.mode == .read ? RemileStyle.background : lineNumbers ? RemileStyle.editorBar : RemileStyle.surface,
                         pane: {
@@ -69,6 +81,17 @@ struct MarkdownWorkspace: View {
                 ReaderThemeButton()
             }.font(RemileType.caption).foregroundStyle(.secondary).padding(.horizontal, 12).frame(height: 32).background(RemileStyle.editorBar)
         }
+        .background(WindowResponderObserver { responder in
+            let inEditor = presentation.mode != .read && responder.map { view in
+                editor.textView.map { source in
+                    view === source || source.enclosingScrollView.map { view.isDescendant(of: $0) } == true
+                } == true
+            } == true
+            let inPreview = presentation.mode != .edit && preview.html != nil
+                && responder.map { $0 === preview.web || $0.isDescendant(of: preview.web) } == true
+            let focused = inEditor || inPreview
+            if documentFocused != focused { documentFocused = focused }
+        })
         .focusedSceneValue(\.workspaceActions, workspaceForeground ? WorkspaceActions(ask: { presentation.ask.toggle() }, references: { presentation.references = true }, restorePanes: { presentation.paneReset = UUID() }, find: find, complete: presentation.mode == .read ? nil : { editor.complete() }) : nil)
         .sheet(isPresented: $presentation.references) {
             ReferencePicker(format: .markdown, insert: presentation.mode == .read ? nil : { record, _ in
@@ -84,10 +107,14 @@ struct MarkdownWorkspace: View {
             guard workspaceForeground else { writing.pauseChecking(); return }
             await writing.check(source, enabled: spellcheck, language: language, editor: editor)
         }
-        .task(id: workspaceForeground ? PreviewRequest(source: source, url: previewURL, visible: presentation.mode != .edit, live: livePreview) : nil) {
-            guard workspaceForeground else { return }
-            let includeHTML = presentation.mode != .edit && (livePreview || preview.html == nil)
-            await preview.render(source, url: previewURL, includeHTML: includeHTML)
+        .task(id: previewRequest) { [request = previewRequest] in
+            guard let request else { return }
+            let manualRefresh = request.refresh != completedPreviewRefresh
+            let includeHTML = manualRefresh || (request.visible && (request.live || preview.html == nil))
+            await preview.render(request.source, url: request.url, includeHTML: includeHTML, includeOutline: request.outline)
+            if manualRefresh, !Task.isCancelled, previewRefresh == request.refresh {
+                completedPreviewRefresh = request.refresh
+            }
         }
         .onChange(of: livePreview) { if livePreview, presentation.mode != .edit { preview.retryRemoteImages() } }
         .onDisappear { editor.suspend(); session?.editSource = nil; editor.writingReview = nil }
@@ -188,7 +215,7 @@ struct MarkdownWorkspace: View {
                     Button("Settings…") { presentation.settings = true }
                 } label: { SymbolIcon(systemName: "ellipsis") }.menuStyle(.borderlessButton).tint(RemileStyle.ink).fixedSize().remileHelp("Focus mode and Markdown settings").accessibilityLabel("Markdown options")
                 Button { render() } label: { SymbolIcon(systemName: "arrow.clockwise") }.accessibilityLabel("Refresh preview").remileHelp("Refresh preview").keyboardShortcut(.return, modifiers: [.command])
-            }.font(RemileType.control).buttonStyle(RemileToolStyle()).padding(.horizontal, 16).padding(.vertical, 6).background(RemileStyle.editorBar)
+            }.font(RemileType.control).buttonStyle(RemileToolStyle()).padding(.horizontal, 16).padding(.vertical, 6)
     }
     private var outlinePanel: some View {
         VStack(spacing: 0) {
@@ -237,7 +264,10 @@ struct MarkdownWorkspace: View {
         }.animation(reduceMotion ? nil : RemileMotion.navigation, value: presentation.mode)
     }
     private var previewURL: URL { fileURL ?? URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("Untitled.md") }
-    private func render() { preview.retryRemoteImages(); Task { @MainActor in await preview.render(source, url: previewURL) } }
+    private func render() {
+        preview.retryRemoteImages()
+        previewRefresh = UUID()
+    }
     private func exportPDF() {
         guard !presentation.printing else { return }
         let panel = NSSavePanel(); panel.allowedContentTypes = [.pdf]; panel.nameFieldStringValue = (fileURL?.deletingPathExtension().lastPathComponent ?? "Untitled") + ".pdf"

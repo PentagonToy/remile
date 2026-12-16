@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import os
 
 enum AssistantResponseDetail: String, CaseIterable {
     case low = "Low", mid = "Mid", high = "High"
@@ -85,7 +86,7 @@ struct AssistantReply {
     }
 }
 
-struct AssistantTurn: Identifiable, Codable {
+struct AssistantTurn: Identifiable, Codable, Sendable {
     var id = UUID()
     var createdAt = Date()
     let question: String
@@ -103,6 +104,7 @@ final class DocumentAssistant: ObservableObject {
     @Published private(set) var answer = ""
     @Published private(set) var sources: [AssistantEvidence] = []
     @Published private(set) var working = false
+    @Published private(set) var loadingHistory = false
     @Published private(set) var message: String?
     @Published private(set) var availability = ""
     @Published private(set) var stage = "Thinking…"
@@ -110,6 +112,8 @@ final class DocumentAssistant: ObservableObject {
     private var task: Task<Void, Never>?
     private var generation = UUID()
     private var historyKey: String?
+    private var historyRequest = UUID()
+    private var historyRevision: Int?
     private var historyObserver: AnyCancellable?
     private var engine = AssistantEngine.onDevice
     func useEngine(_ engine: AssistantEngine) { cancel(); self.engine = engine; checkAvailability() }
@@ -128,20 +132,40 @@ final class DocumentAssistant: ObservableObject {
     }
     func useHistory(_ key: String?) {
         guard key != historyKey else { return }
-        cancel(); historyKey = key; turns = []; answer = ""; sources = []; question = ""; restoreHistory()
+        cancel(); historyKey = key; turns = []; answer = ""; sources = []; question = ""; message = nil; restoreHistory()
     }
     private func restoreHistory() {
+        let request = UUID()
+        historyRequest = request
+        historyRevision = nil
+        loadingHistory = historyKey != nil
         guard let historyKey else { return }
-        do {
-            turns = try AssistantHistory.load()[historyKey] ?? []
-            for index in turns.indices where turns[index].answer.isEmpty && turns[index].status == nil { turns[index].status = "Stopped" }
-            answer = turns.last?.answer ?? ""; sources = turns.last?.sources ?? []
-        } catch { message = "Unable to read Ask history." }
+        AssistantHistory.restore(key: historyKey) { [weak self] result in
+            guard let self, self.historyRequest == request else { return }
+            self.loadingHistory = false
+            switch result {
+            case .success(let history):
+                self.historyRevision = history.revision
+                self.turns = history.turns.map { turn in
+                    guard turn.answer.isEmpty, turn.status == nil else { return turn }
+                    var stopped = turn
+                    stopped.status = "Stopped"
+                    return stopped
+                }
+                self.answer = self.turns.last?.answer ?? ""
+                self.sources = self.turns.last?.sources ?? []
+            case .failure:
+                self.message = "Unable to read Ask history."
+            }
+        }
     }
     private func saveHistory() {
-        guard let historyKey else { return }
-        do { try AssistantHistory.save(turns, key: historyKey) }
-        catch { message = "Unable to save Ask history." }
+        guard let historyKey, let historyRevision else { return }
+        let request = historyRequest
+        AssistantHistory.persist(turns, key: historyKey, revision: historyRevision) { [weak self] result in
+            guard let self, self.historyRequest == request, case .failure = result else { return }
+            self.message = "Unable to save Ask history."
+        }
     }
     @discardableResult func checkAvailability() -> Bool {
         let retained = AssistantHistory.retained(["current": turns], days: AssistantHistoryRetention.current.rawValue)["current"] ?? []
@@ -154,7 +178,12 @@ final class DocumentAssistant: ObservableObject {
         if working, let last = turns.indices.last { turns[last].status = "Stopped" }
         task?.cancel(); task = nil; generation = UUID(); working = false; progress = nil; if persist && wasWorking { saveHistory() }
     }
-    func clear() { cancel(); turns = []; answer = ""; sources = []; message = nil; question = ""; saveHistory() }
+    func clear() {
+        guard !loadingHistory else { question = ""; return }
+        cancel(persist: false)
+        turns = []; answer = ""; sources = []; message = nil; question = ""
+        saveHistory()
+    }
     func reportProgress(_ fraction: Double) {
         guard working, !Task.isCancelled else { return }
         progress = min(1, max(0, fraction))
@@ -172,7 +201,7 @@ final class DocumentAssistant: ObservableObject {
         ask(topic: topic, detail: detail) { _ in passages }
     }
     func ask(topic: String, detail: AssistantResponseDetail = .current(), retrieve: @escaping @MainActor (String) async throws -> [AssistantPassage]) {
-        guard !working, checkAvailability() else { return }
+        guard !working, !loadingHistory, checkAvailability() else { return }
         let draft = question.trimmingCharacters(in: .whitespacesAndNewlines)
         let submitted = AssistantEvidence.bounded(draft.isEmpty ? "Summarize \(topic.isEmpty ? "this document" : topic)." : draft, bytes: engine.expandedContext ? 8000 : 500)
         let history = recentConversation
@@ -266,6 +295,38 @@ enum AssistantHistoryRetention: Int, CaseIterable {
 /// User conversation history only. Unrelated to the document search index or model caches.
 enum AssistantHistory {
     static let changed = Notification.Name("Remile.AskHistoryChanged")
+    private static let queue = DispatchQueue(label: "remile.ask-history", qos: .utility)
+    // Whole-history clears invalidate snapshots already held by open Ask panels.
+    private static let revision = OSAllocatedUnfairLock(initialState: 0)
+
+    @MainActor private static func enqueue<Value: Sendable>(
+        _ operation: @escaping @Sendable () throws -> Value,
+        completion: @escaping @MainActor (Result<Value, Error>) -> Void
+    ) {
+        queue.async {
+            let result = Result(catching: operation)
+            DispatchQueue.main.async { completion(result) }
+        }
+    }
+
+    @MainActor static func restore(key: String, from location: URL = url,
+                                   completion: @escaping @MainActor (Result<(turns: [AssistantTurn], revision: Int), Error>) -> Void) {
+        enqueue({
+            let turns = try load(from: location)[key] ?? []
+            return (turns, revision.withLock { $0 })
+        }, completion: completion)
+    }
+
+    @MainActor static func persist(_ turns: [AssistantTurn], key: String, revision expectedRevision: Int, to location: URL = url,
+                                   completion: @escaping @MainActor (Result<Void, Error>) -> Void) {
+        enqueue({
+            guard revision.withLock({ $0 }) == expectedRevision else { return }
+            try save(turns, key: key, to: location)
+        }, completion: completion)
+    }
+
+    static func finishPendingOperations() { queue.sync {} }
+
     static var url: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("local.remile.app/Ask/history.json")
@@ -275,9 +336,13 @@ enum AssistantHistory {
         let cutoff = now.addingTimeInterval(-Double(days) * 86400)
         return conversations.mapValues { $0.filter { $0.createdAt >= cutoff } }.filter { !$0.value.isEmpty }
     }
-    static func load(from location: URL = url, days: Int = AssistantHistoryRetention.current.rawValue) throws -> [String: [AssistantTurn]] {
+    private static func read(from location: URL) throws -> [String: [AssistantTurn]] {
         guard FileManager.default.fileExists(atPath: location.path) else { return [:] }
-        let original = try JSONDecoder().decode([String: [AssistantTurn]].self, from: Data(contentsOf: location))
+        return try JSONDecoder().decode([String: [AssistantTurn]].self, from: Data(contentsOf: location))
+    }
+
+    static func load(from location: URL = url, days: Int = AssistantHistoryRetention.current.rawValue) throws -> [String: [AssistantTurn]] {
+        let original = try read(from: location)
         let result = retained(original, days: days)
         if result.values.reduce(0, { $0 + $1.count }) != original.values.reduce(0, { $0 + $1.count }) { try write(result, to: location) }
         return result
@@ -288,17 +353,24 @@ enum AssistantHistory {
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: location.path)
     }
     static func save(_ turns: [AssistantTurn], key: String, to location: URL = url) throws {
-        var conversations = try load(from: location)
+        var conversations = try read(from: location)
         conversations[key] = turns.isEmpty ? nil : turns
         try write(retained(conversations, days: AssistantHistoryRetention.current.rawValue), to: location)
     }
-    @MainActor static func clearAll() throws {
-        try write([:], to: url)
-        NotificationCenter.default.post(name: changed, object: true)
+    @MainActor static func clearAll(at location: URL = url, completion: @escaping @MainActor (Result<Void, Error>) -> Void) {
+        enqueue({
+            try write([:], to: location)
+            revision.withLock { $0 += 1 }
+        }) { result in
+            if case .success = result, location == url { NotificationCenter.default.post(name: changed, object: true) }
+            completion(result)
+        }
     }
-    @MainActor static func applyRetention() throws {
-        _ = try load()
-        NotificationCenter.default.post(name: changed, object: nil)
+    @MainActor static func applyRetention(completion: @escaping @MainActor (Result<Void, Error>) -> Void) {
+        enqueue({ _ = try load() }) { result in
+            if case .success = result { NotificationCenter.default.post(name: changed, object: nil) }
+            completion(result)
+        }
     }
 }
 

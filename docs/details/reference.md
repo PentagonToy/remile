@@ -140,7 +140,7 @@ Right-click a citation and choose View reference source to inspect metadata and 
 
 Select text on a PDF page and choose Save selected passage to retain its reference ID, PDF hash, page, text range and extracted text. Selecting the passage returns to its source. A missing or changed attachment cannot serve as verified evidence. Saving does not insert manuscript text or assess whether it supports a claim.
 
-In Search, **Save reference** beside the PDF title collects the PDF into a selected Reference library. The original file and search position are retained. A unique matching record is reused. Resolve ambiguous duplicates before collecting again.
+In Search, **Save reference** beside the PDF title collects the PDF into a selected Reference library. The original file and search position are retained. Search uses the same automatic metadata lookup as PDF import when online. Offline, it uses metadata from the PDF. A unique matching record is reused. Resolve ambiguous duplicates before collecting again.
 
 ## CLI
 

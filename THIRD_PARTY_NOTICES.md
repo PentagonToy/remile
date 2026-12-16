@@ -17,7 +17,7 @@ Release 0.2.2 includes `overleaf-mark.svg`, whose paths match the inspected `ove
 
 ## Platform components and external tools
 
-The app uses macOS frameworks and system libraries, including AppKit, SwiftUI, PDFKit, WebKit, Vision, Foundation Models, SQLite and zlib. `Package.swift` declares no external Swift package dependencies. System frameworks and [SF Symbols](https://developer.apple.com/sf-symbols/) remain subject to Apple’s applicable terms. remile. does not relicense or redistribute the macOS SDK or an SF Symbols font.
+The app uses macOS frameworks and system libraries, including AppKit, SwiftUI, PDFKit, WebKit, Vision, Foundation Models, SQLite and zlib. The app bundles [Sparkle 2](https://sparkle-project.org/) for in-app updates. Its upstream licence and third-party notices are copied into the app as `Sparkle.txt`. System frameworks and [SF Symbols](https://developer.apple.com/sf-symbols/) remain subject to Apple’s applicable terms. remile. does not relicense or redistribute the macOS SDK or an SF Symbols font.
 
 The Apple Intelligence indicator uses the operating system’s `apple.intelligence` SF Symbol through SwiftUI, rather than a bundled Apple logo file. Its SF Symbols usage restriction permits referring to Apple Intelligence and prohibits modifying the symbol. remile uses it for the Foundation Models provider and on-device fallback, not as its app icon or brand. Apple Intelligence is a trademark of Apple Inc. [Xcode and Apple SDKs Agreement, section 2.10](https://www.apple.com/legal/sla/docs/xcode.pdf) and [SF Symbols guidance](https://developer.apple.com/design/human-interface-guidelines/sf-symbols) apply. Native rendering options do not grant broader branding or marketing rights.
 

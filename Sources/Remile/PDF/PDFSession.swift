@@ -147,6 +147,7 @@ final class PDFSession: NSObject, ObservableObject {
     private var restoredReadingPosition = false
     private var restoringReadingPosition = false
     private var pendingReadingPosition: PDFReadingPosition.Marker?
+    private var readingPositionSave: Task<Void, Never>?
 
     private func visiblePage(in view: PDFView) -> PDFPage? {
         let clip = view.documentView?.enclosingScrollView?.contentView
@@ -163,9 +164,23 @@ final class PDFSession: NSObject, ObservableObject {
         return .init(page: index, x: point.x, y: point.y, updated: Date())
     }
     func persistReadingPosition() {
+        readingPositionSave?.cancel()
+        readingPositionSave = nil
         guard restoredReadingPosition, !restoringReadingPosition, pendingReadingPosition == nil,
               let url = readingURL, let position = currentReadingPosition() else { return }
         PDFReadingPosition.save(position, for: url)
+    }
+
+    private func scheduleReadingPositionSave() {
+        guard let url = readingURL, restoredReadingPosition, !restoringReadingPosition,
+              pendingReadingPosition == nil else { return }
+        readingPositionSave?.cancel()
+        readingPositionSave = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(300)); try Task.checkCancellation() } catch { return }
+            guard let self else { return }
+            self.readingPositionSave = nil
+            if self.readingURL == url { self.persistReadingPosition() }
+        }
     }
 
     func restoreReadingPosition() {
@@ -219,7 +234,7 @@ final class PDFSession: NSObject, ObservableObject {
     private var commentsLoaded = false
     private var searchDelegate: SearchDelegate?
 
-    func load(_ data: Data) {
+    func load(_ data: Data, validatedDocument: PDFDocument? = nil) {
         guard inputData != data else { return }
         stop()
         undoManager?.removeAllActions(withTarget: self)
@@ -227,11 +242,11 @@ final class PDFSession: NSObject, ObservableObject {
         restoredReadingPosition = false
         pendingReadingPosition = nil
         libraryDestination = nil
-        document = PDFDocument(data: data)
+        document = validatedDocument ?? PDFDocument(data: data)
         installNoteRenderer(in: document)
         observeFormEdits()
-        openedWithSignature = document.map(PDFEditing.hasDigitalSignature) ?? false
         protection.configure(document)
+        openedWithSignature = protection.requiresConsent
         pageRevision = UUID(); showsOverview = false
         selectedOverviewPages = Set(document?.page(at: 0).map { [ObjectIdentifier($0)] } ?? [])
         currentPage = (document?.pageCount ?? 0) > 0 ? 1 : 0
@@ -264,12 +279,12 @@ final class PDFSession: NSObject, ObservableObject {
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: .PDFViewPageChanged, object: view, queue: .main) { [weak self, weak view] _ in
             Task { @MainActor [weak self, weak view] in
-                guard let self, let view, let page = self.visiblePage(in: view), let document = self.document,
+                guard let self, let view, self.view === view, let page = self.visiblePage(in: view), let document = self.document,
                       view.document === document, page.document === document else { return }
                 let index = document.index(for: page)
                 guard index != NSNotFound else { return }
                 if self.currentPage != index + 1 { self.currentPage = index + 1 }
-                self.persistReadingPosition()
+                self.scheduleReadingPositionSave()
             }
         })
         observers.append(center.addObserver(forName: .PDFViewSelectionChanged, object: view, queue: .main) { [weak self, weak view] _ in
@@ -299,6 +314,7 @@ final class PDFSession: NSObject, ObservableObject {
 
     func detach(_ view: PDFView) {
         guard self.view === view else { return }
+        if readingPositionSave != nil { persistReadingPosition() }
         observers.forEach(NotificationCenter.default.removeObserver)
         observers.removeAll()
         self.view = nil
@@ -920,10 +936,10 @@ final class PDFSession: NSObject, ObservableObject {
         acceptEdit(bytes)
         return bytes
     }
-    func discardChanges(to data: Data) {
+    func discardChanges(to data: Data, validatedDocument: PDFDocument? = nil) {
         let position = currentReadingPosition()
         inputData = nil
-        load(data)
+        load(data, validatedDocument: validatedDocument)
         pendingReadingPosition = position
     }
 
@@ -963,6 +979,11 @@ final class PDFSession: NSObject, ObservableObject {
         return (index + 1, String(selected.prefix(3000)))
     }
 
+    func containsKeyboardResponder(_ responder: NSView?) -> Bool {
+        guard let responder, let view else { return false }
+        return responder === view || responder.isDescendant(of: view)
+    }
+
     private func focusReader() { if let view { view.window?.makeFirstResponder(view) } }
     func previousPage() { view?.goToPreviousPage(nil); focusReader() }
     func nextPage() { view?.goToNextPage(nil); focusReader() }
@@ -989,6 +1010,8 @@ final class PDFSession: NSObject, ObservableObject {
         }
     }
     func stop() {
+        readingPositionSave?.cancel()
+        readingPositionSave = nil
         generation = UUID()
         searchWork?.cancel()
         searchWork = nil
@@ -1001,6 +1024,7 @@ final class PDFSession: NSObject, ObservableObject {
         searching = false
     }
     deinit {
+        readingPositionSave?.cancel()
         searchWork?.cancel()
         commentTask?.cancel()
         document?.cancelFindString()

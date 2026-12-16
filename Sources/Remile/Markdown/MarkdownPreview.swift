@@ -36,7 +36,8 @@ final class MarkdownPreviewModel: NSObject, ObservableObject, WKNavigationDelega
     private var appliedCSS: String?
     private var appliedOffline: Bool?
     private var renderGeneration = UUID()
-    private var analysedSource: String?
+    private var countedSource: String?
+    private var outlinedSource: String?
     private var renderedSource: String?
     private var renderedURL: URL?
     private let remoteImages = MarkdownRemoteImages()
@@ -60,23 +61,24 @@ final class MarkdownPreviewModel: NSObject, ObservableObject, WKNavigationDelega
         web.navigationDelegate = self; web.setAccessibilityLabel("Markdown preview")
         return web
     }()
-    func render(_ source: String, url: URL, includeHTML: Bool = true) async {
+    func render(_ source: String, url: URL, includeHTML: Bool = true, includeOutline: Bool = true) async {
         let token = UUID(); renderGeneration = token
-        let analyse = analysedSource != source
+        let count = countedSource != source
         let renderHTML = includeHTML && (renderedSource != source || renderedURL != url || html == nil || message != nil)
-        guard analyse || renderHTML else { return }
+        let outline = (includeOutline || renderHTML) && outlinedSource != source
+        guard count || outline || renderHTML else { return }
         do { try await Task.sleep(for: .milliseconds(180)); try Task.checkCancellation() } catch { return }
         guard renderGeneration == token else { return }
         let emptyHTML = Self.emptyHTML
         let cachedSections = sections
         let worker = Task.detached(priority: .userInitiated) {
-            let sections = analyse ? SearchMarkdown.headings(source) : cachedSections
+            let sections = outline ? SearchMarkdown.headings(source) : nil
             try Task.checkCancellation()
-            let wordCount = analyse ? try Self.countWords(source) : nil
+            let wordCount = count ? try Self.countWords(source) : nil
             let html: Result<String, Error>? = renderHTML ? Result {
                 guard !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return emptyHTML }
                 var renderer = MarkdownHTML(baseURL: url, preview: true)
-                let anchors = Dictionary(uniqueKeysWithValues: sections.map { ($0.line, $0.number) })
+                let anchors = Dictionary(uniqueKeysWithValues: (sections ?? cachedSections).map { ($0.line, $0.number) })
                 return try renderer.document(source, anchors: anchors)
             } : nil
             try Task.checkCancellation()
@@ -86,9 +88,12 @@ final class MarkdownPreviewModel: NSObject, ObservableObject, WKNavigationDelega
             let result = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
             try Task.checkCancellation(); guard renderGeneration == token else { return }
             if let count = result.wordCount {
-                analysedSource = source
-                if sections != result.sections { sections = result.sections }
+                countedSource = source
                 if wordCount != count { wordCount = count }
+            }
+            if let headings = result.sections {
+                outlinedSource = source
+                if sections != headings { sections = headings }
             }
             if let output = try result.html?.get() {
                 renderedSource = source; renderedURL = url

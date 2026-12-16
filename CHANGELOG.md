@@ -1,13 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.3.2 — 16 December 2026
+
+- **Updates.** Check from the remile. menu or Settings. The direct macOS download can install a signed update from inside the app.
 
 - **Overleaf.** Reject a tracked suggestion and sync the result directly when it is the only change.
 - **Writing.** Get faster inline suggestions from Copilot or Apple Intelligence in Markdown, LaTeX, and Writer, including Writer text boxes and tables. Complete a word in the middle of a sentence or accept a short phrase one word at a time with Tab.
 - **Editing.** See spelling marks as you finish words and keep your place while editing with Find open. Remove unused references and acronyms from Writing Tools.
 - **Maths and citations.** Complete more maths commands in Markdown, LaTeX, and Overleaf, including `\textrm`, `\mathfrak`, and `\dfrac`. In LaTeX and Overleaf, pair delimiters automatically, preview equations in a fixed-size card, and find citations as you type.
-- **Search.** Find passages sooner and update the index with less repeated work. Library shows the document count and groups folder actions in one menu. See the page and match position in the preview, and open the PDF at that page.
-- **Reference.** See what Harbour imported from PDFs and BibTeX. Harbour recognises technical manuals and more book editions, and recovers metadata for older papers with publisher identifiers. Move through references with the arrow keys.
+- **Search.** Find passages sooner and update the index with less repeated work. Search inside a result PDF with Command-F, and open the document at its matching page.
+- **Reference.** Harbour reports what it imported from PDFs and BibTeX and recognises more manuals, editions, and older papers. Saving a reference from Search now uses the same metadata lookup as Harbour before generating a citation key. Permanently delete selected references from Trash while keeping shared PDFs.
+- **LaTeX export.** Export editable Word and Markdown text from LaTeX and Overleaf. Use the CLI to read rendered text or export selected PDF pages or an individual TeX source file.
+- **LaTeX navigation.** Browse collapsible outlines, create files inside folders and groups, and follow source-to-PDF jumps to the highlighted passage.
 - **PDF.** Form edits and page changes work more reliably when you save a PDF and reopen it in another editor.
 - **Workspace.** Resize panes along softer dividers, use slimmer scrollbars, and see which LaTeX or Overleaf pane has keyboard focus. Find recent work more easily in narrow windows and see refreshed lighthouse artwork on Home and in editor sidebars.
 

@@ -18,6 +18,51 @@ import PDFKit
         return try XCTUnwrap(PDFDocument(data: bytes as Data))
     }
 
+    func testSearchCannotEditAPDFOpenInEitherReader() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("source.pdf")
+        let alias = directory.appendingPathComponent("alias.pdf")
+        let data = try XCTUnwrap(try document().dataRepresentation())
+        try data.write(to: url)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: url)
+        let home = HomeModel()
+        let window = NSWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
+        let windows = RemileWindows.shared
+        windows.register(home, window: window)
+        defer { windows.remove(window) }
+
+        let model = SearchPDFModel()
+        model.show(LibraryHit(path: alias.path, folderID: "", page: 1, excerpt: "", score: 0))
+        for _ in 0..<100 where model.loading { try await Task.sleep(for: .milliseconds(10)) }
+        let page = try XCTUnwrap(model.document?.page(at: 0))
+        let selection = try XCTUnwrap(page.selection(for: NSRange(location: 0, length: 6)))
+        for reader in [home.reader, home.libraryReader] {
+            try reader.open(url, data: data, recordRecent: false)
+            model.highlight(selection: selection)
+            XCTAssertEqual(model.editMessage, "Close this PDF in the reader before editing here.")
+            XCTAssertFalse(model.saving)
+            XCTAssertTrue(reader.close())
+        }
+        XCTAssertEqual(try Data(contentsOf: url), data)
+    }
+
+    func testCoordinatedPDFReplacementKeepsTheNewerFileOnConflict() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("source.pdf")
+        let original = Data("original".utf8), changed = Data("external edits".utf8), next = Data("this edit".utf8)
+        try changed.write(to: url)
+        XCTAssertThrowsError(try PDFFileAccess.replace(url, with: next) { $0 == original }) {
+            XCTAssertTrue($0 is StorageFileAccess.SaveFailure)
+        }
+        XCTAssertEqual(try Data(contentsOf: url), changed)
+        try PDFHighlightStore.replace(url: url, expected: PDFHighlightStore.digest(changed), data: next)
+        XCTAssertEqual(try Data(contentsOf: url), next)
+    }
+
     func testPaletteSetsTheDefaultAndHighlightAppliesItToCapturedText() throws {
         let savedColour = UserDefaults.standard.object(forKey: HighlightColor.preference)
         defer { UserDefaults.standard.set(savedColour, forKey: HighlightColor.preference) }

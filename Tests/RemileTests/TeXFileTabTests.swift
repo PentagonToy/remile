@@ -129,7 +129,65 @@ import SwiftUI
         XCTAssertEqual(project.openFiles, ["main.tex", "Artwork/after.svg"])
     }
 
-    func testOutlineClickOpensFileAndShiftClickOnlyExtendsSelection() throws {
+    func testOutlineUpdatesEditedIncludesAndResolvesPreviouslyCachedPaths() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let chapter = root.appendingPathComponent("chapters")
+        try FileManager.default.createDirectory(at: chapter, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try "\\documentclass{article}\n\\input{chapters/one}\n\\section{End}\n".write(
+            to: root.appendingPathComponent("main.tex"), atomically: true, encoding: .utf8)
+        try "\\section{Chapter}\n\\input{detail}\n".write(to: chapter.appendingPathComponent("one.tex"), atomically: true, encoding: .utf8)
+        try #"\subsection{Nested}"#.write(to: chapter.appendingPathComponent("detail.tex"), atomically: true, encoding: .utf8)
+        try #"\subsection{Unlinked notes}"#.write(
+            to: root.appendingPathComponent("notes.tex"), atomically: true, encoding: .utf8)
+        let project = try TeXProject(root, historyEnabled: false)
+        defer { project.stop() }
+        XCTAssertEqual(project.outline.map(\.title), ["Chapter", "Nested", "End"])
+
+        func check(_ expected: [String]) async throws {
+            for _ in 0..<50 {
+                if project.outline.map(\.title) == expected { break }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertEqual(project.outline.map(\.title), expected)
+        }
+        project.selected = "chapters/one.tex"
+        try await check(["Chapter"])
+        project.selected = "notes.tex"
+        try await check(["Unlinked notes"])
+        project.selected = "main.tex"
+        try await check(["Chapter", "Nested", "End"])
+        project.updateBuffer("chapters/detail.tex", to: #"\subsection{Edited nested}"#)
+        try await check(["Chapter", "Edited nested", "End"])
+        project.updateBuffer("detail.tex", to: #"\subsection{Root detail}"#)
+        try await check(["Chapter", "Root detail", "End"])
+        project.updateBuffer("detail.tex", to: nil)
+        try await check(["Chapter", "Edited nested", "End"])
+        project.updateBuffer("chapters/one.tex", to: "\\section{Changed chapter}\n% \\input{detail}\n")
+        try await check(["Changed chapter", "End"])
+    }
+
+    func testOutlineCollapseKeepsSiblingsAndDistinctRepeatedHeadings() {
+        let source = #"""
+        \section{Methods}
+        \subsection{Setup}
+        \subsubsection{Inputs}
+        \subsection{Validation}
+        \section{Methods}
+        \subsection{Second setup}
+        """#
+        let headings = TeXOutlineItem.parse(source, file: "methods.tex")
+        let rows = TeXOutlineItem.rows(headings, collapsed: [])
+        XCTAssertEqual(rows.map(\.depth), [0, 1, 2, 1, 0, 1])
+        XCTAssertEqual(rows.map(\.hasChildren), [true, true, false, false, true, false])
+        let first = rows[0].id
+        let collapsed = TeXOutlineItem.rows(headings, collapsed: [first])
+        XCTAssertEqual(collapsed.map { $0.heading.title }, ["Methods", "Methods", "Second setup"])
+        let shifted = TeXOutlineItem.parse("\n" + source, file: "methods.tex")
+        XCTAssertEqual(TeXOutlineItem.rows(shifted, collapsed: [first]).map(\.id), collapsed.map(\.id))
+    }
+
+    func testOutlineSelectionAndFileContextMenu() throws {
         final class ClickedOutline: NSOutlineView {
             var rowToClick = -1
             override var clickedRow: Int { rowToClick }
@@ -174,6 +232,96 @@ import SwiftUI
         try click("main.tex", modifiers: .shift, extending: true)
         XCTAssertEqual(outline.selectedRowIndexes.count, 2)
         XCTAssertEqual(project.selected, "methods.tex")
+
+        project.collections = [.init(name: "Manuscript")]
+        coordinator.reload()
+        outline.rowToClick = try XCTUnwrap((0..<outline.numberOfRows).first {
+            (outline.item(atRow: $0) as? TeXFileTree.Node)?.file == "methods.tex"
+        })
+        let menu = NSMenu()
+        defer { coordinator.menuDidClose(menu) }
+        coordinator.menuNeedsUpdate(menu)
+        XCTAssertEqual(menu.items.map { $0.isSeparatorItem ? "|" : $0.title }, [
+            "Rename", "Copy path", "Download…", "|", "Set as main document", "|",
+            "Duplicate", "Move to collection", "|", "Move to Trash"
+        ])
+        let makeMain = try XCTUnwrap(menu.item(withTitle: "Set as main document"))
+        XCTAssertTrue(app.sendAction(try XCTUnwrap(makeMain.action), to: makeMain.target, from: makeMain))
+        XCTAssertEqual(project.main, "methods.tex")
+        coordinator.menuDidClose(menu)
+        coordinator.menuNeedsUpdate(menu)
+        XCTAssertEqual(menu.items.map { $0.isSeparatorItem ? "|" : $0.title }, [
+            "Rename", "Copy path", "Download…", "|", "Duplicate", "Move to collection"
+        ])
+    }
+
+    func testCollectionMenuCreatesAndOpensAGroupedProjectFile() async throws {
+        final class ClickedOutline: NSOutlineView {
+            var rowToClick = -1
+            override var clickedRow: Int { rowToClick }
+        }
+
+        let app = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: TeXCollections.location(root))
+        }
+        try "Main".write(to: root.appendingPathComponent("main.tex"), atomically: true, encoding: .utf8)
+        let project = try TeXProject(root, historyEnabled: false)
+        let group = TeXCollections.Group(name: "Figures")
+        project.collections = [group]
+        let outline = ClickedOutline()
+        let column = NSTableColumn(identifier: .init("files"))
+        outline.addTableColumn(column)
+        outline.outlineTableColumn = column
+        let coordinator = TeXFileTree.Coordinator(project, showCollections: true, filter: "")
+        outline.dataSource = coordinator
+        outline.delegate = coordinator
+        coordinator.outline = outline
+        coordinator.reload()
+        outline.rowToClick = try XCTUnwrap((0..<outline.numberOfRows).first {
+            (outline.item(atRow: $0) as? TeXFileTree.Node)?.group == group.id
+        })
+
+        let menu = NSMenu()
+        defer { coordinator.menuDidClose(menu) }
+        coordinator.menuNeedsUpdate(menu)
+        let newFile = try XCTUnwrap(menu.item(withTitle: "New file"))
+        XCTAssertTrue(app.sendAction(try XCTUnwrap(newFile.action), to: newFile.target, from: newFile))
+        for _ in 0..<50 where project.newItemDraft == nil { try await Task.sleep(for: .milliseconds(5)) }
+        guard case .file("", group.id)? = project.newItemDraft?.kind else {
+            return XCTFail("The create-file action should retain its collection.")
+        }
+        XCTAssertFalse(project.finishNewItem("main.tex"))
+        XCTAssertTrue(project.finishNewItem("caption.tex"))
+        XCTAssertEqual(project.selected, "caption.tex")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("caption.tex").path))
+        XCTAssertEqual(TeXCollections.read(root).first?.paths, ["caption.tex"])
+    }
+
+    func testNewFileDraftAppearsInsideItsFolderOrCollection() {
+        let files = ["main.tex", "sections/methods.tex"]
+        let group = TeXCollections.Group(name: "Figures")
+        let folderDraft = TeXProject.NewItemDraft(kind: .file("sections", collection: nil))
+        let folderRoots = TeXFileTree.Coordinator.makeRoots(files: files, folders: [], collections: [],
+                                                          filter: "methods", creation: folderDraft)
+        XCTAssertEqual(folderRoots.first?.file, "sections")
+        XCTAssertEqual(folderRoots.first?.children.first?.creation?.id, folderDraft.id)
+        XCTAssertEqual(folderRoots.first?.children.last?.file, "sections/methods.tex")
+
+        let groupDraft = TeXProject.NewItemDraft(kind: .file("", collection: group.id))
+        let groupRoots = TeXFileTree.Coordinator.makeRoots(files: files, folders: [], collections: [group],
+                                                         filter: "methods", creation: groupDraft)
+        XCTAssertEqual(groupRoots.first?.group, group.id)
+        XCTAssertEqual(groupRoots.first?.children.first?.creation?.id, groupDraft.id)
+        XCTAssertTrue(groupRoots.allSatisfy { $0.creation == nil })
+
+        let rootDraft = TeXProject.NewItemDraft(kind: .file("", collection: nil))
+        let roots = TeXFileTree.Coordinator.makeRoots(files: files, folders: [], collections: [],
+                                                    filter: "", creation: rootDraft)
+        XCTAssertEqual(roots.first?.creation?.id, rootDraft.id)
     }
 
     @MainActor func testFileFilterKeepsAncestorsAndCollectionMembership() {

@@ -1,4 +1,5 @@
 import Foundation
+import PDFKit
 
 /// A per-user file mailbox. Operations are fixed; no arbitrary commands are evaluated.
 enum EditorBridge {
@@ -13,6 +14,7 @@ enum EditorBridge {
         var name: String?
         var output: String?
         var kind: String?
+        var pages: String?
         var apply: Bool?
         var scratch: Bool?
         var submissionCheck: Bool?
@@ -197,6 +199,34 @@ enum EditorBridge {
                 return ["ok": true, "engine": response.phrases.isEmpty ? "B0" : "B-guided", "expansionPhrases": response.phrases, "searchScope": includeBibliography ? "all-text" : "main-text", "offset": offset, "hasMore": response.hasMore, "nextOffset": response.hasMore ? offset + 200 as Any : NSNull(), "hits": response.hits.map { hit in
                     ["path": hit.path, "page": hit.page, "excerpt": hit.excerpt, "score": hit.score, "matchQuery": hit.matchQuery ?? query] as [String: Any]
                 }]
+            } catch { return ["ok": false, "error": error.localizedDescription] }
+        }
+        if request.operation == "rendered-export" {
+            do {
+                guard let format = request.kind.flatMap(TeXRenderedExport.Format.init(rawValue:)) else {
+                    throw TeXRenderedExport.Failure("Choose text, markdown or docx.")
+                }
+                let destination = try TeXRenderedExport.destination(request.output, format: format, outside: project?.root)
+                let document: PDFDocument
+                if let project, let file = request.file {
+                    let root = project.root, main = project.main, buffers = project.buffers, configuration = TeXConfiguration.current
+                    let data = try await Task.detached(priority: .utility) {
+                        try TeXRenderedExport.renderProject(root: root, main: main, file: file, buffers: buffers, configuration: configuration)
+                    }.value
+                    guard let rendered = PDFDocument(data: data) else { throw TeXRenderedExport.Failure("Could not read the compiled PDF.") }
+                    document = rendered
+                } else if let project {
+                    guard project.outputCurrent, let current = project.pdf else {
+                        throw TeXRenderedExport.Failure("Compile the current source before exporting rendered text.")
+                    }
+                    document = current
+                } else {
+                    guard request.file == nil, let current = reader.pdfSession?.document else {
+                        throw TeXRenderedExport.Failure("Open LaTeX, Overleaf or a PDF before exporting rendered text.")
+                    }
+                    document = current
+                }
+                return try TeXRenderedExport.response(document, pages: request.pages, format: format, output: destination)
             } catch { return ["ok": false, "error": error.localizedDescription] }
         }
         if request.operation == "pdf-read" {

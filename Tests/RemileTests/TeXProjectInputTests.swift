@@ -412,6 +412,31 @@ final class TeXProjectInputTests: XCTestCase {
         XCTAssertEqual(view.string, #"\ce"#, "Escape cancels an acceptance that has not resolved")
     }
 
+    func testCitationShortlistPreservesContextAndKeyPriority() {
+        let project = ReferenceCitationIndex([
+            ReferenceRecord(key: "Galaxy", fields: ["title": "Observations of distant galaxies"]),
+        ])
+        let library = ReferenceCitationIndex([
+            ReferenceRecord(key: "Combustion", fields: [
+                "title": "Machine learning for turbulent combustion",
+                "abstract": "Machine learning and turbulent combustion models.",
+            ]),
+            ReferenceRecord(key: "GalaxySurvey", fields: ["title": "A survey of distant galaxies"]),
+        ])
+        let context = "Recent research uses machine learning in turbulent combustion"
+        func keys(_ query: String, limit: Int, context: String, excluding: Set<String> = []) -> [String] {
+            ReferenceCitationCompletion.suggestions(query: query, project: project, library: library,
+                                                    limit: limit, context: context, excluding: excluding)
+                .map { $0.record.citationKey }
+        }
+        let ranked = keys("", limit: 3, context: context)
+        XCTAssertEqual(ranked, ["Combustion", "Galaxy", "GalaxySurvey"])
+        XCTAssertEqual(keys("", limit: 1, context: context), Array(ranked.prefix(1)))
+        XCTAssertEqual(keys("Galaxy", limit: 1, context: context), ["Galaxy"])
+        XCTAssertEqual(keys("", limit: 1, context: ""), ["Galaxy"])
+        XCTAssertEqual(keys("", limit: 1, context: context, excluding: ["Combustion"]), ["Galaxy"])
+    }
+
     @MainActor func testCitationCompletionInsertsASeparatorWhenTypingAnotherKey() async throws {
         _ = NSApplication.shared
         let editor = MarkdownEditorController()

@@ -36,9 +36,9 @@ Choose LaTeX on Home to open an untitled draft. Save asks for a project folder. 
 
 Open a project folder, choose its main document and compile with a local TeX installation. LaTeX settings select the engine, binary directory, editor theme and history interval. Settings → Advanced → LaTeX sets a shared compilation limit of 90, 180, 300 or 600 seconds. The default is 180 seconds.
 
-The project navigator has three views. **Files** shows folders on disk. **Groups** groups files while keeping their source paths. **Outline** follows headings through literal input, include and subfile links. Click a file or press Return on a selected file to open it. Filter by name or path, and use Cmd or Shift to select multiple files.
+The project navigator has three views. **Files** shows folders on disk. **Groups** groups files while keeping their source paths. **Outline** shows headings for the open file. In the main document it follows literal input, include and subfile links across the project. Click a file or press Return on a selected file to open it. Filter by name or path, and use Cmd or Shift to select multiple files.
 
-The + menu creates files, folders and collections. New and imported files can use any extension. Use **Rename** in the context menu to edit the item in its row, or double-click the project title to rename the project. The file menu also offers **Copy relative path**, **Reveal in Finder**, **Duplicate** and **Move to Trash**.
+The + menu creates files, folders and collections. New and imported files can use any extension. Use **Rename** in the context menu to edit the item in its row, or double-click the project title to rename the project. The file menu also offers **Copy path**, **Download…**, **Duplicate**, **Move to collection** and **Move to Trash**. Choose **Set as main document** on another TeX file to change the file remile compiles.
 
 The bounded title box centres names that fit and keeps the beginning of long names visible. Selecting a PDF, EPS or image asset opens a preview beside the compiled document. EPS previews and pdfLaTeX conversion require `epstopdf` and supporting tools. SyncTeX links source and PDF locations. Cmd+/ toggles comments. Tab and Shift+Tab adjust indentation.
 
