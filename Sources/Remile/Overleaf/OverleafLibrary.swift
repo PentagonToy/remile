@@ -277,10 +277,15 @@ import Network
         }
         adding = add; if add { presented = true } else { presented = false; browsing = true }; error = nil }
     @discardableResult func moveProject(_ id: UUID, before target: UUID?) -> Bool {
-        guard id != target, let project = projects.first(where: { $0.id == id }), target == nil || projects.contains(where: { $0.id == target }) else { return false }
-        var updated = projects.filter { $0.id != id }
+        moveProjects([id], before: target)
+    }
+    @discardableResult func moveProjects(_ ids: Set<UUID>, before target: UUID?) -> Bool {
+        let moving = projects.filter { ids.contains($0.id) }
+        guard !moving.isEmpty, moving.count == ids.count,
+              target.map({ id in !ids.contains(id) && projects.contains(where: { $0.id == id }) }) ?? true else { return false }
+        var updated = projects.filter { !ids.contains($0.id) }
         let index = target.flatMap { target in updated.firstIndex { $0.id == target } } ?? updated.count
-        updated.insert(project, at: index)
+        updated.insert(contentsOf: moving, at: index)
         do { try persist(updated); return true } catch { self.error = error.localizedDescription; return false }
     }
     func isFreeLimited(_ project: OverleafConnection) -> Bool {
@@ -633,6 +638,35 @@ import Network
         if let stage = review?.stage { try? FileManager.default.removeItem(at: stage) }
         review = nil
     }
+    func applyVersion(_ version: OverleafGit.ReviewVersion, path: String, reload: (URL) -> Void) async {
+        guard let review, !busy, !liveOwned.contains(review.connection.id), !offlineMode else { return }
+        guard allowsGit(review.connection) else { error = Self.premiumHint; return }
+        busy = true; syncRevision += 1; error = nil
+        defer { busy = false }
+        var applied = false
+        do {
+            let writer = try writerLease(review.connection)
+            defer { withExtendedLifetime(writer) {} }
+            try await Task.detached { try OverleafGit.applyVersion(version, path: path, in: review) }.value
+            applied = true
+            if version == .overleaf { reload(review.root) }
+            let reviews = review.stage.deletingLastPathComponent()
+            let updated = try await Task.detached {
+                try OverleafGit.prepare(review.connection, root: review.root, reviewRoot: reviews, transport: review.transport)
+            }.value
+            try? FileManager.default.removeItem(at: review.stage)
+            self.review = updated
+            statuses[review.connection.id] = updated.changes.contains(where: \.conflict) ? .conflict : .changes
+        } catch {
+            if applied {
+                self.error = "The file was updated. Check again to refresh the comparison."
+            } else {
+                self.error = error.localizedDescription
+            }
+            dismissReview()
+        }
+    }
+
     func finish(choices: [String: Bool], publish: Bool, reload: @escaping (URL) -> Void) async {
         guard let review, !busy, !liveOwned.contains(review.connection.id), !offlineMode else { return }
         guard allowsGit(review.connection) else { error = Self.premiumHint; return }

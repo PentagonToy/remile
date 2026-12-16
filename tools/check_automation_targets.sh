@@ -3,7 +3,6 @@ set -eu
 project_directory="${0:A:h:h}"
 check_directory="${1:?Provide an external output directory}"
 mkdir -p "$check_directory/module-cache"
-"${REMILE_CHECK_PYTHON:-python3}" "$project_directory/Tests/OverleafFreeChecks/fixtures.py" "$check_directory/fixtures"
 "${REMILE_CHECK_PYTHON:-python3}" "$project_directory/Tests/AutomationTargetChecks/fixtures.py" "$check_directory/fixtures"
 source_paths=("$project_directory"/Sources/Remile/**/*.swift(.N))
 source_paths=("${(@)source_paths:#*/App/RemileApp.swift}")

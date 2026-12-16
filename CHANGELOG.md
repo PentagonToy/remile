@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Overleaf.** Select several projects and drag them to another tag. In Compare changes, choose This Mac or Overleaf to apply that version of a file, or preview the combined changes before applying them.
+
 ## 0.3.2 — 16 December 2026
 
 - **Updates.** Check from the remile. menu or Settings. The direct macOS download can install a signed update from inside the app.

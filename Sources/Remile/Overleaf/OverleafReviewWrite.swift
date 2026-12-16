@@ -113,11 +113,23 @@ import WebKit
         }
     }
 
-    static func transferTags(projectID: String, profile: UUID, destination: String, removing source: String?) async throws {
+    static func transferTags(projectIDs: [String], profile: UUID, destination: String, removing source: String?,
+                             progress: (Int) -> Void) async throws {
         try await withDashboard(profile) { writer in
-            try await applyTagTransfer(projectID: projectID, destination: destination, removing: source) { tagID, change in
+            try await applyTagTransfers(projectIDs: projectIDs, destination: destination, removing: source, progress: progress) { tagID, change in
                 try await writer.writeTag(tagID, change: change)
             }
+        }
+    }
+
+    static func applyTagTransfers(
+        projectIDs: [String], destination: String, removing source: String?, progress: (Int) -> Void,
+        write: (String, TagChange) async throws -> Void
+    ) async throws {
+        guard projectIDs.allSatisfy(id) else { throw OverleafGit.Failure("Invalid Overleaf project.") }
+        for (index, projectID) in projectIDs.enumerated() {
+            try await applyTagTransfer(projectID: projectID, destination: destination, removing: source, write: write)
+            progress(index + 1)
         }
     }
 

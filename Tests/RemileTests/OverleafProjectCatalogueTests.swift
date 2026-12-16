@@ -12,19 +12,52 @@ final class OverleafProjectCatalogueTests: XCTestCase {
         XCTAssertEqual(OverleafLibraryWorkspace.cardColumns(width: 160, minimum: 270, spacing: 14).count, 1)
     }
 
-    func testProjectDragDistinguishesMovesFromAdds() {
+    func testProjectSelectionExtendsRangesAndDragsOnlyVisibleSelectedCards() {
+        var selection = OverleafLibraryWorkspace.ProjectSelection()
+        let visible = ["A", "B", "C", "D", "E"]
+        selection.select("A", among: visible)
+        selection.select("C", among: visible, extending: true)
+        XCTAssertEqual(selection.dragIDs(startingAt: "C", among: visible), ["A", "C"])
+        XCTAssertEqual(selection.dragIDs(startingAt: "D", among: visible), ["D"])
+        selection.select("E", among: visible, extending: true, range: true)
+        XCTAssertEqual(selection.ids, ["A", "C", "D", "E"])
+        selection.select("C", among: visible, extending: true)
+        XCTAssertEqual(selection.ids, ["A", "D", "E"])
+        selection.keepVisible(["B", "D", "E"])
+        XCTAssertEqual(selection.anchor, "D")
+        XCTAssertEqual(selection.ids, ["D", "E"])
+        selection.selectAll(visible)
+        XCTAssertEqual(selection.dragIDs(startingAt: "C", among: visible), visible)
+    }
+
+    func testProjectDragDistinguishesMovesFromAdds() throws {
         let account = UUID()
-        let projectID = String(repeating: "a", count: 24)
-        let move = OverleafLibraryWorkspace.ProjectDrag(profile: account, projectID: projectID, sourceTag: "A")
-        XCTAssertTrue(move.canDrop(into: "B", on: account, tags: ["A"]))
-        XCTAssertTrue(move.canDrop(into: "B", on: account, tags: ["A", "B"]))
-        XCTAssertFalse(move.canDrop(into: "A", on: account, tags: ["A"]))
-        XCTAssertFalse(move.canDrop(into: "B", on: account, tags: ["B"]))
-        XCTAssertFalse(move.canDrop(into: "B", on: UUID(), tags: ["A"]))
-        let add = OverleafLibraryWorkspace.ProjectDrag(profile: account, projectID: projectID, sourceTag: nil)
-        XCTAssertTrue(add.canDrop(into: "B", on: account, tags: ["A"]))
-        XCTAssertFalse(add.canDrop(into: "B", on: account, tags: ["B"]))
-        XCTAssertFalse(add.canDrop(into: "B", on: account, tags: nil))
+        let move = OverleafLibraryWorkspace.ProjectDrag(profile: account, projectIDs: ["one", "two", "three", "unknown", "one"], sourceTag: "A")
+        let tags: [String: Set<String>] = ["one": ["A"], "two": ["A", "B"], "three": ["B"]]
+        let payload = try JSONDecoder().decode(OverleafLibraryWorkspace.ProjectDrag.self, from: JSONEncoder().encode(move))
+        XCTAssertEqual(payload.eligibleIDs(into: "B", on: account, projectTags: tags), ["one", "two"])
+        XCTAssertTrue(payload.eligibleIDs(into: "A", on: account, projectTags: tags).isEmpty)
+        XCTAssertTrue(payload.eligibleIDs(into: "B", on: UUID(), projectTags: tags).isEmpty)
+        let add = OverleafLibraryWorkspace.ProjectDrag(profile: account, projectIDs: move.projectIDs, sourceTag: nil)
+        XCTAssertEqual(add.eligibleIDs(into: "B", on: account, projectTags: tags), ["one"])
+    }
+
+    @MainActor func testBatchTagTransferReportsCompletedProjectsAndStopsAtAFailure() async throws {
+        let projects = ["a", "b", "c"].map { String(repeating: $0, count: 24) }
+        let source = String(repeating: "d", count: 24), destination = String(repeating: "e", count: 24)
+        var calls: [String] = []
+        var completed: [Int] = []
+        do {
+            try await OverleafReviewWrite.applyTagTransfers(projectIDs: projects, destination: destination, removing: source,
+                                                            progress: { completed.append($0) }) { tag, change in
+                calls.append(try change.route(tagID: tag).method)
+                if calls.count == 3 { throw OverleafWebClient.Failure.permission }
+            }
+            XCTFail("The failed transfer should be reported")
+        } catch {
+            XCTAssertEqual(calls, ["POST", "DELETE", "POST"])
+            XCTAssertEqual(completed, [1])
+        }
     }
 
     @MainActor func testPaletteMapsOverleafColorsAndValidatesColorEditing() throws {

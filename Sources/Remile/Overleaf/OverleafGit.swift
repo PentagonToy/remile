@@ -104,8 +104,12 @@ enum OverleafGit {
         let remote: String
         let result: String
         let conflict: Bool
+        var versionsDiffer = true
+        var localExists = true
+        var remoteExists = true
         var id: String { path }
     }
+    enum ReviewVersion: Sendable { case local, overleaf }
     static func sameTree(_ first: String, _ second: String, at root: URL) throws -> Bool {
         let trees = try run(["show", "-s", "--format=%T", first, second], at: root).text.split(separator: "\n")
         return trees.count == 2 && trees[0] == trees[1]
@@ -128,6 +132,7 @@ enum OverleafGit {
         let changes: [Change]
         let localChanges: Bool
         var localFiles: [String: Data] = [:]
+        var localHead: String?
     }
     /// Git output is bounded on disk, so large repositories cannot block a full pipe.
     static func run(_ args: [String], at directory: URL, credential: UUID? = nil, allowFailure: Bool = false, input: Data? = nil, index: URL? = nil) throws -> Result {
@@ -394,9 +399,15 @@ enum OverleafGit {
             }
             let localNames = try run(["diff", "--name-only", "-z", base, localHead, "--"], at: stage).text.split(separator: "\0").map(String.init)
             let remoteNames = try run(["diff", "--name-only", "-z", base, remote, "--"], at: stage).text.split(separator: "\0").map(String.init)
-            func content(_ ref: String, _ path: String) throws -> String {
-                let data = try run(["show", ref + ":" + path], at: stage, allowFailure: true).data
-                return data.count < 600_000 && !data.contains(0) ? String(data: data, encoding: .utf8) ?? "Binary file" : "Binary file"
+            let differentVersions = includeContents
+                ? Set(try run(["diff", "--no-renames", "--name-only", "-z", localHead, remote, "--"], at: stage).text.split(separator: "\0").map(String.init))
+                : []
+            func content(_ ref: String, _ path: String) throws -> (text: String, exists: Bool) {
+                let result = try run(["show", ref + ":" + path], at: stage, allowFailure: true)
+                guard result.status == 0 else { return ("", false) }
+                let data = result.data
+                let text = data.count < 600_000 && !data.contains(0) ? String(data: data, encoding: .utf8) ?? "Binary file" : "Binary file"
+                return (text, true)
             }
             let changes = try Set(localNames + remoteNames).sorted().map { path in
                 // Automatic sync needs paths and conflict flags, not three display copies per file.
@@ -404,14 +415,62 @@ enum OverleafGit {
                 let url = try TeXFileSystem.url(path, root: stage)
                 let data = (try? Data(contentsOf: url)) ?? Data()
                 let text = data.count < 600_000 && !data.contains(0) ? String(data: data, encoding: .utf8) ?? "Binary file" : "Binary file"
-                return Change(path: path, local: try content(localHead, path), remote: try content(remote, path), result: text, conflict: conflicts.contains(path))
+                let local = try content(localHead, path), incoming = try content(remote, path)
+                return Change(path: path, local: local.text, remote: incoming.text, result: text,
+                              conflict: conflicts.contains(path), versionsDiffer: differentVersions.contains(path),
+                              localExists: local.exists, remoteExists: incoming.exists)
             }
             if includeContents, try fingerprint(root) != before {
                 throw Failure("The local files changed while checking. Check again to review the latest version.")
             }
-            return Review(connection: connection, root: root, stage: stage, fingerprint: before, remoteHead: remote, transport: transport, changes: changes, localChanges: dirty || !localNames.isEmpty, localFiles: localFiles)
+            return Review(connection: connection, root: root, stage: stage, fingerprint: before, remoteHead: remote,
+                          transport: transport, changes: changes, localChanges: dirty || !localNames.isEmpty,
+                          localFiles: localFiles, localHead: localHead)
         } catch { try? FileManager.default.removeItem(at: stage); throw error }
     }
+    static func applyVersion(_ version: ReviewVersion, path: String, in review: Review) throws {
+        guard let local = review.localHead, review.changes.contains(where: { $0.path == path && $0.versionsDiffer }) else {
+            throw Failure("Open a new comparison to choose a file version.")
+        }
+        let remote = review.remoteHead
+        let branch = "refs/heads/" + review.connection.branch
+        let fileTransport = review.transport.hasPrefix("/") ? ["-c", "protocol.file.allow=always"] : []
+        let credential = review.connection.profileID
+        _ = try run(fileTransport + ["fetch", "--no-tags", review.transport, branch], at: review.root, credential: credential)
+        let branchHead = try run(["rev-parse", "FETCH_HEAD"], at: review.root).text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard branchHead == remote, try fingerprint(review.root) == review.fingerprint else {
+            throw Failure("The project changed. Check again to review the latest versions.")
+        }
+
+        let pathspec = ":(literal)" + path
+        let from = version == .local ? remote : local
+        let to = version == .local ? local : remote
+        let patch = try run(["diff", "--binary", "--no-renames", "--no-textconv", from, to, "--", pathspec], at: review.stage).data
+        guard !patch.isEmpty else { return }
+        if version == .overleaf {
+            // Keep the reviewed local snapshot in the existing bounded Git recovery history.
+            let recovery = OverleafSyncRecovery.reference()
+            _ = try run(["apply", "--check", "-"], at: review.root, input: patch)
+            _ = try run(["-c", "protocol.file.allow=always", "fetch", "--no-tags", "--no-write-fetch-head",
+                         review.stage.path, local + ":" + recovery], at: review.root)
+            guard try fingerprint(review.root) == review.fingerprint else { throw SnapshotChanged() }
+            _ = try run(["apply", "-"], at: review.root, input: patch)
+            try? OverleafSyncRecovery.trimReferences(at: review.root)
+        } else {
+            // Seed a separate index from Overleaf so other reviewed files stay out of this publication.
+            let index = review.stage.appendingPathComponent(".git/remile-version-" + UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: index) }
+            _ = try run(["read-tree", remote], at: review.stage, index: index)
+            _ = try run(["apply", "--cached", "-"], at: review.stage, input: patch, index: index)
+            let tree = try run(["write-tree"], at: review.stage, index: index).text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let commit = try run(["commit-tree", tree, "-p", remote, "-m", "Publish reviewed file"], at: review.stage)
+                .text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard try fingerprint(review.root) == review.fingerprint else { throw SnapshotChanged() }
+            _ = try run(fileTransport + ["push", "--force-with-lease=" + branch + ":" + remote, review.transport, commit + ":" + branch],
+                        at: review.stage, credential: credential)
+        }
+    }
+
     static func finish(_ review: Review, choices: [String: Bool], publish: Bool) throws {
         guard try fingerprint(review.root) == review.fingerprint else { throw Failure("The local files changed. Check again before applying this review.") }
         for change in review.changes where change.conflict {

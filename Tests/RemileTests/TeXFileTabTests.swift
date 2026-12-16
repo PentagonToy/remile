@@ -229,9 +229,14 @@ import SwiftUI
         try click("methods.tex")
         XCTAssertEqual(project.selected, "methods.tex")
         XCTAssertEqual(project.openFiles, ["main.tex", "methods.tex"])
-        try click("main.tex", modifiers: .shift, extending: true)
+        try click("main.tex", modifiers: .command, extending: true)
         XCTAssertEqual(outline.selectedRowIndexes.count, 2)
         XCTAssertEqual(project.selected, "methods.tex")
+        let draggedRow = try XCTUnwrap(outline.item(atRow: outline.selectedRow))
+        let item = try XCTUnwrap(coordinator.outlineView(outline, pasteboardWriterForItem: draggedRow) as? NSPasteboardItem)
+        let payload = try XCTUnwrap(item.data(forType: TeXFileTree.Coordinator.type))
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: payload) as? [String: Any])
+        XCTAssertEqual(Set(try XCTUnwrap(fields["files"] as? [String])), ["main.tex", "methods.tex"])
 
         project.collections = [.init(name: "Manuscript")]
         coordinator.reload()

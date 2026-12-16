@@ -1060,6 +1060,46 @@ final class OverleafGitSyncTests: XCTestCase {
         }
     }
 
+    func testApplyingReviewedVersionChangesOnlyTheSelectedFileInEitherDirection() throws {
+        try fixture { local, other, remote, connection in
+            let reviews = local.deletingLastPathComponent().appendingPathComponent("Reviews")
+            for checkout in [local, other] {
+                let revision = checkout == local ? "Local" : "Overleaf"
+                for path in ["main.tex", "notes.tex"] {
+                    try "\(revision) \(path)\n".write(to: checkout.appendingPathComponent(path), atomically: true, encoding: .utf8)
+                }
+            }
+            _ = try git(["add", "."], other)
+            _ = try git(["commit", "-m", "Edit both files in Overleaf"], other)
+            _ = try git(["push"], other)
+            let originalRemote = try git(["rev-parse", "main"], remote)
+
+            var review = try OverleafGit.prepare(connection, root: local, reviewRoot: reviews, transport: remote.path)
+            try OverleafGit.applyVersion(.overleaf, path: "main.tex", in: review)
+            XCTAssertEqual(try String(contentsOf: local.appendingPathComponent("main.tex"), encoding: .utf8), "Overleaf main.tex\n")
+            XCTAssertEqual(try String(contentsOf: local.appendingPathComponent("notes.tex"), encoding: .utf8), "Local notes.tex\n")
+            XCTAssertEqual(try git(["rev-parse", "main"], remote), originalRemote)
+            let recovery = try git(["for-each-ref", "--format=%(refname)", "refs/remile/git-recovery/"], local)
+            XCTAssertEqual(try git(["show", recovery + ":main.tex"], local), "Local main.tex")
+            XCTAssertThrowsError(try OverleafGit.applyVersion(.local, path: "notes.tex", in: review))
+
+            review = try OverleafGit.prepare(connection, root: local, reviewRoot: reviews, transport: remote.path)
+            XCTAssertEqual(review.changes.first { $0.path == "main.tex" }?.versionsDiffer, false)
+            try OverleafGit.applyVersion(.local, path: "notes.tex", in: review)
+            XCTAssertEqual(try git(["rev-parse", "main^"], remote), originalRemote)
+            XCTAssertEqual(try git(["diff", "--name-only", "main^", "main"], remote), "notes.tex")
+            XCTAssertEqual(try git(["show", "main:notes.tex"], remote), "Local notes.tex")
+            XCTAssertEqual(try git(["show", "main:main.tex"], remote), "Overleaf main.tex")
+
+            try FileManager.default.removeItem(at: local.appendingPathComponent("main.tex"))
+            review = try OverleafGit.prepare(connection, root: local, reviewRoot: reviews, transport: remote.path)
+            XCTAssertEqual(review.changes.first { $0.path == "main.tex" }?.localExists, false)
+            try OverleafGit.applyVersion(.local, path: "main.tex", in: review)
+            XCTAssertEqual(try git(["ls-tree", "--name-only", "main"], remote), "notes.tex")
+            XCTAssertEqual(try git(["show", "main:notes.tex"], remote), "Local notes.tex")
+        }
+    }
+
     private func git(_ args: [String], _ root: URL) throws -> String {
         try OverleafGit.run(["-c", "protocol.file.allow=always"] + args, at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)
     }

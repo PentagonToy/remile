@@ -292,6 +292,9 @@ struct TeXFileTree: NSViewRepresentable {
             }
         }
         @objc func activateClickedRow(_ sender: NSOutlineView) {
+            let modifiers = NSApp.currentEvent?.modifierFlags ?? []
+            guard modifiers.intersection([.command, .control, .option, .shift]).isEmpty,
+                  sender.selectedRowIndexes.count == 1 else { return }
             activate(row: sender.clickedRow)
         }
 

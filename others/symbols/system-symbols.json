@@ -130,7 +130,6 @@
         "Sources/Remile/Overleaf/OverleafLibraryWorkspace.swift",
         "Sources/Remile/Overleaf/OverleafProjects.swift",
         "Sources/Remile/Overleaf/OverleafReviewPanel.swift",
-        "Sources/Remile/Overleaf/OverleafViews.swift",
         "Sources/Remile/PDF/PDFWorkspace.swift",
         "Sources/Remile/Reference/ReferenceSaveButton.swift"
       ]
@@ -149,7 +148,6 @@
         "Sources/Remile/Convert/ConvertWorkspace.swift",
         "Sources/Remile/LaTeX/TeXSetupGuide.swift",
         "Sources/Remile/Overleaf/OverleafLibraryWorkspace.swift",
-        "Sources/Remile/Overleaf/OverleafViews.swift",
         "Sources/Remile/PDF/PDFPageOCR.swift",
         "Sources/Remile/Reference/ReferenceCleanupReview.swift"
       ]
@@ -470,6 +468,12 @@
       "name": "key.fill",
       "sources": [
         "Sources/Remile/Overleaf/OverleafSignIn.swift"
+      ]
+    },
+    {
+      "name": "laptopcomputer",
+      "sources": [
+        "Sources/Remile/Overleaf/OverleafViews.swift"
       ]
     },
     {
@@ -853,6 +857,7 @@
         "Sources/Remile/LaTeX/TeXFileTabs.swift",
         "Sources/Remile/Markdown/EditorFind.swift",
         "Sources/Remile/Overleaf/OverleafReviewPanel.swift",
+        "Sources/Remile/Overleaf/OverleafViews.swift",
         "Sources/Remile/PDF/PDFDocumentTabs.swift",
         "Sources/Remile/PDF/PDFWorkspace.swift",
         "Sources/Remile/Reference/ReferenceWorkspace.swift",

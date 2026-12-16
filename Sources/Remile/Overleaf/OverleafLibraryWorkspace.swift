@@ -25,7 +25,7 @@ struct OverleafLibraryWorkspace: View {
         var tokenAccount: UUID?
         @Published var managingSpace = false
         var initialSpaceSelection: UUID?
-        @Published var selection: String?
+        @Published var selection = ProjectSelection()
         @Published var downloading: String?
         @Published var refresh = 0
         @Published var loading = false
@@ -60,15 +60,51 @@ struct OverleafLibraryWorkspace: View {
         var id: String { profile.uuidString + "/" + projectID }
     }
 
+    struct ProjectSelection {
+        private(set) var ids: Set<String> = []
+        private(set) var anchor: String?
+
+        mutating func select(_ id: String, among visible: [String], extending: Bool = false, range: Bool = false) {
+            if range, let anchor, let start = visible.firstIndex(of: anchor), let end = visible.firstIndex(of: id) {
+                let span = visible[min(start, end)...max(start, end)]
+                if extending { ids.formUnion(span) }
+                else { ids = Set(span) }
+            } else {
+                if extending {
+                    if !ids.insert(id).inserted { ids.remove(id) }
+                } else { ids = [id] }
+                anchor = ids.contains(id) ? id : visible.first(where: ids.contains)
+            }
+        }
+
+        mutating func keepVisible(_ visible: [String]) {
+            ids.formIntersection(visible)
+            if let anchor, !ids.contains(anchor) { self.anchor = visible.first(where: ids.contains) }
+        }
+
+        mutating func selectAll(_ visible: [String]) {
+            ids = Set(visible)
+            anchor = visible.first
+        }
+
+        func dragIDs(startingAt id: String, among visible: [String]) -> [String] {
+            ids.contains(id) ? visible.filter(ids.contains) : [id]
+        }
+    }
+
     struct ProjectDrag: Codable {
         let profile: UUID
-        let projectID: String
+        let projectIDs: [String]
         let sourceTag: String?
 
-        func canDrop(into destination: String, on account: UUID, tags: [String]?) -> Bool {
-            guard profile == account, let tags, sourceTag != destination else { return false }
-            if let sourceTag { return tags.contains(sourceTag) }
-            return !tags.contains(destination)
+        func eligibleIDs(into destination: String, on account: UUID, projectTags: [String: Set<String>]) -> [String] {
+            guard profile == account, sourceTag != destination else { return [] }
+            var seen = Set<String>()
+            return projectIDs.filter { id in
+                guard let tags = projectTags[id], seen.insert(id).inserted else { return false }
+                if let sourceTag { return tags.contains(sourceTag) }
+                return !tags.contains(destination)
+            }
         }
     }
 
@@ -251,11 +287,12 @@ struct OverleafLibraryWorkspace: View {
                 if previous == id, let position = library.browserPosition, position.profile == id {
                     state.selectedTag = position.tag
                     state.query = position.query
-                    state.selection = position.selection
+                    if let id = position.selection { state.selection.select(id, among: [id]) }
                 } else {
                     selectFolder("folders")
                 }
             }
+            .onChange(of: visible.map(\.id)) { _, ids in state.selection.keepVisible(ids) }
             .onChange(of: tags.map { $0.tag.id }) { _, ids in
                 if !["folders", "all", "untagged", "unknown"].contains(state.selectedTag), !ids.contains(state.selectedTag) {
                     state.selectedTag = "folders"
@@ -434,10 +471,11 @@ struct OverleafLibraryWorkspace: View {
     }
     private func sidebarTag(_ folder: TagFolder, projects: [Card]) -> some View {
         let targeted = tagDropTarget == folder.id
-        let highlight = targeted && draggedProject.map { canDrop($0, into: folder, projects: projects) } == true
+        let eligible = draggedProject.map { eligibleProjects($0, into: folder, projects: projects) } ?? []
+        let dropAction = draggedProject?.sourceTag == nil ? "Add" : "Move"
         return tagButton(folder.tag.name, id: folder.id, count: folder.count,
                          color: OverleafTagMark.tint(folder.tag.color),
-                         dropAction: highlight ? (draggedProject?.sourceTag == nil ? "Add" : "Move") : nil)
+                         dropAction: targeted && !eligible.isEmpty ? dropAction : nil, dropCount: eligible.count)
             .onDrop(of: [Self.projectDragType], isTargeted: Binding(get: { targeted }, set: { targeted in
                 if targeted {
                     tagDropTarget = folder.id
@@ -445,25 +483,28 @@ struct OverleafLibraryWorkspace: View {
                     tagDropTarget = nil
                 }
             })) { providers in
-                guard let draggedProject, canDrop(draggedProject, into: folder, projects: projects) else { return false }
+                guard !eligible.isEmpty else { return false }
                 return receiveProjectDrag(providers) { drag in
-                    guard canDrop(drag, into: folder, projects: projects) else { return }
-                    transferProject(drag.projectID, into: folder, removing: drag.sourceTag)
+                    let eligible = eligibleProjects(drag, into: folder, projects: accountProjects(account))
+                    guard !eligible.isEmpty else { return }
+                    transferProjects(eligible, into: folder, removing: drag.sourceTag)
                 }
             }
             .contextMenu { tagActions(folder) }
     }
 
-    private func canDrop(_ drag: ProjectDrag, into folder: TagFolder, projects: [Card]) -> Bool {
-        guard canEditMetadata(folder.profile), state.projectOperation == nil,
-              let item = projects.first(where: { $0.profile == drag.profile && $0.projectID == drag.projectID }) else { return false }
-        return drag.canDrop(into: folder.id, on: folder.profile, tags: item.tags?.map(\.id))
+    private func eligibleProjects(_ drag: ProjectDrag, into folder: TagFolder, projects: [Card]) -> [String] {
+        guard canEditMetadata(folder.profile), state.projectOperation == nil else { return [] }
+        let tags = projects.reduce(into: [String: Set<String>]()) { tags, card in
+            if card.profile == drag.profile, let labels = card.tags { tags[card.projectID] = Set(labels.map(\.id)) }
+        }
+        return drag.eligibleIDs(into: folder.id, on: folder.profile, projectTags: tags)
     }
 
     private func receiveProjectDrag(_ providers: [NSItemProvider], perform: @escaping @MainActor (ProjectDrag) -> Void) -> Bool {
         guard providers.count == 1, let provider = providers.first else { return false }
         provider.loadDataRepresentation(forTypeIdentifier: Self.projectDragType.identifier) { data, _ in
-            guard let data, let drag = try? JSONDecoder().decode(ProjectDrag.self, from: data) else { return }
+            guard let data, data.count < 256_000, let drag = try? JSONDecoder().decode(ProjectDrag.self, from: data) else { return }
             Task { @MainActor in
                 draggedProject = nil
                 tagDropTarget = nil
@@ -473,7 +514,8 @@ struct OverleafLibraryWorkspace: View {
         return true
     }
 
-    private func tagButton(_ name: String, id: String, count: Int, color: Color? = nil, selected: Bool = false, dropAction: String? = nil) -> some View {
+    private func tagButton(_ name: String, id: String, count: Int, color: Color? = nil, selected: Bool = false,
+                           dropAction: String? = nil, dropCount: Int = 0) -> some View {
         let isSelected = selected || state.selectedTag == id
         let isTargeted = dropAction != nil
         let shape = RoundedRectangle(cornerRadius: RemileRadius.control)
@@ -482,7 +524,7 @@ struct OverleafLibraryWorkspace: View {
                 if let color { Capsule().fill(color).frame(width: 3, height: 18) }
                 Text(name).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 4)
-                Text(dropAction ?? "\(count)").font(RemileType.small)
+                Text(dropAction.map { dropCount > 1 ? "\($0) \(dropCount)" : $0 } ?? "\(count)").font(RemileType.small)
                     .foregroundStyle(isTargeted || isSelected ? RemileStyle.ink : RemileStyle.secondaryInk)
                     .lineLimit(1).fixedSize()
             }
@@ -494,7 +536,8 @@ struct OverleafLibraryWorkspace: View {
             .overlay { shape.strokeBorder(RemileStyle.accent, lineWidth: 1).opacity(isTargeted ? 1 : 0).allowsHitTesting(false) }
             .contentShape(Rectangle())
         }.buttonStyle(RemilePressStyle()).modifier(RemilePointerFeedback()).help(name)
-            .accessibilityValue(dropAction.map { $0 + " project here" } ?? (isSelected ? "Selected" : ""))
+            .accessibilityValue(dropAction.map { dropCount > 1 ? "\($0) \(dropCount) projects here" : "\($0) project here" }
+                                ?? (isSelected ? "Selected" : ""))
     }
     private func projectList(_ visible: [Card], folders: [TagFolder], destination: TagFolder?, untaggedCount: Int, hasProjects: Bool, showFolders: Bool, account: OverleafLibrary.Account?) -> some View {
         GeometryReader { geometry in
@@ -563,6 +606,11 @@ struct OverleafLibraryWorkspace: View {
         .focused($projectFocus, equals: Self.destinationFocus)
         .focusEffectDisabled()
         .defaultFocus($projectFocus, Self.destinationFocus)
+        .onKeyPress("a", phases: .down) { press in
+            guard press.modifiers == .command, !visible.isEmpty else { return .ignored }
+            state.selection.selectAll(visible.map(\.id))
+            return .handled
+        }
         .onPasteCommand(of: [Self.clipboardType]) { providers in
             guard let provider = providers.first else { return }
             provider.loadDataRepresentation(forTypeIdentifier: Self.clipboardType.identifier) { data, _ in
@@ -587,7 +635,7 @@ struct OverleafLibraryWorkspace: View {
         draggedProject = nil
         tagDropTarget = nil
         state.selectedTag = id
-        state.selection = nil
+        state.selection = ProjectSelection()
         projectFocus = Self.destinationFocus
     }
 
@@ -718,8 +766,9 @@ struct OverleafLibraryWorkspace: View {
     }
 
     private var selectedProjectID: String? {
-        if let projectFocus, projectFocus != Self.destinationFocus { return projectFocus }
-        return state.selection
+        if let projectFocus, projectFocus != Self.destinationFocus,
+           state.selection.ids.isEmpty || state.selection.ids.contains(projectFocus) { return projectFocus }
+        return state.selection.anchor
     }
 
     private var selectionMotion: Animation? { !reduceMotion ? RemileMotion.feedback : nil }
@@ -730,6 +779,9 @@ struct OverleafLibraryWorkspace: View {
 
     private func projectControls(_ visible: [Card], destination: TagFolder?) -> some View {
         HStack {
+            if state.selection.ids.count > 1 {
+                Text("\(state.selection.ids.count) selected").font(RemileType.caption).foregroundStyle(RemileStyle.secondaryInk)
+            }
             Picker("Sort", selection: Binding(get: { sort == "Manual" ? "Manual" : "Name" }, set: { sort = $0 })) {
                 Text("Manual").tag("Manual")
                 Text("Name").tag("Name")
@@ -811,21 +863,31 @@ struct OverleafLibraryWorkspace: View {
 
     private func paste(into folder: TagFolder, data: Data? = nil) {
         guard let entry = state.clipboard, canPaste(into: folder), data.map({ $0 == entry.data }) ?? true else { return }
-        transferProject(entry.projectID, into: folder, removing: entry.cut ? entry.source : nil, consuming: entry.cut ? entry.data : nil)
+        transferProjects([entry.projectID], into: folder, removing: entry.cut ? entry.source : nil, consuming: entry.cut ? entry.data : nil)
     }
 
-    private func transferProject(_ projectID: String, into folder: TagFolder, removing source: String?, consuming cutData: Data? = nil) {
-        state.projectOperation = source == nil ? "Adding project to tag" : "Moving project to tag"
+    private func transferProjects(_ projectIDs: [String], into folder: TagFolder, removing source: String?, consuming cutData: Data? = nil) {
+        guard !projectIDs.isEmpty, canEditMetadata(folder.profile), state.projectOperation == nil else { return }
+        let total = projectIDs.count
+        let operation = source == nil ? "Adding to tag" : "Moving to tag"
+        state.projectOperation = total == 1 ? operation : "\(operation) · 0 of \(total)"
         library.error = nil
         Task {
+            var completed = 0
             defer { state.projectOperation = nil; state.refresh += 1 }
             do {
                 try await editMetadata(folder.profile) {
-                    try await OverleafReviewWrite.transferTags(projectID: projectID, profile: folder.profile,
-                                                               destination: folder.id, removing: source)
+                    try await OverleafReviewWrite.transferTags(projectIDs: projectIDs, profile: folder.profile,
+                                                               destination: folder.id, removing: source) { count in
+                        completed = count
+                        if total > 1 { state.projectOperation = "\(operation) · \(count) of \(total)" }
+                    }
                 }
                 if let cutData, state.clipboard?.data == cutData { state.clipboard = nil }
-            } catch { library.error = error.localizedDescription }
+            } catch {
+                library.error = total == 1 ? error.localizedDescription
+                    : "Completed \(completed) of \(total) projects. " + error.localizedDescription
+            }
         }
     }
 
@@ -854,13 +916,29 @@ struct OverleafLibraryWorkspace: View {
                 }
                 if state.selectedTag == selectedTag {
                     projectFocus = Self.destinationFocus
-                    state.selection = item.profile.uuidString + "/" + id
+                    let key = item.profile.uuidString + "/" + id
+                    state.selection.select(key, among: [key])
                 }
             } catch { library.error = error.localizedDescription }
         }
     }
 
     @ViewBuilder private func actions(_ item: Card, visible: [Card]) -> some View {
+        let drag = projectDrag(startingAt: item, visible: visible)
+        if drag.projectIDs.count > 1 {
+            let projects = accountProjects(account)
+            let destinations = tags(for: projects, account: account).compactMap { folder -> (TagFolder, [String])? in
+                let ids = eligibleProjects(drag, into: folder, projects: projects)
+                return ids.isEmpty ? nil : (folder, ids)
+            }
+            Menu(drag.sourceTag == nil ? "Add Selected Projects to Tag" : "Move Selected Projects to Tag") {
+                ForEach(destinations, id: \.0.id) { destination in
+                    Button(destination.0.tag.name) { transferProjects(destination.1, into: destination.0, removing: drag.sourceTag) }
+                }
+            }
+            .disabled(destinations.isEmpty)
+            Divider()
+        }
         Button("Open") { activate(item) }.disabled(library.busy || !canConnect)
         if let url = URL(string: "https://www.overleaf.com/project/" + item.projectID), canConnect {
             Button("Open in Overleaf") { NSWorkspace.shared.open(url) }
@@ -963,8 +1041,8 @@ struct OverleafLibraryWorkspace: View {
     }
 
     @ViewBuilder private func card(_ item: Card, visible: [Card]) -> some View {
-        let drag = ProjectDrag(profile: item.profile, projectID: item.projectID, sourceTag: sourceTag(item))
-        let content = cardContent(item).contextMenu { actions(item, visible: visible) }.onDrag {
+        let content = cardContent(item, visible: visible).contextMenu { actions(item, visible: visible) }.onDrag {
+            let drag = projectDrag(startingAt: item, visible: visible)
             guard let data = try? JSONEncoder().encode(drag) else { return NSItemProvider() }
             draggedProject = drag
             tagDropTarget = nil
@@ -977,22 +1055,32 @@ struct OverleafLibraryWorkspace: View {
         }
         if let project = item.local {
             content.onDrop(of: [Self.projectDragType], isTargeted: nil) { providers in
-                receiveProjectDrag(providers) { drag in
-                    guard drag.profile == item.profile, drag.projectID != item.projectID,
-                          let source = library.projects.first(where: {
-                              $0.profileID == drag.profile && $0.projectID == drag.projectID
-                          }) else { return }
-                    sort = "Manual"
-                    library.moveProject(source.id, before: project.id)
+                guard let draggedProject, canReorder(draggedProject, before: item) else { return false }
+                return receiveProjectDrag(providers) { drag in
+                    guard canReorder(drag, before: item) else { return }
+                    let moved = Set(library.projects.filter { $0.profileID == drag.profile && drag.projectIDs.contains($0.projectID) }.map(\.id))
+                    if library.moveProjects(moved, before: project.id) { sort = "Manual" }
                 }
             }
         } else { content }
     }
 
-    private func cardContent(_ item: Card) -> some View {
+    private func projectDrag(startingAt item: Card, visible: [Card]) -> ProjectDrag {
+        let selected = Set(state.selection.dragIDs(startingAt: item.id, among: visible.map(\.id)))
+        let projectIDs = visible.filter { selected.contains($0.id) }.map(\.projectID)
+        return ProjectDrag(profile: item.profile, projectIDs: projectIDs, sourceTag: sourceTag(item))
+    }
+
+    private func canReorder(_ drag: ProjectDrag, before item: Card) -> Bool {
+        guard drag.profile == item.profile, !drag.projectIDs.isEmpty, !drag.projectIDs.contains(item.projectID) else { return false }
+        let cached = Set(library.projects.filter { $0.profileID == drag.profile }.map(\.projectID))
+        return Set(drag.projectIDs).isSubset(of: cached)
+    }
+
+    private func cardContent(_ item: Card, visible: [Card]) -> some View {
         let labels = item.tags ?? []
         let otherTags = labels.filter { $0.id != state.selectedTag }.map(\.name).joined(separator: " · ")
-        let selected = selectedProjectID == item.id
+        let selected = state.selection.ids.contains(item.id)
         let cut = state.clipboard?.cut == true && state.clipboard?.profile == item.profile && state.clipboard?.projectID == item.projectID && state.clipboard?.data == clipboardData
         let status = state.downloading == item.id ? "Downloading…" : item.local == nil ? "Cloud only" : "Cached on this Mac"
         return HStack(alignment: listLayout ? .center : .top, spacing: RemileControl.spacing) {
@@ -1033,11 +1121,15 @@ struct OverleafLibraryWorkspace: View {
         .modifier(RemilePointerFeedback())
         .opacity(cut ? 0.70 : 1)
         .contentShape(Rectangle())
-        .onTapGesture(count: 2) { selectProject(item); activate(item) }
-        .simultaneousGesture(TapGesture().onEnded { selectProject(item) })
+        .onTapGesture(count: 2) {
+            guard Self.clickModifiers.isEmpty else { return }
+            selectProject(item); activate(item)
+        }
+        .simultaneousGesture(TapGesture().onEnded {
+            selectProject(item, visible: visible, modifiers: Self.clickModifiers)
+        })
         .focusable()
         .focused($projectFocus, equals: item.id)
-        .focusEffectDisabled()
         .onCopyCommand { clipboardProviders(item, cut: false) }
         .onCutCommand(perform: sourceTag(item) == nil ? nil : { clipboardProviders(item, cut: true) })
         .onKeyPress("d", phases: .down) { press in
@@ -1056,8 +1148,13 @@ struct OverleafLibraryWorkspace: View {
         .help(item.name)
     }
 
-    private func selectProject(_ item: Card) {
-        if state.selection != item.id { state.selection = item.id }
+    private static var clickModifiers: NSEvent.ModifierFlags {
+        (NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags).intersection([.command, .shift, .control, .option])
+    }
+
+    private func selectProject(_ item: Card, visible: [Card] = [], modifiers: NSEvent.ModifierFlags = []) {
+        state.selection.select(item.id, among: visible.map(\.id),
+                               extending: modifiers.contains(.command), range: modifiers.contains(.shift))
         if projectFocus != item.id { projectFocus = item.id }
     }
 
@@ -1080,7 +1177,7 @@ struct OverleafLibraryWorkspace: View {
     private func rememberPosition() {
         guard let account else { return }
         library.browserPosition = .init(profile: account.id, tag: state.selectedTag,
-                                        query: state.query, selection: state.selection)
+                                        query: state.query, selection: state.selection.anchor)
     }
 
     private func activate(_ item: Card) {
