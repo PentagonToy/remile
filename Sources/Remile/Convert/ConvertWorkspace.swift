@@ -1,9 +1,15 @@
 import AppKit
 import PDFKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 @MainActor
 final class ConversionModel: ObservableObject {
+    enum Output: String, CaseIterable { case combined = "One PDF", separate = "Separate PDFs" }
+
+    @Published var output: Output = .combined
+    @Published var combined: URL?
+    @Published var combinedSaved: URL?
     @Published var inputs: [URL] = []
     @Published var batch: ConversionBatch?
     @Published var selected: UUID?
@@ -25,24 +31,34 @@ final class ConversionModel: ObservableObject {
         guard !busy && !saving else { return }
         let panel = NSOpenPanel()
         panel.title = "Convert to PDF"; panel.prompt = "Choose Files"
-        panel.message = "Images, Word, Markdown"
+        panel.message = "PDF, images, Word and Markdown"
+        panel.allowedContentTypes = [.pdf, .image, .remileMarkdown, .init(filenameExtension: "doc") ?? .data,
+                                     .init(filenameExtension: "docx") ?? .data]
         panel.allowsMultipleSelection = true
         guard panel.runModal() == .OK else { return }
         add(panel.urls)
     }
     func add(_ urls: [URL]) {
         guard !busy && !saving else { return }
+        let additions = urls.filter { $0.isFileURL && !inputs.contains($0) }
+        guard !additions.isEmpty else { return }
         clearBatch()
-        for url in urls where url.isFileURL && !inputs.contains(url) { inputs.append(url) }
+        for url in additions where !inputs.contains(url) { inputs.append(url) }
         message = nil
     }
     func remove(_ url: URL) {
         guard !busy && !saving else { return }
-        clearBatch(); inputs.removeAll { $0 == url }
+        clearBatch(); inputs.removeAll { $0 == url }; message = nil
+    }
+    func move(_ url: URL, by offset: Int) {
+        guard !busy && !saving, let index = inputs.firstIndex(of: url), inputs.indices.contains(index + offset) else { return }
+        inputs.move(fromOffsets: IndexSet(integer: index), toOffset: index + offset + (offset > 0 ? 1 : 0))
+        if let combined { try? FileManager.default.removeItem(at: combined) }
+        combined = nil; combinedSaved = nil; message = nil
     }
     private func clearBatch() {
         if let batch { DocumentConverter.discard(batch) }
-        batch = nil; selected = nil; saved = [:]
+        batch = nil; selected = nil; saved = [:]; combined = nil; combinedSaved = nil
     }
     func convert() {
         guard !busy && !saving && !inputs.isEmpty else { return }
@@ -62,8 +78,12 @@ final class ConversionModel: ObservableObject {
                     }
                 })
                 guard !Task.isCancelled && token == generation else { DocumentConverter.discard(result); return }
-                batch = result; selected = result.items.first(where: { $0.output != nil })?.id ?? result.items.first?.id
-                message = "\(result.outputs.count) ready" + (result.items.count > result.outputs.count ? " · \(result.items.count - result.outputs.count) failed" : "")
+                batch = result; selected = result.items.first(where: { $0.output == nil })?.id ?? result.items.first?.id
+                if result.items.count > result.outputs.count {
+                    message = "\(result.items.count - result.outputs.count) files could not be converted."
+                } else if output == .combined && files.count > 1 {
+                    combined = try await assemble(result, order: files)
+                }
             } catch is CancellationError {
                 if token == generation { message = "Cancelled" }
             } catch {
@@ -72,6 +92,59 @@ final class ConversionModel: ObservableObject {
             if token == generation { busy = false; stopping = false; task = nil }
         }
     }
+    var wantsCombined: Bool { output == .combined && inputs.count > 1 }
+
+    func prepareCombined() {
+        guard !busy && !saving, combined == nil, let batch, batch.outputs.count == inputs.count else { return }
+        let order = inputs, token = UUID()
+        generation = token; busy = true; stopping = false
+        activeFile = "Combining PDFs…"; completed = 0; total = 1; fraction = nil; message = nil
+        task = Task {
+            do {
+                let url = try await assemble(batch, order: order)
+                if !Task.isCancelled, generation == token { combined = url }
+            } catch is CancellationError {
+                if generation == token { message = "Cancelled" }
+            } catch {
+                if generation == token { message = error.localizedDescription }
+            }
+            if generation == token { busy = false; stopping = false; task = nil }
+        }
+    }
+
+    private func assemble(_ batch: ConversionBatch, order: [URL]) async throws -> URL {
+        activeFile = "Combining PDFs…"; fraction = nil
+        let worker = Task.detached(priority: .userInitiated) { try batch.combinedPDF(in: order) }
+        let url = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+        if Task.isCancelled {
+            try? FileManager.default.removeItem(at: url)
+            throw CancellationError()
+        }
+        return url
+    }
+
+    func savePDF(_ source: URL, name: String) {
+        guard !busy && !saving else { return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.pdf]
+        panel.nameFieldStringValue = name + ".pdf"
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+        guard !inputs.contains(where: { $0.resolvingSymlinksInPath() == destination.resolvingSymlinksInPath() }) else {
+            message = "Choose a new filename to keep the original."; return
+        }
+        saving = true
+        Task {
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    try Data(contentsOf: source, options: .mappedIfSafe).write(to: destination, options: .atomic)
+                }.value
+                combinedSaved = destination
+                message = "Saved \(destination.lastPathComponent)."
+            } catch { message = error.localizedDescription }
+            saving = false
+        }
+    }
+
     private func progress(_ completed: Int, total: Int, generation: UUID) {
         guard generation == self.generation else { return }
         self.completed = completed; self.total = total
@@ -102,21 +175,20 @@ struct ConvertWorkspace: View {
     @MainActor init() { _model = StateObject(wrappedValue: ConversionModel()) }
     init(model: ConversionModel) { _model = StateObject(wrappedValue: model) }
     @Environment(\.dismiss) private var dismiss
+    @State private var compression: URL?
     @RemileMotionDisabled private var reduceMotion
 
     var body: some View {
         VStack(spacing: 0) {
-            header
-            Divider()
+            DocumentToolHeader(title: "Convert to PDF", busy: model.busy || model.saving) { dismiss() }
             Group {
                 if model.inputs.isEmpty { emptyState }
                 else {
-                    ReaderSplit(sizing: .sidebar, minimum: ReaderSidebar.minimum, maximum: ReaderSidebar.maximum, minimumContent: 400, label: "conversion files", paneSurface: RemileStyle.sidebar, pane: {
+                    ReaderSplit(initial: 252, minimum: 208, maximum: 410, minimumContent: 400, label: "conversion files", paneSurface: RemileStyle.sidebar, pane: {
                         fileQueue.frame(maxHeight: .infinity).background(RemileStyle.sidebar)
-                    }, content: { preview.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity) })
+                    }, content: { preview.padding(.horizontal, 20).padding(.vertical, 12).frame(maxWidth: .infinity, maxHeight: .infinity) })
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            Divider()
             footer
         }.frame(width: 940, height: 600)
             .background(RemileStyle.background).modifier(ReaderAppearanceModifier())
@@ -127,79 +199,93 @@ struct ConvertWorkspace: View {
             .animation(reduceMotion ? nil : RemileMotion.disclosure, value: model.inputs.isEmpty)
             .animation(reduceMotion ? nil : RemileMotion.disclosure, value: model.busy)
             .interactiveDismissDisabled(model.busy || model.saving)
+            .sheet(isPresented: Binding(get: { compression != nil }, set: { if !$0 { compression = nil } })) {
+                if let compression {
+                    let stem = model.inputs.first?.deletingPathExtension().lastPathComponent ?? "Document"
+                    let name = stem + (model.wantsCombined ? " combined.pdf" : " converted.pdf")
+                    CompressWorkspace(model: CompressionModel(input: compression, name: name, protectedInputs: model.inputs))
+                }
+            }
             .onDisappear { model.close() }
     }
 
-    private var header: some View {
-        HStack(spacing: 14) {
-            DocumentToolHeader(title: "Convert to PDF", subtitle: "Images, Word and Markdown", symbol: "doc.badge.arrow.up")
-            if !model.inputs.isEmpty {
-                Button { model.choose() } label: { SymbolLabel("Add Files…", systemImage: "plus") }
-                    .disabled(model.busy || model.saving)
-            }
-        }.padding(.horizontal, 24).padding(.vertical, 18)
-    }
-
     private var emptyState: some View {
-        DocumentToolEmptyState(symbols: ["photo", "doc.text", "text.document"], title: "Convert to PDF", detail: "Drop files here.", button: "Choose Files…", formats: "JPG, PNG, HEIC · DOC, DOCX · MD", choose: model.choose)
+        DocumentToolEmptyState(title: "Drop files to convert", button: "Choose files…",
+                               formats: "PDF, images, Word and Markdown", choose: model.choose)
     }
 
     private var fileQueue: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("FILES · \(model.inputs.count)").font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(16)
+        let items = Dictionary(uniqueKeysWithValues: (model.batch?.items ?? []).map { ($0.input, $0) })
+        return VStack(alignment: .leading, spacing: RemileControl.spacing) {
+            DocumentToolFileHeader(count: model.inputs.count, busy: model.busy || model.saving, add: model.choose)
+                .scrollContentGutter()
             ScrollView {
                 LazyVStack(spacing: 4) {
-                    if let batch = model.batch {
-                        ForEach(batch.items) { item in
-                            Button { model.selected = item.id } label: {
-                                HStack(spacing: 10) {
-                                    SymbolIcon(systemName: model.saved[item.id] != nil ? "checkmark.circle.fill" : item.output == nil ? "exclamationmark.triangle" : "doc.text")
-                                        .foregroundStyle(item.output == nil ? Color.orange : RemileStyle.accent)
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(item.input.lastPathComponent).font(.callout.weight(.medium)).lineLimit(2)
-                                        Text(model.saved[item.id] != nil ? "Saved" : item.output != nil ? "Ready to save" : "Could not convert").font(RemileType.caption).foregroundStyle(.secondary)
-                                    }
-                                    Spacer(minLength: 0)
-                                }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(model.selected == item.id ? RemileStyle.accent.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 9)).contentShape(Rectangle())
-                            }.buttonStyle(.plain)
-                        }
-                    } else {
-                        ForEach(model.inputs, id: \.self) { url in
-                            HStack(spacing: 10) {
-                                SymbolIcon(systemName: "doc").foregroundStyle(.secondary)
-                                Text(url.lastPathComponent).font(RemileType.callout).lineLimit(2)
-                                Spacer(minLength: 0)
-                                Button { model.remove(url) } label: { SymbolIcon(systemName: "xmark") }
-                                    .buttonStyle(.borderless).remileHelp("Remove \(url.lastPathComponent)").disabled(model.busy || model.saving)
-                            }.padding(12)
-                        }
+                    ForEach(Array(model.inputs.enumerated()), id: \.element) { index, url in
+                        let item = items[url]
+                        DocumentQueueRow(index: index, count: model.inputs.count, url: url,
+                                         detail: item?.output == nil && item != nil ? item?.message : nil,
+                                         selected: item?.id != nil && model.selected == item?.id,
+                                         choose: item.map { item in { model.selected = item.id } },
+                                         move: { model.move(url, by: $0) }, remove: { model.remove(url) },
+                                         drop: { dragged in
+                            guard !model.busy && !model.saving, let from = model.inputs.firstIndex(of: dragged), from != index else { return false }
+                            model.move(dragged, by: index - from)
+                            return true
+                        })
                     }
-                }.padding(.horizontal, 8)
-            }
-        }
+                }.scrollContentGutter()
+            }.disabled(model.busy || model.saving)
+        }.padding(12)
     }
 
     private var preview: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if let item = model.selectedItem {
+        VStack(alignment: .leading, spacing: RemileControl.rowSpacing) {
+            if model.inputs.count > 1 {
                 HStack {
-                    Text("PDF Preview").font(RemileType.heading)
                     Spacer()
-                    if item.output != nil { SymbolIcon(systemName: "checkmark.circle").foregroundStyle(.secondary) }
+                    outputButtons.disabled(model.busy || model.saving)
                 }
+            }
+            if model.wantsCombined, let output = model.combined {
+                Text("Combined PDF").font(RemileType.callout.weight(.semibold))
+                ConversionPreview(url: output).id(output).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let item = model.selectedItem, !model.wantsCombined || item.output == nil {
+                Text(item.input.lastPathComponent).font(RemileType.callout.weight(.semibold))
+                    .lineLimit(1).truncationMode(.middle)
                 if let message = item.message { Text(message).font(RemileType.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                 if let output = item.output { ConversionPreview(url: output).id(output).frame(maxWidth: .infinity, maxHeight: .infinity) }
                 else { RemileEmptyState("This file needs attention", systemImage: "exclamationmark.triangle").frame(maxWidth: .infinity, maxHeight: .infinity) }
             } else {
-                VStack(spacing: 12) {
-                    SymbolIcon(systemName: "doc.richtext", slot: RemileSymbol.emptySlot, pointSize: RemileSymbol.emptySize).foregroundStyle(.secondary)
-                    Text(model.busy ? "Preparing your PDFs…" : "\(model.inputs.count) files ready to convert").font(.title3.weight(.medium))
-                    Text(model.busy ? "Your preview will appear here." : "Convert your files, then check each page here.")
-                        .font(RemileType.callout).foregroundStyle(.secondary)
-                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                Text(model.busy ? "Preparing preview…" : "PDF preview")
+                    .font(RemileType.callout).foregroundStyle(RemileStyle.secondaryInk)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+    }
+
+    private var outputButtons: some View {
+        HStack(spacing: 0) {
+            ForEach(ConversionModel.Output.allCases, id: \.self) { output in
+                let selected = model.output == output
+                let help = output == .combined ? "Combine into one PDF" : "Create a PDF for each file"
+                Button { model.output = output } label: {
+                    SymbolIcon(systemName: output == .combined ? "doc" : "doc.on.doc")
+                        .foregroundStyle(selected ? RemileStyle.accent : RemileStyle.secondaryInk)
+                        .frame(width: RemileControl.toolHit, height: RemileControl.toolHit)
+                        .background(selected ? RemileStyle.accent.opacity(0.17) : .clear,
+                                    in: RoundedRectangle(cornerRadius: RemileRadius.control))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(output.rawValue)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .remileHelp(help)
+            }
+        }
+        .background(RemileStyle.surface, in: RoundedRectangle(cornerRadius: RemileRadius.control))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("PDF output")
     }
 
     private var footer: some View {
@@ -214,23 +300,43 @@ struct ConvertWorkspace: View {
                 ProgressView(value: model.fraction ?? 0)
             }
             if let message = model.message { Text(message).font(RemileType.caption).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
-            HStack(spacing: 12) {
-                Button("Close") { dismiss() }.disabled(model.busy || model.saving).keyboardShortcut(.cancelAction)
-                if model.saving { ProgressView("Saving…").controlSize(.small) }
-                else { Text("Original files stay unchanged").font(RemileType.caption).foregroundStyle(.secondary) }
+            HStack(spacing: RemileControl.rowSpacing) {
                 Spacer()
+                if model.saving { ProgressView("Saving…").controlSize(.small) }
                 if model.busy { Button("Stop", action: model.cancel).disabled(model.stopping) }
-                else if let batch = model.batch, !batch.outputs.isEmpty {
-                    Button("Convert Again", action: model.convert).disabled(model.saving)
-                    Button("Save PDFs…", action: model.save).buttonStyle(.borderedProminent)
-                        .disabled(model.saving || model.saved.count == batch.outputs.count).keyboardShortcut(.defaultAction)
+                else if model.wantsCombined, let combined = model.combined {
+                    Button("Compress…") { compression = combined }.buttonStyle(RemileActionStyle(emphasis: .quiet)).disabled(model.saving)
+                    Button("Save PDF…") {
+                        let name = model.inputs.first?.deletingPathExtension().lastPathComponent ?? "Document"
+                        model.savePDF(combined, name: name + " combined")
+                    }.buttonStyle(RemileActionStyle(emphasis: .primary)).disabled(model.saving).keyboardShortcut(.defaultAction)
+                } else if let batch = model.batch, !batch.outputs.isEmpty {
+                    if model.wantsCombined {
+                        if batch.outputs.count == model.inputs.count {
+                            Button("Combine PDFs", action: model.prepareCombined).buttonStyle(RemileActionStyle(emphasis: .primary)).keyboardShortcut(.defaultAction)
+                        } else {
+                            Button("Retry conversion", action: model.convert)
+                            Button("Save ready PDFs…") { model.output = .separate; model.save() }.buttonStyle(RemileActionStyle(emphasis: .primary))
+                        }
+                    } else if model.inputs.count == 1, let output = batch.outputs.first {
+                        Button("Compress…") { compression = output }.buttonStyle(RemileActionStyle(emphasis: .quiet)).disabled(model.saving)
+                        Button("Save PDF…") {
+                            let name = model.inputs.first?.deletingPathExtension().lastPathComponent ?? "Document"
+                            model.savePDF(output, name: name + " converted")
+                        }.buttonStyle(RemileActionStyle(emphasis: .primary)).disabled(model.saving).keyboardShortcut(.defaultAction)
+                    } else {
+                        Button("Save PDFs…", action: model.save).buttonStyle(RemileActionStyle(emphasis: .primary))
+                            .disabled(model.saving || model.saved.count == batch.outputs.count).keyboardShortcut(.defaultAction)
+                    }
                 } else if !model.inputs.isEmpty {
-                    Button("Convert to PDF", action: model.convert).buttonStyle(.borderedProminent)
+                    Button(model.wantsCombined ? "Create PDF" : model.inputs.count > 1 ? "Create PDFs" : "Convert to PDF", action: model.convert).buttonStyle(RemileActionStyle(emphasis: .primary))
                         .disabled(model.saving).keyboardShortcut(.defaultAction)
                 }
             }
-        }.padding(.horizontal, 24).padding(.vertical, 16).background(RemileStyle.surface)
+        }.padding(.horizontal, 24).padding(.vertical, RemileControl.rowSpacing)
+            .background(RemileStyle.editorBar)
     }
+
 }
 
 private actor PreviewRenderer {

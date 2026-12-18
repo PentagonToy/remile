@@ -180,6 +180,22 @@ enum OverleafGitSync {
     @discardableResult static func publish(_ prepared: Prepared) throws -> Bool {
         try confirmPublication(prepared, record: nil) == prepared.head
     }
+    static func finishMatchingReview(_ review: OverleafGit.Review, recovery: URL) throws {
+        guard review.changes.isEmpty else { throw OverleafGit.SnapshotChanged() }
+        let current = try OverleafGit.head(review.root)
+        if review.fingerprint.isEmpty {
+            guard current == review.remoteHead,
+                  try OverleafGit.run(["status", "--porcelain", "--untracked-files=normal"], at: review.root).data.isEmpty
+            else { throw OverleafGit.SnapshotChanged() }
+        } else {
+            guard try OverleafGit.fingerprint(review.root) == review.fingerprint else { throw OverleafGit.SnapshotChanged() }
+            let prepared = Prepared(review: review, files: [:], head: review.remoteHead, originalHead: current,
+                                    localHead: current, recovery: recovery)
+            try advanceLocalBase(prepared)
+        }
+        try OverleafSyncRecovery.finishReviewed(review.connection, root: review.root, recovery: recovery)
+    }
+
     static func advanceLocalBase(_ prepared: Prepared) throws {
         let root = prepared.review.root
         let branch = "refs/heads/" + prepared.review.connection.branch

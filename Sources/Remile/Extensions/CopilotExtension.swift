@@ -1,50 +1,119 @@
 import AppKit
 import Combine
 
-struct CopilotWordContext {
+struct CopilotCompletionContext {
     let source: String
     let row: Int
     let column: Int
-    private let lineBefore: String
-    private let leadingContext: String
-    private let trailingContext: String
-    let prefix: InlineWordCompletion
+    let prefix: InlineWordCompletion?
+    private let cursor: Int
+    private let latexSource: Bool
+    private let lineEnding: String
 
     init(before: String, after: String, prefix: InlineWordCompletion) {
-        let leading = String(before.suffix(InlineWordCompletion.contextBefore))
-        let lines = leading.components(separatedBy: "\n")
-        lineBefore = lines.last ?? ""
-        leadingContext = leading
-        trailingContext = String(after.prefix(InlineWordCompletion.contextAfter))
-        source = leading + trailingContext
-        row = lines.count - 1
-        column = lineBefore.utf16.count
-        self.prefix = prefix
+        self.init(before: String(before.suffix(InlineWordCompletion.contextBefore)),
+                  after: String(after.prefix(InlineWordCompletion.contextAfter)),
+                  prefix: prefix, latexSource: false, lineEnding: "\n")
     }
 
-    /// Convert the server edit range to the suffix the editor can accept.
-    func suffix(from item: [String: Any], latex: Bool = false) -> (text: String, acceptedLength: Int, partial: Bool)? {
-        guard let insertion = item["insertText"] as? String,
+    init?(latex source: String, cursor: Int, prefix: InlineWordCompletion?) {
+        guard cursor >= 0, let point = Range(NSRange(location: cursor, length: 0), in: source)?.lowerBound else { return nil }
+        let lineEnding = source.contains(where: { $0 == "\r\n" }) ? "\r\n" : source.contains("\r") ? "\r" : "\n"
+        self.init(before: String(source[..<point]), after: String(source[point...]),
+                  prefix: prefix, latexSource: true, lineEnding: lineEnding)
+    }
+
+    private init(before: String, after: String, prefix: InlineWordCompletion?, latexSource: Bool, lineEnding: String) {
+        let leading = Self.normaliseNewlines(before)
+        source = leading + Self.normaliseNewlines(after)
+        cursor = leading.utf16.count
+        row = leading.utf16.reduce(0) { $1 == 10 ? $0 + 1 : $0 }
+        column = leading.utf16.reversed().prefix(while: { $0 != 10 }).count
+        self.prefix = prefix
+        self.latexSource = latexSource
+        self.lineEnding = lineEnding
+    }
+
+    private static func normaliseNewlines(_ text: String) -> String {
+        guard text.utf8.contains(13) else { return text }
+        return text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+    }
+
+    /// Keep the text on both sides of the caret even if Copilot's edit range covers it.
+    func suffix(from item: [String: Any], latex: Bool = false) -> (text: String, acceptedLength: Int, partial: Bool, atomic: Bool)? {
+        guard let response = item["insertText"] as? String,
               let range = item["range"] as? [String: [String: Int]],
               let start = range["start"], let end = range["end"],
-              start["line"] == row, end["line"] == row,
-              let endColumn = end["character"], endColumn >= column,
-              let offset = start["character"], (0...column).contains(offset) else { return nil }
-        let line = lineBefore as NSString
-        let matched = line.substring(from: offset)
-        guard insertion.hasPrefix(matched) else { return nil }
-        let trailingLine = trailingContext.prefix(while: { !$0.isNewline })
-        let covered = endColumn - column
-        let encoded = trailingLine.utf16
-        guard let tailEnd = encoded.index(encoded.startIndex, offsetBy: covered, limitedBy: encoded.endIndex),
-              let safeEnd = String.Index(tailEnd, within: trailingLine) else { return nil }
-        let preserved = trailingLine[..<safeEnd]
-        let inserted = insertion.dropFirst(matched.count)
-        guard inserted.hasSuffix(preserved) else { return nil }
-        let addition = inserted.dropLast(preserved.count)
-        guard let text = prefix.proseSuffix(from: prefix.prefix + addition, before: leadingContext, after: trailingContext,
-                                            latex: latex) else { return nil }
-        return (text, matched.utf16.count + text.utf16.count, addition != text || covered > 0)
+              let startRow = start["line"], let endRow = end["line"],
+              let startColumn = start["character"], let endColumn = end["character"],
+              latexSource || (startRow == row && endRow == row) else { return nil }
+        let document = source as NSString
+        func offset(_ line: Int, _ column: Int) -> Int? {
+            guard line >= 0, column >= 0 else { return nil }
+            let start: Int
+            if line == row {
+                start = cursor - self.column
+            } else {
+                var current = 0, location = 0
+                for unit in source.utf16 {
+                    if current == line { break }
+                    location += 1
+                    if unit == 10 { current += 1 }
+                }
+                guard current == line else { return nil }
+                start = location
+            }
+            let newline = document.range(of: "\n", range: NSRange(location: start, length: document.length - start))
+            let end = newline.location == NSNotFound ? document.length : newline.location
+            return column <= end - start ? start + column : nil
+        }
+        guard let first = offset(startRow, startColumn), let last = offset(endRow, endColumn),
+              first <= cursor, cursor <= last,
+              let left = Range(NSRange(location: first, length: cursor - first), in: source),
+              let right = Range(NSRange(location: cursor, length: last - cursor), in: source) else { return nil }
+        let insertion = Self.normaliseNewlines(response)
+        let matched = source[left].utf16
+        let preserved = source[right].utf16
+        let units = insertion.utf16
+        guard matched.count + preserved.count <= units.count,
+              units.starts(with: matched), units.suffix(preserved.count).elementsEqual(preserved),
+              let added = Range(NSRange(location: matched.count, length: units.count - matched.count - preserved.count),
+                                in: insertion) else { return nil }
+        let addition = insertion[added]
+        let before = source[..<left.upperBound], after = source[right.lowerBound...]
+        if latexSource, prefix == nil || addition.contains(where: { "\\{}[]()$&_^%".contains($0) || $0.isNewline }) {
+            let code = removingRepeatedClosingBraces(addition, before: before, after: after)
+            guard !code.allSatisfy(\.isWhitespace),
+                  code.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) || $0 == "\n" || $0 == "\t" }),
+                  code.unicodeScalars.allSatisfy({ $0.value != 0xfffc }) else { return nil }
+            let text = code.replacingOccurrences(of: "\n", with: lineEnding)
+            return (text, matched.count + code.utf16.count, addition != code || !preserved.isEmpty, true)
+        }
+        guard let prefix, let text = prefix.proseSuffix(from: prefix.prefix + addition,
+                                                        before: String(before), after: String(after), latex: latex)
+        else { return nil }
+        return (text, matched.count + text.utf16.count, addition != text || !preserved.isEmpty, false)
+    }
+
+    private static let braces = try! NSRegularExpression(pattern: #"\\[^\n]|%[^\n]*|[{}]"#)
+
+    private func removingRepeatedClosingBraces(_ addition: Substring, before: Substring, after: Substring) -> String {
+        guard before.last != "\\", after.first == "}", addition.last == "}" else { return String(addition) }
+        let text = String(addition)
+        let units = text as NSString
+        var depth = 0, unmatched = 0, end = 0
+        Self.braces.enumerateMatches(in: text, range: NSRange(location: 0, length: units.length)) { match, _, _ in
+            guard let match else { return }
+            if match.range.location != end { unmatched = 0 }
+            end = NSMaxRange(match.range)
+            switch units.substring(with: match.range) {
+            case "{": depth += 1; unmatched = 0
+            case "}" where depth > 0: depth -= 1; unmatched = 0
+            case "}": unmatched += 1
+            default: unmatched = 0
+            }
+        }
+        return String(addition.dropLast(min(unmatched, after.prefix(while: { $0 == "}" }).count)))
     }
 }
 
@@ -57,6 +126,7 @@ struct CopilotWordContext {
     struct Proposal {
         let text: String
         let accepted: @MainActor (Int) -> Void
+        var atomic = false
     }
 
     @Published private(set) var status = Status.idle
@@ -297,7 +367,7 @@ struct CopilotWordContext {
         return (file ?? FileManager.default.temporaryDirectory.appendingPathComponent("remile-copilot/\(fallback)")).absoluteString
     }
 
-    func complete(_ context: CopilotWordContext, file: URL?, latex: Bool) async -> Proposal? {
+    func complete(_ context: CopilotCompletionContext, file: URL?, latex: Bool) async -> Proposal? {
         guard Self.isEnabled(in: defaults), Self.networkAvailable, runtimeInstalled, Date() >= cooldown else { return nil }
         do {
             let client = try await connect()
@@ -331,16 +401,16 @@ struct CopilotWordContext {
                 guard let result = context.suffix(from: item, latex: latex) else { continue }
                 client.notify("textDocument/didShowCompletion", ["item": item])
                 let length = result.text.utf16.count
-                return Proposal(text: result.text) { [weak self, weak client] accepted in
+                return Proposal(text: result.text, accepted: { [weak self, weak client] accepted in
                     guard let self, let client, self.rpc === client, Self.isEnabled(in: self.defaults), Self.networkAvailable else { return }
                     if result.partial || accepted < length {
                         client.notify("textDocument/didPartiallyAcceptCompletion",
-                                      ["item": item, "acceptedLength": result.acceptedLength - length + accepted])
+                                      ["item": item, "acceptedLength": accepted == length ? result.acceptedLength : result.acceptedLength - length + accepted])
                     } else if let command = item["command"] as? [String: Any],
                               command["command"] as? String == "github.copilot.didAcceptCompletionItem" {
                         Task { _ = try? await client.request("workspace/executeCommand", command) }
                     }
-                }
+                }, atomic: result.atomic)
             }
         } catch is CancellationError {} catch {
             if !Task.isCancelled, Self.networkAvailable { cooldown = Date().addingTimeInterval(2) }

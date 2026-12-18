@@ -366,7 +366,7 @@ struct TeXWorkspace: View {
                 }.remileHelp(showingPanel ? "Show PDF preview" : logLabel)
                     .accessibilityLabel(showingPanel ? "Show PDF" : logLabel)
                 projectName(width: min(560, geometry.size.width * 0.48)).frame(maxWidth: .infinity)
-                if let message = project.message, message != "Compilation failed", message != "Edited · recompile" {
+                if let message = project.sourceSaveError ?? project.message, message != "Compilation failed", message != "Edited · recompile" {
                     Button { presentation.notice.toggle() } label: { SymbolIcon(systemName: "info.circle") }.remileHelp(message)
                         .popover(isPresented: $presentation.notice) { Text(message).font(RemileType.control).padding(16).frame(width: 300).background(RemileStyle.background) }
                 }

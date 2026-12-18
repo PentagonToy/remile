@@ -11,6 +11,17 @@ enum EditorProvenance {
             fallback = new.rangeOfComposedCharacterSequences(for: fallback)
             if selection.length == 0 { fallback.length = 0 }
         }
+        func unchangedSelection() -> NSRange {
+            let edit = change(before: before, after: after)
+            if NSMaxRange(edit.removed) <= selection.location {
+                let shifted = NSRange(location: selection.location + edit.inserted.length - edit.removed.length,
+                                      length: selection.length)
+                if Range(shifted, in: after) != nil { return shifted }
+            } else if NSMaxRange(selection) <= edit.removed.location, Range(selection, in: after) != nil {
+                return selection
+            }
+            return fallback
+        }
         let context = 64, selectionLimit = 256
         guard old.length > 0, selection.location <= old.length,
               selection.length <= min(selectionLimit, old.length - selection.location) else { return fallback }
@@ -19,7 +30,7 @@ enum EditorProvenance {
         let range = old.rangeOfComposedCharacterSequences(for: NSRange(location: start, length: end - start))
         let anchor = old.substring(with: range)
         let match = new.range(of: anchor, options: .literal)
-        guard match.location != NSNotFound else { return fallback }
+        guard match.location != NSNotFound else { return unchangedSelection() }
         let remaining = NSRange(location: match.location + 1, length: new.length - match.location - 1)
         guard new.range(of: anchor, options: .literal, range: remaining).location == NSNotFound else { return fallback }
         return NSRange(location: match.location + selection.location - range.location, length: selection.length)

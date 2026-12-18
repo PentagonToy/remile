@@ -62,6 +62,20 @@ import UniformTypeIdentifiers
             if !navigating { backFiles.append(oldValue); forwardFiles = [] }
         }
     }
+    private var pendingOpenedSource: String?
+    func sourceRelativePath(_ url: URL) -> String? {
+        let prefix = root.resolvingSymlinksInPath().standardizedFileURL.path + "/"
+        let path = url.path
+        guard path.hasPrefix(prefix) else { return nil }
+        let file = String(path.dropFirst(prefix.count))
+        return buffers[file] != nil || overleafEditingLocked ? file : nil
+    }
+
+    func selectOpenedSource(_ file: String) {
+        if buffers[file] != nil { selected = file }
+        else if overleafEditingLocked { pendingOpenedSource = file }
+    }
+
     @Published private(set) var openFiles: [String] = []
     @discardableResult func closeSelectedFileTab() -> Bool {
         guard openFiles.count > 1 else { return false }
@@ -144,6 +158,7 @@ import UniformTypeIdentifiers
             }
         }
         scheduleHistory()
+        scheduleSourceAutosave()
         outlineIndex.invalidate(files)
         scheduleOutline()
     }
@@ -170,6 +185,7 @@ import UniformTypeIdentifiers
     var renamedRoot: ((URL, URL) -> Void)?
     private var navigating = false
     private var historyTask: Task<Void, Never>?
+    private var sourceSaveTask: Task<Void, Never>?
     let submission = TeXSubmissionCheck()
     @Published var showsSubmission = false
     @Published var compiling = false
@@ -177,6 +193,7 @@ import UniformTypeIdentifiers
     @Published private(set) var outputCurrent = false
     @Published var log = ""
     @Published var message: String?
+    @Published private(set) var sourceSaveError: String?
     @Published var pdf: PDFDocument?
     @Published var showsLog = false
     @Published var diagnostics: [TeXDiagnostic] = []
@@ -191,7 +208,7 @@ import UniformTypeIdentifiers
     struct PDFJump { let id = UUID(); let location: TeXSync.PDFLocation; var restoring = false }
     struct SourceJump { enum Highlight { case comment, change }; let id = UUID(); let location: TeXSync.SourceLocation; var marksLine = true; var highlight: Highlight? = nil; var synchronizing = false }
     private(set) var build: TeXBuild?
-    private var compileID = UUID()
+    private(set) var compileID = UUID()
     private var syncTask: Task<Void, Never>?
     private var original: [String: String]
     private var bufferHashes: [String: String] = [:]
@@ -205,12 +222,14 @@ import UniformTypeIdentifiers
     private var job: TeXCompileJob?
     private var task: Task<Void, Never>?
     private let historyEnabled: Bool
+    private let autosavesSource: Bool
     init(_ root: URL, historyEnabled: Bool = true, displayName: String? = nil, draft: Bool = false,
          editMarkStore: EditorEditMarks.Store = .local, sharedEditMarks: EditorEditMarks.Shared? = nil,
-         waitForOverleaf: Bool = false) throws {
+         waitForOverleaf: Bool = false, autosavesSource: Bool = false) throws {
         self.editMarkStore = editMarkStore
         self.sharedEditMarks = sharedEditMarks
         self.historyEnabled = historyEnabled; connectedName = displayName; isDraft = draft; draftDirectory = draft ? root : nil
+        self.autosavesSource = autosavesSource
         let root = root.standardizedFileURL
         self.root = root
         if waitForOverleaf {
@@ -256,7 +275,7 @@ import UniformTypeIdentifiers
         return .init(root: root, treeFiles: paths, treeFolders: folders, files: sources.keys.sorted(),
                      buffers: sources, main: initial, collections: TeXCollections.read(root))
     }
-    deinit { task?.cancel(); job?.stop(); outlineTask?.cancel(); historyTask?.cancel(); syncTask?.cancel(); TeXCache.discard(cachedBuild); if let draftDirectory { try? FileManager.default.removeItem(at: draftDirectory) } }
+    deinit { task?.cancel(); job?.stop(); outlineTask?.cancel(); historyTask?.cancel(); sourceSaveTask?.cancel(); syncTask?.cancel(); TeXCache.discard(cachedBuild); if let draftDirectory { try? FileManager.default.removeItem(at: draftDirectory) } }
     var draftChanged: Bool { isDraft && (buffers != draftBaseline || Set(treeFiles) != Set(draftBaseline.keys) || connectedName != nil) }
     var dirty: Bool { buffers != original || draftChanged }
     var savedBuffers: [String: String] { original }
@@ -478,6 +497,10 @@ import UniformTypeIdentifiers
         refreshSharedEditMarks(for: selected)
         if buffers[main] == nil { main = snapshot.main }
         if !treeFiles.contains(selectedBefore) { selected = main }
+        if let source = pendingOpenedSource {
+            pendingOpenedSource = nil
+            if buffers[source] != nil { selected = source }
+        }
         openFiles.removeAll { !treeFiles.contains($0) }
         backFiles.removeAll { !treeFiles.contains($0) }; forwardFiles.removeAll { !treeFiles.contains($0) }
         collections = snapshot.collections; citations.invalidate()
@@ -504,26 +527,58 @@ import UniformTypeIdentifiers
             savedDraft?(root); message = nil; return true
         } catch { message = "Save failed: " + error.localizedDescription; return false }
     }
-    @discardableResult private func saveWorkingCopy() -> Bool {
+    @discardableResult private func saveWorkingCopy(automatic: Bool = false) -> Bool {
         do {
             let changed = files.filter { buffers[$0] != original[$0] }
             let staged = try changed.map { file -> (String, String) in
                 guard let source = buffers[file] else { throw CocoaError(.fileNoSuchFile) }
                 return (file, source)
             }
-            for file in changed { captureHistory(file: file) }
-            for file in changed { guard try String(contentsOf: root.appendingPathComponent(file), encoding: .utf8) == original[file] else { throw CocoaError(.fileWriteFileExists) } }
+            for file in changed { captureHistory(file: file, automatic: automatic) }
+            for file in changed { try validateSavedSource(file, at: root.appendingPathComponent(file)) }
             for (file, source) in staged {
-                try source.write(to: root.appendingPathComponent(file), atomically: true, encoding: .utf8)
+                try StorageFileAccess.replace(root.appendingPathComponent(file), with: Data(source.utf8)) {
+                    try validateSavedSource(file, at: $0)
+                }
                 original[file] = source
                 if keepsOverleafDrafts { try? OverleafDraft.remove(file, root: root) }
                 saveEditMarks(for: file, text: source)
             }
-            message = nil; return true
-        } catch { message = "Save failed: " + error.localizedDescription; return false }
+            sourceSaveError = nil
+            if !automatic { message = nil }
+            return true
+        } catch {
+            let detail = "Save failed. " + error.localizedDescription
+            if autosavesSource && !isDraft { sourceSaveError = detail }
+            if !automatic || !autosavesSource || isDraft { message = detail }
+            return false
+        }
     }
+
+    private func validateSavedSource(_ file: String, at url: URL) throws {
+        guard try String(contentsOf: url, encoding: .utf8) == original[file] else {
+            throw TeXFileSystem.Failure(errorDescription: "“\(file)” changed outside remile. Your edits are still open.")
+        }
+    }
+
+    private func scheduleSourceAutosave() {
+        guard autosavesSource, !isDraft, !keepsOverleafDrafts, !importingSource, sourceSaveTask == nil else { return }
+        sourceSaveTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(1)); try Task.checkCancellation() } catch { return }
+            guard let self else { return }
+            self.sourceSaveTask = nil
+            if !self.dirty { self.sourceSaveError = nil }
+            else if self.isComposingSource?() == true { self.scheduleSourceAutosave() }
+            else if self.sourceSaveError == nil { self.saveWorkingCopy(automatic: true) }
+        }
+    }
+
     func confirmLeaving() -> Bool {
         for file in pendingHistory { captureHistory(file: file) }; historyTask?.cancel(); historyTask = nil
+        sourceSaveTask?.cancel(); sourceSaveTask = nil
+        if autosavesSource, !isDraft, !keepsOverleafDrafts, dirty, sourceSaveError == nil, isComposingSource?() != true {
+            saveWorkingCopy(automatic: true)
+        }
         guard dirty else { syncTask?.cancel(); stop(); discardDraft(); return true }
         if keepsOverleafDrafts {
             guard save() else { return false }
@@ -619,7 +674,7 @@ import UniformTypeIdentifiers
     func releaseWorkspaceResources() {
         releaseEditorAssistance()
         compileID = UUID(); task?.cancel(); job?.stop(); submission.stop()
-        outlineTask?.cancel(); historyTask?.cancel(); historyTask = nil; syncTask?.cancel()
+        outlineTask?.cancel(); historyTask?.cancel(); historyTask = nil; sourceSaveTask?.cancel(); sourceSaveTask = nil; syncTask?.cancel()
         pdf = nil; build = nil; diagnosticSource = nil
         TeXCache.discard(cachedBuild); cachedBuild = nil
         editSource = nil; compiling = false; syncing = false
@@ -666,6 +721,7 @@ import UniformTypeIdentifiers
         // The live workspace saves the working copy between Git operations.
         guard !keepsOverleafDrafts else { return }
         if !historyEnabled || isDraft {
+            guard isDraft || !autosavesSource else { return }
             // Keep one pending save while typing, including during Git I/O.
             // A quiet-period debounce could leave a long session only in RAM.
             guard historyTask == nil else { return }
@@ -828,14 +884,10 @@ import UniformTypeIdentifiers
                     throw TeXFileSystem.Failure(errorDescription: "This collection no longer exists.")
                 }
                 guard !name.contains("/"), !name.hasPrefix("."), !name.contains("\n"), !name.contains("\r") else { throw TeXFileSystem.Failure(errorDescription: "Choose a file name without slashes, line breaks or a leading dot.") }
-                guard files.count < 2000, treeFiles.count < 10000 else { throw CocoaError(.fileWriteOutOfSpace) }
                 let path = parent.isEmpty ? name : parent + "/" + name
-                let url = try TeXFileSystem.url(path, root: root)
-                guard !FileManager.default.fileExists(atPath: url.path) else { throw TeXFileSystem.Failure(errorDescription: "That name already exists.") }
-                try Data().write(to: url, options: .withoutOverwriting)
-                original[path] = ""; updateBuffer(path, to: ""); files.append(path); files.sort(); treeFiles.append(path); treeFiles.sort()
+                try createFile(at: path, source: "")
                 if let collection { collect(path, in: collection) }
-                fileRevision += 1; visit(file: path)
+                visit(file: path)
             case .folder(let parent):
                 guard !name.contains("/"), !name.hasPrefix(".") else { throw TeXFileSystem.Failure(errorDescription: "Choose a folder name without slashes or a leading dot.") }
                 let path = parent.isEmpty ? name : parent + "/" + name
@@ -850,6 +902,40 @@ import UniformTypeIdentifiers
             cancelNewItem(); return true
         } catch { newItemError = error.localizedDescription; return false }
     }
+    func createFile(at path: String, source: String) throws {
+        guard !compiling else {
+            throw EditorSourceMutation.Failure("compile_in_progress", "Wait for compilation to finish before creating a file.")
+        }
+        guard !overleafEditingLocked, !liveWorkspace.syncingFiles else {
+            throw EditorSourceMutation.Failure("editor_busy", "Wait for Overleaf sync or review to finish.")
+        }
+        guard files.count < 2000, treeFiles.count < 10000 else { throw CocoaError(.fileWriteOutOfSpace) }
+        let url: URL
+        do { url = try TeXFileSystem.url(path, root: root) }
+        catch { throw EditorSourceMutation.Failure("invalid_path", error.localizedDescription) }
+        let manager = FileManager.default
+        let parent = url.deletingLastPathComponent()
+        var isDirectory: ObjCBool = false
+        guard manager.fileExists(atPath: parent.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+            throw EditorSourceMutation.Failure("folder_not_found", "Choose an existing project folder.")
+        }
+        guard parent.resolvingSymlinksInPath().path == parent.path else {
+            throw EditorSourceMutation.Failure("invalid_path", "Choose a project folder that is not a symbolic link.")
+        }
+        guard buffers[path] == nil, !manager.fileExists(atPath: url.path) else {
+            throw EditorSourceMutation.Failure("file_exists", "A file or folder already exists at this path.")
+        }
+        do { try Data(source.utf8).write(to: url, options: .withoutOverwriting) }
+        catch let error as CocoaError where error.code == .fileWriteFileExists {
+            throw EditorSourceMutation.Failure("file_exists", "A file or folder already exists at this path.")
+        }
+        original[path] = source
+        updateBuffer(path, to: source)
+        files.append(path); files.sort()
+        treeFiles.append(path); treeFiles.sort()
+        fileRevision += 1
+    }
+
     func duplicate(_ paths: [String]) {
         guard !overleafEditingLocked, !compiling, save() else { return }
         for path in TeXFileSystem.topLevel(paths) where treeFiles.contains(path) {

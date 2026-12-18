@@ -1,8 +1,10 @@
 # CLI
 
-Run `tools/remile help` or `/Applications/remile.app/Contents/MacOS/Remile --cli help`. Commands return JSON by default. Rendered text can go directly to stdout. `remile version` reports the same version as the application. Paths are absolute unless a command specifies a project-relative source file.
+Run `remile --help` for the terminal command list, `remile edit --help` for one command, or `remile reference detach --help` for an action's options. Use `remile help` for the JSON catalogue or `remile help reference detach` for one action. The bundled executable also accepts `--cli` followed by the same arguments.
 
-Put an input path before options and quote paths or values containing spaces. Unknown, repeated and incomplete options fail before dispatch. Numeric options must be valid integers. Source offsets are non-negative UTF-16 values, and `--length` requires `--start`. The expected SHA-256 must match the lowercase hash returned by `read`.
+Commands return JSON by default. Pass `--json` to keep JSON when requesting rendered text or terminal help. A rendered-text request without `--json` prints the text directly. `remile version` reports the application version.
+
+Put input paths before options. Paths are absolute unless a command specifies a project-relative source file. Quote values containing spaces. Use `--option=value` for a value that starts with `--`, or separate a Library Search query from its options with `--`. Unknown, repeated and incomplete options fail before dispatch. Source offsets are non-negative UTF-16 values, and `--length` requires `--start`. The expected SHA-256 must match the lowercase hash returned by `read`.
 
 ## Install the command
 
@@ -109,18 +111,54 @@ remile overleaf read --id overleaf:PROJECT_ID --file main.tex
 
 Check the reported local sync state before making changes. These reads do not pull, publish or confirm a fresh remote snapshot. Open the app to connect and review changes.
 
-### Apply a citation edit with a checked source hash
+### Edit a source in the open app
+
+Use `remile edit --help` or `remile create-file --help` for readable usage. Use `remile help edit` or `remile help create-file` for JSON. Get the target ID from `remile documents`. The current buffer may contain unsaved changes, so use the SHA-256 from the running editor.
 
 ```sh
 remile documents
 remile read --target TARGET_UUID --file main.tex
-remile replace --target TARGET_UUID --file main.tex --source-file /absolute/revised-main.tex --expected-sha256 HASH
+remile edit --target TARGET_UUID --file main.tex --find '\date{Draft}' \
+  --replace '\date{\today}' --expected-sha256 HASH --dry-run
+remile edit --target TARGET_UUID --file main.tex --find '\date{Draft}' \
+  --replace '\date{\today}' --expected-sha256 HASH
 remile save --target TARGET_UUID
+remile compile --target TARGET_UUID --wait
 ```
 
-Prepare the complete revised source from the `read` response and the citation response above. Use the exact returned SHA-256. An edit made since that read is rejected. The replacement keeps the open tabs and active file in place. Save or compile separately when needed. This recipe edits the source. It does not automatically choose or update a bibliography file. The in-app Reference picker performs that paired citation and bibliography action.
+`edit` supports LaTeX and Markdown buffers. A literal `--find` must match exactly once. Use `--start` with an optional `--length` for an explicit UTF-16 range. Omit the length to insert at the offset and use `--replace ''` to delete the selected text. Use `--find=--literal` or `--replace=--literal` for a value that starts with `--`. The response reports the original and resulting hashes, whether the text changed, and the edited range. Dry runs use the same checks and leave the editor buffer untouched. Applied edits support Undo and keep the active file and tabs in place. Save or compile after making the edits you need.
+
+For whole-buffer replacements, use `remile replace --target TARGET_UUID --file main.tex --source-file /absolute/revised-main.tex --expected-sha256 HASH`. The in-app Reference picker is available when a citation and its bibliography need to be updated together.
+
+```sh
+remile create-file --target TARGET_UUID --file acronym.tex --text '% Acronyms'
+remile read --target TARGET_UUID --file acronym.tex
+```
+
+`create-file` creates a `.tex`, `.bib`, `.sty` or `.cls` source in an existing project folder. Use `--source-file` for initial contents from a UTF-8 file or omit the content option for an empty source. It immediately writes to the project working copy, or to the working copy of a draft, and adds the source to the file list. For connected Overleaf projects, publication follows the existing sync workflow.
+
+| Error code | What to do |
+| --- | --- |
+| `source_conflict` | Read the file again and review the edit against the new source. `currentSHA256` identifies that source. |
+| `file_not_found` or `folder_not_found` | Use `files` to check the project path. |
+| `compile_in_progress` or `editor_busy` | Wait for compilation, sync, review or composition to finish. |
+| `match_not_found` or `ambiguous_match` | Read the source and use a longer literal or an explicit range. |
+| `invalid_range` | Choose UTF-16 offsets on character boundaries. |
+| `file_exists` | Read the existing file or choose another name. |
+| `target_not_open` or `wrong_document_type` | Use `documents` to choose an open, supported target. |
+| `request_timeout` | Check the current document state before retrying. |
 
 `status`, `read --target` and `diagnostics` inspect the running app through the same document sessions as the UI. For a loaded PDF, `status` reports its page count and one-based `currentPage`. A value of zero means no loaded PDF page is available. `reference citation` returns text. It does not simulate a click in the editor. `overleaf show` reports the locally observed Git sync state, not an independently verified remote snapshot.
+
+### Wait for a LaTeX build
+
+```sh
+remile compile --target TARGET_UUID --wait --json
+```
+
+With `--wait`, success means that this build produced a current PDF. The JSON includes the build ID, target, PDF path, page count and diagnostics. A failed, stopped, superseded or stale build returns a nonzero exit status. Commands can still inspect the editor while the CLI waits. A wait timeout leaves the build running. Use `status` or `logs` to check the result before starting another build.
+
+Use `compile` without `--wait` to start the build and return immediately. Its success response confirms that the editor started a build.
 
 ## Document tools
 
@@ -218,13 +256,15 @@ Use `files` to refresh the sidebar and list project-relative paths. Pass one of 
 | `library-search "question or keywords" [--no-boost] [--offset N]` | Search the current local library with the same engine and boosting policy as the app. Return ranked paths, pages, excerpts and matched terms |
 | `pdf-read [/path/document.pdf] [--page N] [--find text] [--render /path/new.png]` | Read PDF page text, annotation data and search bounds. Optionally render a page image |
 | `read [--file relative.tex]` | Read the buffer, SHA-256 and CLI edit ranges |
-| `replace --source-file /path/source --expected-sha256 HASH [--file relative.tex]` | Apply an undoable buffer edit |
+| `edit (--find TEXT \| --start UTF16 [--length UTF16]) --replace TEXT --expected-sha256 HASH [--dry-run]` | Apply or preview a checked edit to the current source |
+| `replace --source-file /path/source --expected-sha256 HASH [--file relative.tex]` | Apply an undoable whole-buffer edit |
+| `create-file --file relative.tex [--text TEXT \| --source-file /path/source]` | Create a source in an existing project folder |
 | `save [--output /path/new-project]` | Save the current document. New LaTeX drafts require a new project directory in `--output` |
 | `export --kind pdf --output /path/new.pdf` | Export PDF |
 | `export --kind source --output /path/new.md` | Export the Markdown buffer |
 | `export --kind source --output /path/new.zip` | Export a LaTeX project snapshot |
 | `logs [--tail characters]` | Read compiler output and structured diagnostics |
-| `compile [--scratch] [--submission-check]` | Compile or check the current source |
+| `compile [--scratch] [--submission-check] [--wait]` | Start a build or wait for its current PDF and diagnostics |
 | `submission-compare` | Check current and embedded sources with pdfLaTeX |
 | `submission-compare --status` | Read both results, progress, logs and captured source hashes |
 | `comments [--format markdown\|json] [--output /path/comments.json]` | Read or export current PDF comments, including unsaved notes |

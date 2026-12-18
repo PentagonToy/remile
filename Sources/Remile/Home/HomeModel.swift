@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 
 @MainActor
 final class HomeModel: ObservableObject {
-    let reader = ReadingSession()
+    let reader = ReadingSession(autosavesText: true)
     let libraryReader = ReadingSession(allowsWindowTabs: false)
     let libraryCanvas = PDFCanvasReuse<PDFSelectionView>()
     enum Focus { case workspace, editor, libraryDocument }
@@ -15,8 +15,17 @@ final class HomeModel: ObservableObject {
     // Keep only the address of a document displaced from the shared reader.
     private var libraryDocuments: [Page: URL] = [:]
     private var libraryOpenTask: Task<Void, Never>?
+    var closesWithDocument = false
+    var windowOpeningDocument: URL?
+    private(set) var openingDocument: URL?
 
     var hasEditor: Bool { texProject != nil || reader.url != nil || writer != nil }
+    var canOpenExternalInPlace: Bool {
+        page == .home && !hasEditor && libraryReader.url == nil && !opening && !openingLibraryDocument
+            && !overleaf.browsing && !overleaf.presented && !pdfSearchEditing.hasPendingEdits && error == nil
+            && !processing && !guidePresented && !settingsPresented && !askPresented
+            && !convertPresented && !compressPresented && !combinePresented
+    }
     var showsEditor: Bool { !overleaf.browsing && focus == .editor && hasEditor }
     var overleafProject: TeXProject? {
         guard let project = texProject, overleaf.connection(for: project.root) != nil else { return nil }
@@ -528,7 +537,7 @@ final class HomeModel: ObservableObject {
 
     private var queuedPDFs: [URL] = []
     func open(_ url: URL) { open(url, inNewPDFTab: true) }
-    func open(_ url: URL, inNewPDFTab: Bool) {
+    func open(_ url: URL, inNewPDFTab: Bool, recordRecent: Bool = true) {
         error = nil
         if libraryReader.url?.standardizedFileURL == url.standardizedFileURL {
             resumeLibraryDocument()
@@ -538,21 +547,24 @@ final class HomeModel: ObservableObject {
             if opening { queuedPDFs.append(url); return }
             if inNewPDFTab, RemileWindows.shared.openPDFTab(url, from: self) { return }
         }
-        if url.pathExtension.lowercased() == "docx" { openWriter(url); return }
+        if url.pathExtension.lowercased() == "docx" { openWriter(url, recordRecent: recordRecent); return }
         if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true { openTeX(url); return }
-        if url.pathExtension.lowercased() == "tex" { openTeX(url.deletingLastPathComponent()); return }
+        if url.pathExtension.lowercased() == "tex" {
+            openTeX(url.deletingLastPathComponent(), selecting: url.lastPathComponent)
+            return
+        }
         guard !opening else { return }
         let previousEditor = automationTarget
-        opening = true
+        opening = true; openingDocument = url
         Task {
             defer {
-                opening = false
+                opening = false; openingDocument = nil
                 if !queuedPDFs.isEmpty { open(queuedPDFs.removeFirst()) }
             }
             do {
                 let data = try await Task.detached(priority: .userInitiated) { try StoragePaths.readDocument(url) }.value
                 guard automationTarget == previousEditor else { return }
-                try openPreparedDocument(url, data: data)
+                try openPreparedDocument(url, data: data, recordRecent: recordRecent)
             } catch { self.error = error.localizedDescription }
         }
     }
@@ -650,7 +662,7 @@ final class HomeModel: ObservableObject {
         do {
             let root = try TeXDraft.create()
             do {
-                let project = try TeXProject(root, displayName: nil, draft: true)
+                let project = try TeXProject(root, displayName: nil, draft: true, autosavesSource: true)
                 project.savedDraft = { [weak self] in self?.recordRecent($0) }
                 texProject = project; page = .home; resumeEditor()
                 project.compile()
@@ -661,30 +673,40 @@ final class HomeModel: ObservableObject {
         let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = true; panel.title = "Open LaTeX Project"
         if panel.runModal() == .OK, let url = panel.url {
             if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true && url.pathExtension.lowercased() == "zip" { importTeXArchive(url) }
-            else { openTeX(url.pathExtension.lowercased() == "tex" ? url.deletingLastPathComponent() : url) }
+            else { RemileWindows.shared.openExternalDocument(url) }
         }
     }
-    func openTeX(_ root: URL) {
+    func openTeX(_ root: URL) { openTeX(root, selecting: nil) }
+
+    private func openTeX(_ root: URL, selecting source: String?) {
         if overleaf.connection(for: root) != nil {
             let cached = FileManager.default.fileExists(atPath: root.path)
-            overleaf.requestConnection(allowOffline: cached) { [weak self] in self?.openTeXProject(root) }
-        } else { openTeXProject(root) }
+            overleaf.requestConnection(allowOffline: cached) { [weak self] in self?.openTeXProject(root, selecting: source) }
+        } else { openTeXProject(root, selecting: source) }
     }
-    private func openTeXProject(_ root: URL) {
-        if let current = texProject, current.root.path == root.standardizedFileURL.path { resumeEditor(); return }
+    private func openTeXProject(_ root: URL, selecting source: String?) {
+        if let current = texProject, current.root.path == root.standardizedFileURL.path {
+            if let source { current.selectOpenedSource(source) }
+            resumeEditor()
+            return
+        }
         let connection = overleaf.connection(for: root)
         let fromLibrary = overleaf.browsing && connection != nil
-        if connection != nil, RemileWindows.shared.focusOpenTeXProject(root) { return }
+        if connection != nil, RemileWindows.shared.focusOpenTeXProject(root, selecting: source) { return }
         if let warm = overleaf.takeWarmProject(root) {
             guard reader.close(), closeTeX() else { _ = overleaf.retainWarmProject(warm); return }
             warm.liveWorkspace.reopen()
+            if let source { warm.selectOpenedSource(source) }
             returnsToOverleafLibrary = fromLibrary
             texProject = warm; resumeEditor(); recordRecent(warm.root)
             return
         }
         do {
             let marks = connection.map { EditorEditMarks.Shared(root: StorageLocation.root(), machine: StorageLocation.machineID(), project: $0.projectID) }
-            let project = try TeXProject(root, historyEnabled: connection == nil, displayName: connection?.name, sharedEditMarks: marks, waitForOverleaf: connection != nil)
+            let project = try TeXProject(root, historyEnabled: connection == nil, displayName: connection?.name,
+                                         sharedEditMarks: marks, waitForOverleaf: connection != nil,
+                                         autosavesSource: connection == nil)
+            if let source { project.selectOpenedSource(source) }
             guard reader.close(), closeTeX() else { return }
             returnsToOverleafLibrary = fromLibrary
             texProject = project; resumeEditor()
@@ -711,19 +733,19 @@ final class HomeModel: ObservableObject {
         model.didVisit = { [weak self] in self?.recordRecent($0) }
         return model
     }
-    func openWriter(_ url: URL) {
+    func openWriter(_ url: URL, recordRecent: Bool = true) {
         guard !opening else { return }
         let previousEditor = automationTarget
-        let model = makeWriter(); opening = true; error = nil
+        let model = makeWriter(); opening = true; openingDocument = url; error = nil
         Task {
-            defer { opening = false }
+            defer { opening = false; openingDocument = nil }
             let loaded = await model.openFile(url, recordRecent: false)
             guard automationTarget == previousEditor else { return }
             guard loaded else { error = model.error; return }
             guard reader.close(beforeClosing: { closeTeX() }) else { return }
             writer = model
             resumeEditor()
-            recordRecent(url)
+            if recordRecent { self.recordRecent(url) }
         }
     }
     func newWriter() {

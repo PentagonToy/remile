@@ -75,6 +75,9 @@ struct MarkdownWorkspace: View {
             HStack(spacing: 14) {
                 Text(presentation.mode == .read ? "Reading" : "Markdown source")
                 Spacer()
+                if let error = session?.textSaveError {
+                    Text(error).lineLimit(1).foregroundStyle(RemileStyle.warning).remileHelp(error)
+                }
                 if presentation.printing { ProgressView().controlSize(.small); Text("Preparing print…") }
                 Text("\(preview.wordCount) words")
                 if presentation.mode != .read { CopilotCompletionButton() }
@@ -117,8 +120,9 @@ struct MarkdownWorkspace: View {
             }
         }
         .onChange(of: livePreview) { if livePreview, presentation.mode != .edit { preview.retryRemoteImages() } }
-        .onDisappear { editor.suspend(); session?.editSource = nil; editor.writingReview = nil }
+        .onDisappear { editor.suspend(); session?.editSource = nil; session?.isComposingText = nil; editor.writingReview = nil }
         .onAppear {
+            session?.isComposingText = { [weak editor = editor] in editor?.textView?.hasMarkedText() == true }
             assistant.useHistory(fileURL?.path)
             session?.editSource = { [weak editor = editor, weak state = presentation, weak session = session, weak undoManager = undoManager] before, after in
                 guard let session, let state, !Task.isCancelled, case .markdown(let current) = session.document.content, current == before else { return false }

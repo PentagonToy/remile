@@ -20,7 +20,7 @@ The list shows disk usage for each copy. remile checks each copy against Overlea
 
 remile restores local edits when it opens a cached project and checks Overleaf for changes when online. Returning to the library or quitting normally also tries to sync outstanding edits. Changes in older cached copies may need review before their first sync.
 
-Hover over the sync control beside **Compile** to see its current status. Choose **Sync now** for an immediate check. remile combines independent edits, including edits in different sections of the same file. When text overlaps, remile keeps Overleaf’s text and saves your draft under **Open recovered drafts…**. Changes such as competing moves can still need review. [Sync timing and recovery](../overleaf-realtime.md)
+Hover over the sync control beside **Compile** to see its current status. Choose **Sync now** for an immediate check. remile combines independent edits, including edits in different sections of the same file. When text overlaps, remile keeps Overleaf’s text and saves your draft under **Open recovered drafts…**. Changes such as competing moves can still need review. In **Review changes**, use the arrows to step through changes within a file. [Sync timing and recovery](../overleaf-realtime.md)
 
 The [file tree](latex.md#find-your-way) and [source editor](latex.md#find-and-complete) work as in local LaTeX. Drop a folder into **Files** to add its contents. Empty folders stay on this Mac until they contain a file.
 

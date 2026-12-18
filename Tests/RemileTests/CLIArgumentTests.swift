@@ -21,6 +21,59 @@ final class CLIArgumentTests: XCTestCase {
             line: line)
     }
 
+    func testOptionsAndLiteralQueriesShareOneParse() throws {
+        let options = try EditorCLIArguments.parse(command: "writer-page", options:
+            ["--header=--clear-footer", "--expected-sha256=" + sourceSHA256, "--json"])
+        XCTAssertEqual(options.values["--header"], "--clear-footer")
+        XCTAssertEqual(options.flags, ["--json"])
+        let search = try EditorCLIArguments.parse(command: "library-search", options:
+            ["--offset=2", "--", "--no-boost", "--help", "--json"])
+        XCTAssertEqual(search.values["--offset"], "2")
+        XCTAssertEqual(search.positionals, ["--no-boost", "--help", "--json"])
+        XCTAssertTrue(search.flags.isEmpty)
+        accepts("compile", ["--target=" + target, "--wait", "--json"])
+        accepts("reference", ["detach", "--id=" + target, "--attachment=" + target, "--expected-revision=" + target, "--json"])
+        rejects("compile", ["--wait=true"])
+        rejects("compile", ["--json", "--json"])
+        rejects("read", ["--file="])
+    }
+
+    func testSmallSourceEditAndCreationArguments() throws {
+        let checked = ["--expected-sha256", sourceSHA256]
+        let options = try EditorCLIArguments.validate(command: "edit", options:
+            ["--file", "main.tex", "--find=--literal", "--replace", "", "--dry-run"] + checked)
+        XCTAssertEqual(options["--find"], "--literal")
+        XCTAssertEqual(options["--replace"], "")
+        accepts("edit", ["--start", "0", "--replace", "Text", "--target", target] + checked)
+        rejects("edit", ["--find", "old", "--replace", "new"])
+        rejects("edit", ["--find", "old", "--start", "0", "--replace", "new"] + checked)
+        rejects("edit", ["--find=", "--replace", "new"] + checked)
+        rejects("edit", ["--find", "old", "--length", "2", "--replace", "new"] + checked)
+        accepts("create-file", ["--file", "paper/acronym.tex", "--text="])
+        rejects("create-file", ["--file", "paper/../acronym.tex"])
+        rejects("create-file", ["--file", "paper/acronym.pdf"])
+        rejects("create-file", ["--file", "acronym.tex", "--text=", "--source-file", "/tmp/file.tex"])
+    }
+
+    func testSmallSourceEditUsesExactlyOneLiteralMatchOrUTF16Range() throws {
+        let input = "🌊 AAA"
+        var request = EditorBridge.Request(operation: "edit", source: "x", expectedSHA256: EditorBridge.digest(input))
+        request.find = "AA"
+        XCTAssertThrowsError(try EditorSourceMutation.prepare(request, current: input)) {
+            XCTAssertEqual(($0 as? EditorSourceMutation.Failure)?.code, "ambiguous_match")
+        }
+        request.find = nil
+        request.start = 1
+        XCTAssertThrowsError(try EditorSourceMutation.prepare(request, current: input)) {
+            XCTAssertEqual(($0 as? EditorSourceMutation.Failure)?.code, "invalid_range")
+        }
+        request.start = 3
+        request.length = 2
+        let edit = try EditorSourceMutation.prepare(request, current: input)
+        XCTAssertEqual(edit.source, "🌊 xA")
+        XCTAssertEqual(edit.range, NSRange(location: 3, length: 2))
+    }
+
     func testRangesAndPaths() {
         // A malformed range must never become an unrestricted edit of the active document.
         accepts(

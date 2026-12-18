@@ -145,7 +145,6 @@
       "sources": [
         "Sources/Remile/App/RemileApp.swift",
         "Sources/Remile/Assistant/ChatGPTSettings.swift",
-        "Sources/Remile/Convert/ConvertWorkspace.swift",
         "Sources/Remile/LaTeX/TeXSetupGuide.swift",
         "Sources/Remile/Overleaf/OverleafLibraryWorkspace.swift",
         "Sources/Remile/PDF/PDFPageOCR.swift",
@@ -155,7 +154,6 @@
     {
       "name": "checkmark.circle.fill",
       "sources": [
-        "Sources/Remile/Convert/ConvertWorkspace.swift",
         "Sources/Remile/LaTeX/TeXSubmissionCheck.swift",
         "Sources/Remile/LaTeX/TeXWorkspace.swift",
         "Sources/Remile/Overleaf/OverleafViews.swift",
@@ -171,7 +169,6 @@
     {
       "name": "chevron.down",
       "sources": [
-        "Sources/Remile/Home/CombineWorkspace.swift",
         "Sources/Remile/LaTeX/TeXProjectSidebar.swift",
         "Sources/Remile/LaTeX/TeXWorkspace.swift",
         "Sources/Remile/Markdown/EditorFind.swift",
@@ -209,8 +206,8 @@
     {
       "name": "chevron.up",
       "sources": [
-        "Sources/Remile/Home/CombineWorkspace.swift",
         "Sources/Remile/Markdown/EditorFind.swift",
+        "Sources/Remile/Overleaf/OverleafViews.swift",
         "Sources/Remile/PDF/PDFWorkspace.swift",
         "Sources/Remile/Search/SearchPreviewSplit.swift"
       ]
@@ -278,6 +275,7 @@
     {
       "name": "doc.on.doc",
       "sources": [
+        "Sources/Remile/Convert/ConvertWorkspace.swift",
         "Sources/Remile/LaTeX/TeXSetupGuide.swift",
         "Sources/Remile/Reference/ReferenceCleanupReview.swift",
         "Sources/Remile/Reference/ReferencePicker.swift"
@@ -292,8 +290,6 @@
     {
       "name": "doc.richtext",
       "sources": [
-        "Sources/Remile/Convert/ConvertWorkspace.swift",
-        "Sources/Remile/Home/CombineWorkspace.swift",
         "Sources/Remile/Home/WorkspaceNavigation.swift",
         "Sources/Remile/LaTeX/TeXHistoryPanel.swift",
         "Sources/Remile/LaTeX/TeXWorkspace.swift",
@@ -305,8 +301,6 @@
     {
       "name": "doc.text",
       "sources": [
-        "Sources/Remile/Convert/ConvertWorkspace.swift",
-        "Sources/Remile/Home/CombineWorkspace.swift",
         "Sources/Remile/PDF/PDFWorkspace.swift",
         "Sources/Remile/Reference/ReferenceKind.swift",
         "Sources/Remile/Search/SearchCover.swift"
@@ -617,9 +611,8 @@
       "name": "plus",
       "sources": [
         "Sources/Remile/App/ReaderZoom.swift",
-        "Sources/Remile/Convert/ConvertWorkspace.swift",
+        "Sources/Remile/Convert/DocumentToolStyle.swift",
         "Sources/Remile/Documents/ReadingSession.swift",
-        "Sources/Remile/Home/CombineWorkspace.swift",
         "Sources/Remile/LaTeX/TeXFileTabs.swift",
         "Sources/Remile/LaTeX/TeXProjectSidebar.swift",
         "Sources/Remile/Markdown/EditorCompletion.swift",
@@ -851,8 +844,8 @@
       "name": "xmark",
       "sources": [
         "Sources/Remile/Assistant/AssistantPanel.swift",
-        "Sources/Remile/Convert/ConvertWorkspace.swift",
-        "Sources/Remile/Home/CombineWorkspace.swift",
+        "Sources/Remile/Convert/DocumentQueueRow.swift",
+        "Sources/Remile/Convert/DocumentToolStyle.swift",
         "Sources/Remile/LaTeX/TeXAskPanel.swift",
         "Sources/Remile/LaTeX/TeXFileTabs.swift",
         "Sources/Remile/Markdown/EditorFind.swift",

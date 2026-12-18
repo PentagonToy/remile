@@ -2,7 +2,12 @@
 
 ## Unreleased
 
-- **Overleaf.** Select several projects and drag them to another tag. In Compare changes, choose This Mac or Overleaf to apply that version of a file, or preview the combined changes before applying them.
+- **Documents.** Open a mail attachment or another document without closing the project you are editing. PDFs join an open reading window when available. Named Markdown and local LaTeX files save automatically and keep your edits open if another app changes the file.
+- **Overleaf.** Select several projects and drag them to another tag. In Compare changes, choose This Mac or Overleaf to apply that version of a file, or preview the combined changes before applying them. Use the arrows to step through changes in a file. The toolbar clears the review prompt when the local and remote versions match.
+- **LaTeX and Overleaf.** Type a defined acronym in prose to choose the matching LaTeX command. Suggestions follow the project's acronym package and offer sentence-start and plural forms.
+- **PDF tools.** Arrange PDFs, images, Word and Markdown in one queue. Save one PDF or separate files, or open a converted PDF directly in Compress.
+- **Writing.** Inline suggestions from Copilot and Apple Intelligence make room for the text that follows the cursor. Copilot uses the current LaTeX file to suggest commands, formulae and blocks alongside prose.
+- **CLI.** Edit one part of a source file with a checked hash, preview an edit, or create a LaTeX source from the terminal. Source errors identify what blocked the operation. Command help is available as terminal text or JSON, and `compile --wait` returns the PDF and diagnostics from the started build.
 
 ## 0.3.2 — 16 December 2026
 

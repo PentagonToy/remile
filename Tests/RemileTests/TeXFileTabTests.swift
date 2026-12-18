@@ -363,15 +363,15 @@ import SwiftUI
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
         let source = root.appendingPathComponent("project")
-        let mailbox = root.appendingPathComponent("mailbox")
+        let mailbox = root.appendingPathComponent("Library/Application Support/local.remile.app/Automation")
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: mailbox, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        let main = "Introduction\nKeep the cursor within this sentence.\n"
+        let main = "\\documentclass{article}\n\\begin{document}\nIntroduction\nKeep the cursor within this sentence.\n\\end{document}\n"
         let section = "A project section.\n"
         try main.write(to: source.appendingPathComponent("main.tex"), atomically: true, encoding: .utf8)
         try section.write(to: source.appendingPathComponent("section.tex"), atomically: true, encoding: .utf8)
-        let project = try TeXProject(source, historyEnabled: false)
+        let project = try TeXProject(source, historyEnabled: true)
         let home = HomeModel(index: LibraryIndex(location: root.appendingPathComponent("index.sqlite")),
                              overleaf: OverleafLibrary(directory: root.appendingPathComponent("overleaf")))
         home.texProject = project
@@ -401,6 +401,34 @@ import SwiftUI
             return try XCTUnwrap(reply as? [String: Any])
         }
 
+        let executable = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("Remile")
+        func cli(_ arguments: [String], status: Int32 = 0) async throws -> [String: Any] {
+            let result = try await Task.detached {
+                let child = Process()
+                child.executableURL = executable
+                child.arguments = ["--cli"] + arguments
+                var env = ProcessInfo.processInfo.environment
+                env["CFFIXED_USER_HOME"] = root.path
+                child.environment = env
+                let output = Pipe()
+                child.standardOutput = output
+                try child.run()
+                let data = output.fileHandleForReading.readDataToEndOfFile()
+                child.waitUntilExit()
+                return (child.terminationStatus, data)
+            }.value
+            XCTAssertEqual(result.0, status, arguments.joined(separator: " "))
+            let output = try JSONSerialization.jsonObject(with: result.1)
+            return try XCTUnwrap(output as? [String: Any])
+        }
+
+        let overview = try await cli(["help"])
+        let commands = try XCTUnwrap(overview["commands"] as? [String])
+        XCTAssertEqual(Set(commands.compactMap { $0.split(separator: " ").first.map(String.init) }), EditorCLIArguments.commands)
+        let help = try await cli(["reference", "detach", "--help", "--json"])
+        XCTAssertEqual(help["commands"] as? [String], ["reference detach"])
+        XCTAssertEqual(help["options"] as? [String], ["--attachment", "--expected-revision", "--id", "--json"])
+
         let denied = try await call(.init(operation: "open", file: source.path))
         XCTAssertEqual(denied["ok"] as? Bool, false)
         XCTAssertTrue(home.texProject === project)
@@ -426,16 +454,84 @@ import SwiftUI
         XCTAssertTrue(project.backFiles.isEmpty)
         XCTAssertEqual(editor.selectedRange(), selection)
 
-        let prefix = "Added line.\n"
+        let prefix = "% Added line.\n"
         let active = try await call(.init(operation: "replace", file: "main.tex", source: prefix + main, expectedSHA256: EditorBridge.digest(main)))
         XCTAssertEqual(active["ok"] as? Bool, true)
         XCTAssertEqual(project.buffers["main.tex"], prefix + main)
         XCTAssertEqual((editor.string as NSString).substring(with: editor.selectedRange()), "cursor")
         XCTAssertEqual(project.openFiles, ["main.tex"])
 
+        let checked = EditorBridge.digest(prefix + main)
+        var edit = EditorBridge.Request(operation: "edit", target: project.identity, file: "main.tex",
+                                        source: "Changed introduction", expectedSHA256: EditorBridge.digest(main))
+        edit.find = "Introduction"
+        let stale = try await call(edit)
+        XCTAssertEqual(stale["code"] as? String, "source_conflict")
+        XCTAssertEqual(stale["currentSHA256"] as? String, checked)
+        XCTAssertEqual(project.buffers["main.tex"], prefix + main)
+
+        edit = .init(operation: "edit", target: project.identity, file: "main.tex",
+                     source: "Changed introduction", expectedSHA256: checked, find: "Introduction")
+        project.compiling = true
+        let busy = try await call(edit)
+        XCTAssertEqual(busy["code"] as? String, "compile_in_progress")
+        project.compiling = false
+        let command = ["edit", "--target", project.identity.uuidString, "--file", "main.tex",
+                       "--find", "Introduction", "--replace", "Changed introduction", "--expected-sha256", checked]
+        let preview = try await cli(command + ["--dry-run"])
+        XCTAssertEqual(preview["dryRun"] as? Bool, true)
+        XCTAssertEqual(preview["changed"] as? Bool, true)
+        XCTAssertEqual(project.buffers["main.tex"], prefix + main)
+
+        let applied = try await cli(command)
+        XCTAssertEqual(applied["sha256"] as? String, preview["sha256"] as? String)
+        XCTAssertEqual(project.buffers["main.tex"], prefix + main.replacingOccurrences(of: "Introduction", with: "Changed introduction"))
+        XCTAssertEqual(try String(contentsOf: source.appendingPathComponent("main.tex"), encoding: .utf8), main)
+        XCTAssertEqual((editor.string as NSString).substring(with: editor.selectedRange()), "cursor")
+        let saved = try await cli(["save", "--target", project.identity.uuidString])
+        XCTAssertEqual(saved["ok"] as? Bool, true)
+        XCTAssertEqual(try String(contentsOf: source.appendingPathComponent("main.tex"), encoding: .utf8), project.buffers["main.tex"])
+        if ProcessInfo.processInfo.environment["REMILE_CLI_PDF_SMOKE"] == "1" {
+            let compilation = try await cli(["compile", "--target=" + project.identity.uuidString, "--wait"])
+            XCTAssertEqual(compilation["ok"] as? Bool, true, project.log)
+            XCTAssertEqual(compilation["compiling"] as? Bool, false)
+            let pdf = try XCTUnwrap(compilation["pdf"] as? String)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: pdf))
+            XCTAssertTrue(project.pdf?.string?.contains("Changed introduction") == true, project.log)
+            let rendered = try await cli(["read", "--target=" + project.identity.uuidString, "--format=text", "--json"])
+            XCTAssertTrue((rendered["text"] as? String)?.contains("Changed introduction") == true)
+        }
+        undo.undo()
+        XCTAssertEqual(project.buffers["main.tex"], prefix + main)
+
+        let missing = try await call(.init(operation: "edit", file: "missing.tex"))
+        XCTAssertEqual(missing["code"] as? String, "file_not_found")
+        let missingFolder = try await call(.init(operation: "create-file", file: "missing/extra.tex"))
+        XCTAssertEqual(missingFolder["code"] as? String, "folder_not_found")
+
+        let initial = "% Acronyms\n"
+        let created = try await cli(["create-file", "--target", project.identity.uuidString, "--file", "acronym.tex", "--text", initial])
+        XCTAssertEqual(created["saved"] as? Bool, true)
+        XCTAssertEqual(created["sha256"] as? String, EditorBridge.digest(initial))
+        let newSource = try await call(.init(operation: "read", file: "acronym.tex"))
+        XCTAssertEqual(newSource["source"] as? String, initial)
+        let duplicate = try await cli(["create-file", "--file", "acronym.tex", "--text", "Replacement"], status: 1)
+        XCTAssertEqual(duplicate["code"] as? String, "file_exists")
+        XCTAssertEqual(try String(contentsOf: source.appendingPathComponent("acronym.tex"), encoding: .utf8), initial)
+        XCTAssertEqual(project.openFiles, ["main.tex"])
+
         let selected = try await call(.init(operation: "select", file: "section.tex"))
         XCTAssertEqual(selected["ok"] as? Bool, true)
         XCTAssertEqual(project.openFiles, ["main.tex", "section.tex"])
+        if ProcessInfo.processInfo.environment["REMILE_CLI_PDF_SMOKE"] == "1" {
+            let hash = EditorBridge.digest(try XCTUnwrap(project.buffers["main.tex"]))
+            let bad = try await cli(["edit", "--target=" + project.identity.uuidString, "--file=main.tex",
+                                     "--find=Introduction", #"--replace=\remileUndefinedCommand"#, "--expected-sha256=" + hash])
+            XCTAssertEqual(bad["ok"] as? Bool, true)
+            let failed = try await cli(["compile", "--target", project.identity.uuidString, "--wait"], status: 1)
+            XCTAssertEqual(failed["code"] as? String, "compile_failed")
+            XCTAssertFalse((failed["diagnostics"] as? [[String: Any]] ?? []).isEmpty)
+        }
     }
 
     func testSelectReorderAndCloseKeepUnsavedBuffers() throws {

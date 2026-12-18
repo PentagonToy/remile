@@ -50,7 +50,11 @@ actor DocumentConverter {
                 defer { if scope { url.stopAccessingSecurityScopedResource() } }
                 do {
                     let kind: String
-                    if ["md", "markdown"].contains(url.pathExtension.lowercased()) {
+                    if url.pathExtension.lowercased() == "pdf" {
+                        guard let document = PDFDocument(url: url), !document.isLocked, document.pageCount > 0 else { throw Failure.empty }
+                        try FileManager.default.copyItem(at: url, to: output)
+                        kind = "PDF"
+                    } else if ["md", "markdown"].contains(url.pathExtension.lowercased()) {
                         let source = try String(contentsOf: url, encoding: .utf8)
                         var builder = MarkdownHTML(baseURL: url)
                         let html = try builder.document(source)

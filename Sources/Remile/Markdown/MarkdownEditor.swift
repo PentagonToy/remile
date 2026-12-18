@@ -88,6 +88,10 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         view.textContainer?.widthTracksTextView = true; view.textContainerInset = NSSize(width: 24, height: 24)
         view.delegate = self; view.setAccessibilityLabel("Markdown source")
         view.backgroundColor = NSColor(RemileStyle.surface); view.textColor = NSColor(RemileStyle.ink)
+        view.suggestAtCaret = { [weak self, weak view] in
+            guard let self, let view, self.texTheme != nil, !self.findState.visible, CopilotExtension.canComplete else { return }
+            self.assistance.schedule(view, file: self.completionFile, latex: true)
+        }
         view.sourceInteraction = { [weak self] in self?.fadeFlash(); self?.writingReview?.dismissSuggestion(); self?.dismissDraftNotice() }
         view.inspectCitation = { [weak self] key in self?.inspectCitation?(key) }
         view.proofreadSelection = { [weak self, weak view] range in
@@ -130,14 +134,14 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         }
         view.findAction = { [weak self] in self?.find($0) }
         view.explicitCompletion = { [weak self] in guard let self, self.texTheme != nil else { return false }; self.complete(); return true }
-        view.resigned = { [weak self] in
+        view.resigned = { [weak self] closeDocument in
             self?.pendingTeXAcceptance = nil
             self?.citationContinuation = nil
             self?.completionTask?.cancel()
             self?.completionTask = nil
             self?.completion.dismiss()
             self?.assistance.cancel()
-            if let self, CopilotExtension.enabled {
+            if closeDocument, let self, CopilotExtension.enabled {
                 CopilotExtension.shared.closeDocument(file: self.completionFile, latex: self.texTheme != nil)
             }
         }
@@ -459,6 +463,9 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
             if self.texTheme != nil, ReferenceCitationCompletion.prefix(source, selection: selection) != nil, custom == nil { self.completion.dismiss(); return }
             self.completion.show(in: view, tex: self.texTheme != nil, custom: custom, checkpoint: self.mathCheckpoints.ticket(), prepare: self.prepareCitation, failure: self.citationFailure, explicit: explicit)
             if self.completion.visible { self.assistance.cancel() }
+            else if explicit, self.texTheme != nil, CopilotExtension.canComplete {
+                self.assistance.schedule(view, file: self.completionFile, latex: true)
+            }
         }
     }
 
@@ -741,6 +748,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         NativeScrollMotion.attach(scroll).scroll(to: target.midY - clip.bounds.height / 2)
     }
     func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
+        if assistance.isInsertingSuggestion { return true }
         if texTheme != nil, !textView.hasMarkedText(), affectedCharRange == textView.selectedRange(),
            continuesCitation(in: textView), let replacementString,
            textView.undoManager?.isUndoing != true, textView.undoManager?.isRedoing != true {
@@ -798,13 +806,13 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
             }
         }
         if commandSelector == #selector(NSResponder.insertTab(_:)) {
+            if assistance.accept(textView) { return true }
             if mathDocument != nil, let destination = TeXMathEditing.tabDestination(textView.string, selection: textView.selectedRange(), checkpoint: mathCheckpoints.ticket()) {
                 let range = NSRange(location: destination, length: 0)
                 textView.setSelectedRange(range)
                 textView.scrollRangeToVisible(range)
                 return true
             }
-            if assistance.accept(textView) { return true }
             if texTheme != nil, let change = EditorSourceEditing.indent(textView.string, selection: textView.selectedRange(), reverse: false) { apply(change, name: "Indent"); return true }
         }
         if commandSelector == #selector(NSResponder.insertBacktab(_:)), texTheme != nil, let change = EditorSourceEditing.indent(textView.string, selection: textView.selectedRange(), reverse: true) { apply(change, name: "Outdent"); return true }
@@ -962,13 +970,14 @@ final class MarkdownSourceTextView: NSTextView {
     var syncSelection: () -> Void = {}
     var suggestSpelling: (NSRange) -> Bool = { _ in false }
     var sourceInteraction: () -> Void = {}
+    var suggestAtCaret: () -> Void = {}
     var completionKey: (NSEvent) -> Bool = { _ in false }
     var inspectCitation: ((String) -> Void)?
     var proofreadSelection: (NSRange) -> Void = { _ in }
     var markdownMode = true
     var equationTemplatesEnabled = false
     private(set) var typingMathScript = false
-    var resigned: () -> Void = {}
+    var resigned: (Bool) -> Void = { _ in }
     var focusChanged: (Bool) -> Void = { _ in }
     var attached: () -> Void = {}
     var explicitCompletion: () -> Bool = { false }
@@ -1028,9 +1037,10 @@ final class MarkdownSourceTextView: NSTextView {
         super.keyDown(with: event)
     }
     override func mouseDown(with event: NSEvent) {
-        sourceInteraction(); resigned(); super.mouseDown(with: event)
-        guard event.clickCount == 2 else { return }
+        sourceInteraction(); resigned(false); super.mouseDown(with: event)
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if event.clickCount == 1, modifiers.isEmpty { suggestAtCaret(); return }
+        guard event.clickCount == 2 else { return }
         if modifiers.isEmpty, selectedRanges.count == 1, suggestSpelling(selectedRange()) { return }
         syncSelection()
     }
@@ -1040,7 +1050,7 @@ final class MarkdownSourceTextView: NSTextView {
         return focused
     }
     override func resignFirstResponder() -> Bool {
-        resigned()
+        resigned(true)
         let resigned = super.resignFirstResponder()
         if resigned { focusChanged(false) }
         return resigned

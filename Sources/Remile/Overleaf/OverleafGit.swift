@@ -378,8 +378,13 @@ enum OverleafGit {
             _ = try run(["add", "-A"], at: stage)
             let dirty = try run(["diff", "--cached", "--quiet"], at: stage, allowFailure: true).status != 0
             if dirty { _ = try run(["-c", "commit.gpgsign=false", "commit", "-m", "Local writing changes"], at: stage) }
+            let localHead = try head(stage)
+            if try sameTree(localHead, remote, at: stage) {
+                guard try fingerprint(root) == before else { throw SnapshotChanged() }
+                return Review(connection: connection, root: root, stage: stage, fingerprint: before, remoteHead: remote,
+                              transport: transport, changes: [], localChanges: false)
+            }
             let localFiles = try OverleafSourceFiles.scan(stage)
-            let localHead = try run(["rev-parse", "HEAD"], at: stage).text.trimmingCharacters(in: .whitespacesAndNewlines)
             let conflicts: Set<String>
             let base: String
             let ancestor = try run(["merge-base", localHead, remote], at: stage, allowFailure: true)
@@ -409,7 +414,8 @@ enum OverleafGit {
                 let text = data.count < 600_000 && !data.contains(0) ? String(data: data, encoding: .utf8) ?? "Binary file" : "Binary file"
                 return (text, true)
             }
-            let changes = try Set(localNames + remoteNames).sorted().map { path in
+            let paths = includeContents ? differentVersions.union(conflicts) : Set(localNames + remoteNames)
+            let changes = try paths.sorted().map { path in
                 // Automatic sync needs paths and conflict flags, not three display copies per file.
                 if !includeContents { return Change(path: path, local: "", remote: "", result: "", conflict: conflicts.contains(path)) }
                 let url = try TeXFileSystem.url(path, root: stage)

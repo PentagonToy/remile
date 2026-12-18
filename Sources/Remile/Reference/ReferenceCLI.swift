@@ -3,10 +3,13 @@ import Foundation
 /// The native catalogue contract, including revision-checked writes.
 enum ReferenceCLI {
     static func response(_ options: [String], repository: ReferenceRepository = ReferenceRepository()) throws -> [String: Any] {
-        try EditorCLIArguments.validate(command: "reference", options: options)
-        func option(_ key: String) -> String? { options.firstIndex(of: key).map { options[$0 + 1] } }
+        try response(EditorCLIArguments.parse(command: "reference", options: options), repository: repository)
+    }
+
+    static func response(_ parsed: EditorCLIArguments.Parsed, repository: ReferenceRepository = ReferenceRepository()) throws -> [String: Any] {
+        func option(_ key: String) -> String? { parsed.values[key] }
         // Evidence services validate identity themselves. Avoid loading the catalogue twice.
-        switch options.first {
+        switch parsed.positionals.first {
         case "storage":
             return ["ok": true, "schema": 1, "referenceDirectory": repository.root.path, "settingsFile": UserDefaults.standard.string(forKey: StoragePaths.settingsPreference) ?? ""]
         case "passages":
@@ -37,20 +40,20 @@ enum ReferenceCLI {
         if let raw = option("--libraries") {
             let values = raw.split(separator: ",", omittingEmptySubsequences: false)
             let ids = values.compactMap { UUID(uuidString: String($0)) }
-            guard options.first == "suggest", option("--library") == nil, !values.isEmpty, values.count <= 64, ids.count == values.count, ids.allSatisfy({ id in libraries.contains { $0.id == id } }) else { throw ReferenceFailure("Use --libraries with up to 64 existing IDs separated by commas for suggest.") }
+            guard parsed.positionals.first == "suggest", option("--library") == nil, !values.isEmpty, values.count <= 64, ids.count == values.count, ids.allSatisfy({ id in libraries.contains { $0.id == id } }) else { throw ReferenceFailure("Use --libraries with up to 64 existing IDs separated by commas for suggest.") }
             citationLibraries = Set(ids)
         }
         func file() throws -> URL {
             guard let path = option("--source-file"), path.hasPrefix("/") else { throw ReferenceFailure("Provide an absolute --source-file path.") }
             return URL(fileURLWithPath: path)
         }
-        if options.first == "collect" {
+        if parsed.positionals.first == "collect" {
             guard let library else { throw ReferenceFailure("Choose a destination library ID.") }
             let collected = try ReferenceCollect.save(file(), library: library, repository: repository)
             let record = try repository.records().first { $0.id == collected.id } ?? collected
             return ["ok": true, "schema": 1, "id": record.id.uuidString, "key": record.citationKey, "revision": record.revision.uuidString, "library": library.uuidString]
         }
-        if options.first == "import" {
+        if parsed.positionals.first == "import" {
             guard let library else { throw ReferenceFailure("Choose a destination library ID.") }
             let imported = try repository.importFiles([file()], libraryID: library)
             let ids = Set(imported.map(\.id))
@@ -58,7 +61,7 @@ enum ReferenceCLI {
             return ["ok": true, "schema": 1, "references": saved.map { ["id": $0.id.uuidString, "revision": $0.revision.uuidString] }]
         }
         let writes = ["update", "attach", "detach", "trash", "restore", "regenerate-key"]
-        if let action = options.first, writes.contains(action) {
+        if let action = parsed.positionals.first, writes.contains(action) {
             guard let id = option("--id").flatMap(UUID.init(uuidString:)), let expected = option("--expected-revision").flatMap(UUID.init(uuidString:)), let record = records.first(where: { $0.id == id }), record.revision == expected else { throw ReferenceFailure("The reference changed. Read it again before writing.") }
             switch action {
             case "update":
@@ -82,10 +85,10 @@ enum ReferenceCLI {
             guard let updated = try repository.records().first(where: { $0.id == id }) else { throw ReferenceFailure("Read the catalogue to confirm the operation outcome.") }
             return ["ok": true, "schema": 1, "id": updated.id.uuidString, "revision": updated.revision.uuidString]
         }
-        switch options.first {
+        switch parsed.positionals.first {
         case "libraries": return ["ok": true, "schema": 1, "libraries": libraries.map { library in ["id": library.id.uuidString, "name": library.name, "parentID": library.parentID?.uuidString ?? "", "kind": library.parentID == nil ? "library" : "collection", "count": records.filter { ($0.library == library.id || $0.collectionID == library.id) && !inTrash($0) }.count] as [String: Any] }]
         case "list":
-            let trash = options.contains("--trash"), text = option("--query") ?? ""
+            let trash = parsed.flags.contains("--trash"), text = option("--query") ?? ""
             let sorting = ReferenceSort(column: ReferenceColumn(rawValue: option("--sort") ?? "title") ?? .title, ascending: option("--order") != "desc")
             let rows = sorting.sorted(records.filter { inTrash($0) == trash && (library == nil || $0.library == library || $0.collectionID == library) && $0.matchesSearch(text) })
             let offset = Int(option("--offset") ?? "0") ?? 0, limit = Int(option("--limit") ?? "50") ?? 50

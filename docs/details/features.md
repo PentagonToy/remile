@@ -2,9 +2,11 @@
 
 ## Documents and windows
 
-Home opens PDFs, Markdown files and LaTeX projects. Recent documents show their format. A leaf badge identifies Overleaf projects. Right-click an entry to reveal its file or remove it from Recent. Convert images, Word or Markdown to PDF. Compress PDFs. Or combine files of the same format in the chosen order.
+Home opens PDFs, Markdown files and LaTeX projects. Recent documents show their format. A leaf badge identifies Overleaf projects. Right-click an entry to reveal its file or remove it from Recent. Open **Convert to PDF** to add PDFs, images, Word and Markdown in one queue. Drag to arrange the files. Choose the single-document icon above the preview for one PDF, or the stacked-document icon for separate PDFs. Review the result before saving. Choose **Compress…** from the single-PDF preview to review its size and save a compressed copy. **Combine files** also joins Markdown files into one Markdown document.
 
-File → New Window (⇧⌘N) opens an independent workspace. Save follows the active window. Closing a document or quitting checks unsaved changes. Settings and appearance preferences are shared.
+Files opened from Finder, Mail or **File → Open…** keep the project you are editing open. An already open file uses its existing window. Other PDFs join an open reader or open in a new reading window. Other documents use an empty Home window or a separate window. **File → New Window** (⇧⌘N) also opens an independent workspace.
+
+Named Markdown files and local LaTeX projects save as you edit. **Save** (⌘S) writes the active document immediately. If the file changes on disk, remile. keeps your edits open and reports the save failure. Closing a document or quitting checks unsaved changes. Overleaf manages local saves and online sync. Settings and appearance preferences are shared.
 
 Navigation sidebars share a responsive starting width across Home, Search, PDF, Markdown, LaTeX and the Overleaf library. Drag a grip to adjust a panel. Narrow windows prioritise the document. LaTeX retains its centred initial source/PDF boundary.
 

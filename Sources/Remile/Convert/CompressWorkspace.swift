@@ -5,6 +5,7 @@ import SwiftUI
 final class CompressionModel: ObservableObject {
     @Published var original = false
     @Published var previewPage = 0
+    @Published private var inputName: String?
     @Published var input: URL?
     @Published var settings = CompressionSettings()
     @Published var result: PDFCompressor.Result?
@@ -17,6 +18,13 @@ final class CompressionModel: ObservableObject {
     private let compressor = PDFCompressor()
     private var task: Task<Void, Never>?
     private var generation = UUID()
+    private let protectedInputs: [URL]
+    init(input: URL? = nil, name: String? = nil, protectedInputs: [URL] = []) {
+        self.input = input
+        inputName = name
+        self.protectedInputs = protectedInputs
+    }
+    var displayName: String { inputName ?? input?.lastPathComponent ?? "" }
     func choose() {
         let panel = NSOpenPanel(); panel.allowedContentTypes = [.pdf]
         guard panel.runModal() == .OK, let url = panel.url else { return }
@@ -24,7 +32,7 @@ final class CompressionModel: ObservableObject {
     }
     func add(_ url: URL) {
         guard !busy && !saving else { return }
-        invalidate(); previewPage = 0; input = url
+        invalidate(); previewPage = 0; original = false; inputName = nil; input = url
     }
     func invalidate() {
         if let result { DocumentConverter.discard(result.batch) }
@@ -56,9 +64,13 @@ final class CompressionModel: ObservableObject {
     func save() {
         guard let result, !saving else { return }
         let panel = NSSavePanel(); panel.allowedContentTypes = [.pdf]
-        panel.nameFieldStringValue = "compressed_" + (input?.deletingPathExtension().lastPathComponent ?? "Document") + ".pdf"
+        panel.nameFieldStringValue = ((displayName as NSString).deletingPathExtension) + " compressed.pdf"
         guard panel.runModal() == .OK, let destination = panel.url, let source = result.batch.outputs.first else { return }
-        guard destination.resolvingSymlinksInPath() != input?.resolvingSymlinksInPath() else { message = "Choose a new filename to keep the original PDF."; return }
+        let originals = protectedInputs + [input].compactMap { $0 }
+        guard !originals.contains(where: { destination.resolvingSymlinksInPath() == $0.resolvingSymlinksInPath() }) else {
+            message = "Choose a new filename to keep the original."
+            return
+        }
         saving = true
         Task {
             do { try await Task.detached { try Data(contentsOf: source).write(to: destination, options: .atomic) }.value; message = "Saved" }
@@ -76,17 +88,13 @@ struct CompressWorkspace: View {
     @RemileMotionDisabled private var reduceMotion
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                DocumentToolHeader(title: "Compress PDF", subtitle: "Reduce size and review the result", symbol: "arrow.down.right.and.arrow.up.left")
-                if model.input != nil { Button("Change PDF…", action: model.choose).disabled(model.busy || model.saving) }
-            }.padding(.horizontal, 24).padding(.vertical, 18)
-            Divider()
+            DocumentToolHeader(title: "Compress PDF", busy: model.busy || model.saving) { dismiss() }
             Group {
                 if model.input == nil {
-                    DocumentToolEmptyState(symbols: ["doc.richtext", "arrow.down.right.and.arrow.up.left", "doc"], title: "Compress a PDF", detail: "Drop a PDF here.", button: "Choose PDF…", formats: "PDF", choose: model.choose)
+                    DocumentToolEmptyState(title: "Drop a PDF to compress", button: "Choose PDF…",
+                                           formats: "PDF", choose: model.choose)
                 } else { content.padding(24) }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            Divider()
             footer
         }.frame(width: 940, height: 600).background(RemileStyle.background).modifier(ReaderAppearanceModifier())
             .animation(reduceMotion ? nil : RemileMotion.disclosure, value: model.busy)
@@ -100,16 +108,19 @@ struct CompressWorkspace: View {
 
     private var content: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if let input = model.input { Text(input.lastPathComponent).font(RemileType.heading).lineLimit(1).truncationMode(.middle).help(input.lastPathComponent) }
-            HStack(spacing: 18) {
-                Picker("Colour", selection: $model.settings.grayscale) { Text("Colour").tag(false); Text("Greyscale").tag(true) }.pickerStyle(.segmented).frame(width: 240)
-                Picker("Quality", selection: $model.settings.quality) { ForEach(CompressionSettings.Quality.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented)
-            }.disabled(model.busy || model.saving)
+            HStack {
+                Text(model.displayName).font(RemileType.callout.weight(.semibold)).lineLimit(1)
+                    .truncationMode(.middle).remileHelp(model.displayName)
+                Spacer(minLength: RemileControl.spacing)
+                Button("Change PDF…", action: model.choose)
+                    .buttonStyle(RemileActionStyle(emphasis: .quiet)).disabled(model.busy || model.saving)
+            }
             if let result = model.result, let output = result.batch.outputs.first, let input = model.input {
                 HStack {
                     Text(ByteCountFormatter.string(fromByteCount: Int64(result.originalBytes), countStyle: .file) + " → " + ByteCountFormatter.string(fromByteCount: Int64(result.outputBytes), countStyle: .file)).monospacedDigit()
                     Spacer()
-                    Picker("Preview", selection: $model.original) { Text("Original").tag(true); Text("Compressed").tag(false) }.pickerStyle(.segmented).frame(width: 240)
+                    RemileSegmentedControl(title: "Preview", selection: $model.original, options: [true, false],
+                                           label: { $0 ? "Original" : "Compressed" }).frame(width: 210)
                 }
                 ConversionPreview(url: model.original ? input : output, initialPage: model.previewPage, pageChanged: { model.previewPage = $0 }).id(model.original ? input : output).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if model.busy {
@@ -128,20 +139,39 @@ struct CompressWorkspace: View {
             if model.busy { ProgressView(model.stopping ? "Stopping…" : "Compressing · \(model.completed) / \(model.total)", value: Double(model.completed), total: Double(max(1, model.total))) }
             if let message = model.message { Text(message).font(RemileType.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled) }
             HStack(spacing: 12) {
-                Button("Close") { dismiss() }.disabled(model.busy || model.saving).keyboardShortcut(.cancelAction)
-                if model.saving { ProgressView("Saving…").controlSize(.small) }
-                else { Text("Original files stay unchanged").font(RemileType.caption).foregroundStyle(.secondary) }
+                if model.input != nil { settingsMenu }
                 Spacer()
+                if model.saving { ProgressView("Saving…").controlSize(.small) }
                 if model.busy { Button("Stop", action: model.stop).disabled(model.stopping) }
                 else if model.input != nil {
                     if model.result == nil {
-                        Button("Compress", action: model.compress).buttonStyle(.borderedProminent).disabled(model.saving).keyboardShortcut(.defaultAction)
+                        Button("Compress", action: model.compress).buttonStyle(RemileActionStyle(emphasis: .primary)).disabled(model.saving).keyboardShortcut(.defaultAction)
                     } else {
-                        Button("Compress Again", action: model.compress).disabled(model.saving)
-                        Button("Save PDF…", action: model.save).buttonStyle(.borderedProminent).disabled(model.saving).keyboardShortcut(.defaultAction)
+                        Button("Save PDF…", action: model.save).buttonStyle(RemileActionStyle(emphasis: .primary)).disabled(model.saving).keyboardShortcut(.defaultAction)
                     }
                 }
             }
-        }.padding(.horizontal, 24).padding(.vertical, 16).background(RemileStyle.surface)
+        }.padding(.horizontal, 24).padding(.vertical, RemileControl.rowSpacing)
+            .background(RemileStyle.editorBar)
+    }
+
+    private var settingsMenu: some View {
+        HStack(spacing: RemileControl.spacing) {
+            Text("Quality").font(RemileType.callout).foregroundStyle(RemileStyle.secondaryInk)
+            Menu {
+                Picker("Quality", selection: $model.settings.quality) {
+                    ForEach(CompressionSettings.Quality.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                Divider()
+                Toggle("Greyscale", isOn: $model.settings.grayscale)
+            } label: {
+                Text(model.settings.quality.rawValue + (model.settings.grayscale ? " · Greyscale" : ""))
+                    .font(RemileType.callout)
+            }
+            .menuStyle(.borderlessButton).fixedSize()
+            .accessibilityLabel("Compression settings")
+            .accessibilityValue(model.settings.grayscale ? "\(model.settings.quality.rawValue), Greyscale" : model.settings.quality.rawValue)
+            .disabled(model.busy || model.saving)
+        }
     }
 }

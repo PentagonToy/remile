@@ -624,16 +624,28 @@ import Network
         do {
             let writer = try writerLease(project); defer { withExtendedLifetime(writer) {} }
             guard save() else { busy = false; return }
-            let prepared = try await Task.detached { try OverleafGit.prepare(project, root: root, reviewRoot: reviews) }.value
+            let recovery = directory.appendingPathComponent("GitSyncRecovery")
+            let prepared = try await Task.detached {
+                try Self.prepareComparison(project, root: root, reviews: reviews, recovery: recovery)
+            }.value
             pendingFiles.remove(project.id)
             if prepared.changes.isEmpty {
-                if FileManager.default.fileExists(atPath: prepared.stage.path) { try? FileManager.default.removeItem(at: prepared.stage) }
                 markSynced(project.id)
             } else { review = prepared; statuses[project.id] = prepared.changes.contains(where: \.conflict) ? .conflict : .changes }
         }
         catch { statuses[project.id] = .offline; self.error = error.localizedDescription }
         busy = false
     }
+    private nonisolated static func prepareComparison(_ connection: OverleafConnection, root: URL, reviews: URL,
+                                                      recovery: URL, transport: String? = nil) throws -> OverleafGit.Review {
+        let comparison = try OverleafGit.prepare(connection, root: root, reviewRoot: reviews, transport: transport)
+        if comparison.changes.isEmpty {
+            defer { try? FileManager.default.removeItem(at: comparison.stage) }
+            try OverleafGitSync.finishMatchingReview(comparison, recovery: recovery)
+        }
+        return comparison
+    }
+
     func dismissReview() {
         if let stage = review?.stage { try? FileManager.default.removeItem(at: stage) }
         review = nil
@@ -651,12 +663,18 @@ import Network
             applied = true
             if version == .overleaf { reload(review.root) }
             let reviews = review.stage.deletingLastPathComponent()
+            let recovery = directory.appendingPathComponent("GitSyncRecovery")
             let updated = try await Task.detached {
-                try OverleafGit.prepare(review.connection, root: review.root, reviewRoot: reviews, transport: review.transport)
+                try Self.prepareComparison(review.connection, root: review.root, reviews: reviews, recovery: recovery, transport: review.transport)
             }.value
             try? FileManager.default.removeItem(at: review.stage)
-            self.review = updated
-            statuses[review.connection.id] = updated.changes.contains(where: \.conflict) ? .conflict : .changes
+            if updated.changes.isEmpty {
+                self.review = nil
+                markSynced(review.connection.id)
+            } else {
+                self.review = updated
+                statuses[review.connection.id] = updated.changes.contains(where: \.conflict) ? .conflict : .changes
+            }
         } catch {
             if applied {
                 self.error = "The file was updated. Check again to refresh the comparison."

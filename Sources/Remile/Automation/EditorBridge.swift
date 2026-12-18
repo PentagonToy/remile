@@ -34,8 +34,11 @@ enum EditorBridge {
         var wrap: Bool?
         var locked: Bool?
         var show: Bool?
+        var find: String?
+        var dryRun: Bool?
         var opensWindow: Bool { show == true && (operation == "open" || (operation == "overleaf" && action == "open")) }
     }
+    static let requestLimit = 5_000_000
     static var directory: URL { FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("local.remile.app/Automation") }
     static func digest(_ source: String) -> String { SourceDigest.sha256(source) }
     @MainActor static func serve(_ home: HomeModel) async { await serve({ home }) }
@@ -57,7 +60,7 @@ enum EditorBridge {
                         guard !Task.isCancelled else { return }
                         do {
                             let attributes = try manager.attributesOfItem(atPath: file.path)
-                            guard attributes[.type] as? FileAttributeType == .typeRegular, (attributes[.ownerAccountID] as? NSNumber)?.uint32Value == getuid(), (attributes[.size] as? Int ?? Int.max) < 5_000_000 else { throw CocoaError(.fileReadCorruptFile) }
+                            guard attributes[.type] as? FileAttributeType == .typeRegular, (attributes[.ownerAccountID] as? NSNumber)?.uint32Value == getuid(), (attributes[.size] as? Int ?? Int.max) < requestLimit else { throw CocoaError(.fileReadCorruptFile) }
                             let request = try JSONDecoder().decode(Request.self, from: Data(contentsOf: file))
                             guard file.lastPathComponent == request.id.uuidString + ".request.json" else { try manager.removeItem(at: file); continue }
                             let output = folder.appendingPathComponent(request.id.uuidString + ".response.json")
@@ -81,8 +84,8 @@ enum EditorBridge {
                             else if request.operation == "read-id" { response = await readByID(request, homes: homes, current: currentHome()) }
                             else if request.operation == "documents" { response = ["ok": true, "documents": homes.flatMap(\.automationDocuments)] }
                             else if let home { response = await handle(request, home: home) }
-                            else if request.target != nil { response = ["ok": false, "error": "The target document is no longer open. Run documents again."] }
-                            else { response = ["ok": false, "error": "The document window is not ready. Try again."] }
+                            else if request.target != nil { response = ["ok": false, "code": "target_not_open", "error": "The target document is no longer open. Run documents again."] }
+                            else { response = ["ok": false, "code": "window_not_ready", "error": "The document window is not ready. Try again."] }
                             // A timed-out client removes its request. Do not retain a late response.
                             guard manager.fileExists(atPath: file.path) else { continue }
                             let bytes = try JSONSerialization.data(withJSONObject: response, options: [.sortedKeys])
@@ -187,7 +190,8 @@ enum EditorBridge {
         if !useLibraryDocument, let writer = home.writer, ["status", "read", "replace", "save", "export", "writer-view", "writer-page", "writer-object"].contains(request.operation) { return WriterCommands.handle(request, model: writer) }
         if request.operation == "status" {
             let target = useLibraryDocument ? reader.identity : home.automationTarget
-            return ["ok": true, "projectID": useLibraryDocument ? "" : home.automationProjectID, "target": target?.uuidString ?? "", "kind": project == nil ? "document" : "latex-local", "path": project?.root.path ?? reader.url?.path ?? "", "dirty": project?.dirty ?? reader.dirty, "compiling": project?.compiling ?? false, "selected": project?.selected ?? "", "pages": project?.pdf?.pageCount ?? reader.pdfSession?.document?.pageCount ?? 0, "currentPage": project == nil ? (reader.pdfSession?.currentPage ?? 0) : 0, "errors": project?.diagnostics.filter { $0.severity == .error }.count ?? 0, "warnings": project?.diagnostics.filter { $0.severity == .warning }.count ?? 0, "historyMinutes": TeXHistory.intervalMinutes, "aiSuggestions": false, "inlineWordCompletion": EditorAssistance.isEnabled, "draft": project?.isDraft ?? false, "compileCurrent": project?.outputCurrent ?? false]
+            return ["ok": true, "projectID": useLibraryDocument ? "" : home.automationProjectID, "target": target?.uuidString ?? "", "kind": project == nil ? "document" : "latex-local", "path": project?.root.path ?? reader.url?.path ?? "", "dirty": project?.dirty ?? reader.dirty, "compiling": project?.compiling ?? false, "selected": project?.selected ?? "", "pages": project?.pdf?.pageCount ?? reader.pdfSession?.document?.pageCount ?? 0, "currentPage": project == nil ? (reader.pdfSession?.currentPage ?? 0) : 0, "errors": project?.diagnostics.filter { $0.severity == .error }.count ?? 0, "warnings": project?.diagnostics.filter { $0.severity == .warning }.count ?? 0, "historyMinutes": TeXHistory.intervalMinutes, "aiSuggestions": false, "inlineWordCompletion": EditorAssistance.isEnabled, "draft": project?.isDraft ?? false, "compileCurrent": project?.outputCurrent ?? false,
+                    "compileID": project?.compileID.uuidString ?? ""]
         }
         if request.operation == "library-search" {
             do {
@@ -248,6 +252,9 @@ enum EditorBridge {
                 return try PDFCommentExport.response(archive, format: format, output: request.output)
             } catch { return ["ok": false, "error": error.localizedDescription] }
         }
+        if request.operation == "create-file", project == nil {
+            return ["ok": false, "code": "wrong_document_type", "error": "Choose an open LaTeX project from documents."]
+        }
         if project == nil, reader.url != nil, case .markdown(let source) = reader.document.content {
             return await markdown(request, reader: reader, source: source)
         }
@@ -261,18 +268,54 @@ enum EditorBridge {
             }
             return ["ok": true, "running": project.submission.running, "sourceChanged": project.buffers != project.submission.buffers || project.main != project.submission.main, "sourceHashes": project.submission.buffers.mapValues(digest), "results": project.submission.json]
         case "logs":
-            return ["ok": true, "compiling": project.compiling, "log": String(project.log.suffix(min(150000, max(1, request.length ?? 150000)))), "diagnostics": project.diagnostics.map { ["id": $0.id, "severity": String(describing: $0.severity), "message": $0.message, "file": $0.file ?? "", "line": $0.line ?? 0] as [String: Any] }, "sourceHashes": project.sourceHashes]
+            return ["ok": true, "compiling": project.compiling, "compileID": project.compileID.uuidString,
+                    "compileCurrent": project.outputCurrent, "compileFailed": project.compileFailed,
+                    "pdf": project.outputCurrent ? project.build?.pdf.path ?? "" : "",
+                    "pages": project.outputCurrent ? project.pdf?.pageCount ?? 0 : 0,
+                    "message": project.message ?? "", "log": String(project.log.suffix(min(150000, max(1, request.length ?? 150000)))), "diagnostics": project.diagnostics.map { ["id": $0.id, "severity": String(describing: $0.severity), "message": $0.message, "file": $0.file ?? "", "line": $0.line ?? 0] as [String: Any] }, "sourceHashes": project.sourceHashes]
         case "read":
             guard let source = project.buffers[file] else { return ["ok": false, "error": "No editable file at this project-relative path."] }
             return ["ok": true, "file": file, "source": source, "sha256": digest(source), "dirty": project.dirty, "externalEdits": project.editRanges(in: file).map { ["start": $0.location, "length": $0.length] }, "externalEditsSessionOnly": false]
         case "select":
             guard project.buffers[file] != nil else { return ["ok": false, "error": "No editable file at this project-relative path."] }
             project.visit(file: file); return ["ok": true, "file": file]
-        case "replace":
-            guard !project.compiling, let current = project.buffers[file], request.expectedSHA256 == digest(current), let source = request.source, source.utf8.count <= 4_000_000 else { return ["ok": false, "error": "Source conflict, invalid file or compilation in progress. Read the current source hash first."] }
-            guard project.applyTool(file: file, before: current, after: source, name: "CLI edit", feedback: false, reveal: false) else { return ["ok": false, "error": project.message ?? "Could not apply edit."] }
-            project.markExternalEdit(file: file, before: current, after: source)
-            return ["ok": true, "file": file, "sha256": digest(source), "saved": false]
+        case "replace", "edit":
+            do {
+                guard let current = project.buffers[file] else {
+                    throw EditorSourceMutation.Failure("file_not_found", "Choose an editable project file from files.")
+                }
+                let edit = try EditorSourceMutation.prepare(request, current: current)
+                let dryRun = request.operation == "edit" && request.dryRun == true
+                if !dryRun, edit.changed {
+                    guard !project.compiling else {
+                        throw EditorSourceMutation.Failure("compile_in_progress", "Wait for compilation to finish before editing.")
+                    }
+                    guard !project.overleafEditingLocked else {
+                        throw EditorSourceMutation.Failure("editor_busy", "Finish the Overleaf review before editing.")
+                    }
+                    guard project.applyTool(file: file, before: current, after: edit.source, name: "CLI edit", feedback: false, reveal: false) else {
+                        throw EditorSourceMutation.Failure("editor_busy", project.message ?? "Could not apply the edit.")
+                    }
+                    project.markExternalEdit(file: file, before: current, after: edit.source)
+                }
+                var response = edit.response(dryRun: dryRun)
+                response["file"] = file
+                return response
+            } catch let error as EditorSourceMutation.Failure { return error.response(file: file) }
+            catch { return EditorSourceMutation.Failure("edit_failed", error.localizedDescription).response(file: file) }
+        case "create-file":
+            do {
+                guard let path = request.file, OverleafSourceFiles.validPath(path), OverleafSourceFiles.source(path) else {
+                    throw EditorSourceMutation.Failure("invalid_path", "Choose a project-relative .tex, .bib, .sty or .cls path.")
+                }
+                let source = request.source ?? ""
+                guard source.utf8.count <= EditorSourceMutation.limit else {
+                    throw EditorSourceMutation.Failure("invalid_source", "Use UTF-8 source up to 4 MB.")
+                }
+                try project.createFile(at: path, source: source)
+                return ["ok": true, "file": path, "sha256": digest(source), "saved": !project.isDraft, "draft": project.isDraft]
+            } catch let error as EditorSourceMutation.Failure { return error.response(file: request.file ?? "") }
+            catch { return EditorSourceMutation.Failure("create_failed", error.localizedDescription).response(file: request.file ?? "") }
         case "save":
             if project.isDraft {
                 guard let output = request.output, output.hasPrefix("/") else { return ["ok": false, "error": "Save this draft with --output /absolute/new-project-directory."] }
@@ -282,9 +325,17 @@ enum EditorBridge {
             guard request.output == nil else { return ["ok": false, "error": "--output is only supported when saving a new LaTeX draft."] }
             return ["ok": project.save(), "message": project.message ?? ""]
         case "compile", "submission-check":
-            guard !project.compiling else { return ["ok": false, "error": "Compilation is already running."] }
+            guard !project.compiling else { return ["ok": false, "code": "compile_in_progress", "error": "Compilation is already running."] }
+            guard !project.overleafEditingLocked else { return ["ok": false, "code": "editor_busy", "error": "Finish the Overleaf review before compiling."] }
             let check = request.operation == "submission-check" || request.submissionCheck == true
-            project.compile(scratch: request.scratch ?? false, submissionCheck: check); return ["ok": project.compiling, "compiling": project.compiling, "submissionCheck": check, "missingTools": TeXConfiguration.current.missingTools(buffers: project.buffers, submissionCheck: check)]
+            project.compile(scratch: request.scratch ?? false, submissionCheck: check)
+            let missing = TeXConfiguration.current.missingTools(buffers: project.buffers, submissionCheck: check)
+            guard project.compiling else {
+                return ["ok": false, "compiling": false, "code": "compile_not_started",
+                        "error": project.message ?? "Compilation could not start.", "submissionCheck": check, "missingTools": missing]
+            }
+            return ["ok": true, "compiling": true, "submissionCheck": check, "missingTools": missing,
+                    "target": project.identity.uuidString, "compileID": project.compileID.uuidString]
         case "history": return ["ok": true, "revisions": project.revisions.map { ["id": $0.id.uuidString, "file": $0.file, "date": $0.date.timeIntervalSince1970, "marker": $0.marker ?? ""] }]
         case "rename":
             guard let name = request.name else { return ["ok": false, "error": "Provide --name."] }
@@ -334,15 +385,26 @@ enum EditorBridge {
         }
     }
     @MainActor private static func markdown(_ request: Request, reader: ReadingSession, source: String) async -> [String: Any] {
-        if let file = request.file, file != reader.url?.path, file != reader.url?.lastPathComponent { return ["ok": false, "error": "The requested Markdown file is not open."] }
+        if let file = request.file, file != reader.url?.path, file != reader.url?.lastPathComponent { return ["ok": false, "code": "file_not_found", "error": "The requested Markdown file is not open."] }
         switch request.operation {
         case "read": return ["ok": true, "file": reader.url?.path ?? "", "source": source, "sha256": digest(source), "dirty": reader.dirty, "externalEdits": reader.externalEdits.map { ["start": $0.location, "length": $0.length] }, "externalEditsSessionOnly": false]
-        case "replace":
-            guard request.expectedSHA256 == digest(source), let after = request.source, after.utf8.count <= 4_000_000, let edit = reader.editSource else { return ["ok": false, "error": "Source conflict or editor not ready. Read the current source hash first."] }
-            guard edit(source, after) else { return ["ok": false, "error": "The source changed or editor is not ready. Read it again before retrying."] }
-            if let target = request.target, reader.identity != target { return ["ok": false, "error": "The target document changed during the edit. Read the document state before retrying."] }
-            reader.markExternalEdit(before: source, after: after)
-            return ["ok": true, "sha256": digest(after), "saved": false]
+        case "replace", "edit":
+            let file = reader.url?.path ?? ""
+            do {
+                let edit = try EditorSourceMutation.prepare(request, current: source)
+                let dryRun = request.operation == "edit" && request.dryRun == true
+                if !dryRun, edit.changed {
+                    guard let apply = reader.editSource, apply(source, edit.source) else {
+                        throw EditorSourceMutation.Failure("editor_busy", "Wait for the editor to be ready and read the document before retrying.")
+                    }
+                    if let target = request.target, reader.identity != target {
+                        throw EditorSourceMutation.Failure("target_changed", "The target document changed. Read the document state before retrying.")
+                    }
+                    reader.markExternalEdit(before: source, after: edit.source)
+                }
+                return edit.response(dryRun: dryRun)
+            } catch let error as EditorSourceMutation.Failure { return error.response(file: file) }
+            catch { return EditorSourceMutation.Failure("edit_failed", error.localizedDescription).response(file: file) }
         case "save":
             guard !reader.isUntitled else { return ["ok": false, "error": "Choose a filename in the app, or export a source copy first."] }
             return ["ok": reader.save()]
@@ -358,7 +420,7 @@ enum EditorBridge {
                 } else { throw TeXSourceTools.Failure(errorDescription: "Choose source (.md) or pdf (.pdf).") }
                 return ["ok": true, "output": output]
             } catch { return ["ok": false, "error": error.localizedDescription] }
-        default: return ["ok": false, "error": "This operation requires a local LaTeX project. Markdown supports read, replace, save and export."]
+        default: return ["ok": false, "error": "This operation requires a local LaTeX project. Markdown supports read, edit, replace, save and export."]
         }
     }
 

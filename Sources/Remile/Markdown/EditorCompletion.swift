@@ -23,6 +23,7 @@ enum EditorCompletion {
         let range: NSRange
         let items: [Item]
         var inMath: Bool? = nil
+        var dismissOnTyping = false
 
         func exactArgumentCommand(in source: String) -> Item? {
             let typed = (source as NSString).substring(with: range)
@@ -382,9 +383,12 @@ enum EditorCompletion {
         switch event.keyCode {
         case 125: index = min(buttons.count - 1, index + 1); refresh(); return true
         case 126: index = max(0, index - 1); refresh(); return true
+        case 48 where context?.dismissOnTyping == true: dismiss(); return false
         case 36, 48: accept(); return true
         case 53: dismiss(); return true
-        default: return false
+        default:
+            if context?.dismissOnTyping == true { dismiss() }
+            return false
         }
     }
     private func refresh() {

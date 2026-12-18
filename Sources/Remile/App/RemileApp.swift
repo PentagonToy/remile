@@ -106,26 +106,49 @@ struct RemileEntry {
     }
 }
 
+private struct ExternalDocumentWindow: Codable, Hashable {
+    let url: URL
+    let id: UUID
+
+    init(url: URL) { self.url = url; id = UUID() }
+}
+
 struct RemileApp: App {
     @NSApplicationDelegateAdaptor(RemileDelegate.self) private var delegate
     var body: some Scene {
         WindowGroup("remile.", id: "home") { RemileWindow(delegate: delegate) }
             .defaultSize(width: 1120, height: 800)
             .commands { RemileCommands(); WorkspaceCommands() }
+        WindowGroup("remile.", id: "document", for: ExternalDocumentWindow.self) { $document in
+            RemileWindow(delegate: delegate, externalDocument: document?.url)
+        }
+        .defaultSize(width: 1120, height: 800)
+        .commands { RemileCommands(); WorkspaceCommands() }
         Settings { ReaderSettings().modifier(ReaderAppearanceModifier()).modifier(NetworkAccessScope()) }
     }
 }
 
 private struct RemileWindow: View {
     let delegate: RemileDelegate
-    @StateObject private var home = RemileWindows.shared.makeHome()
+    @StateObject private var home: HomeModel
     @Environment(\.openWindow) private var openWindow
     @RemileMotionDisabled private var reduceMotion
     @State private var showsStorageUpdate = false
 
+    init(delegate: RemileDelegate, externalDocument: URL? = nil) {
+        self.delegate = delegate
+        _home = StateObject(wrappedValue: RemileWindows.shared.makeHome(externalDocument: externalDocument))
+    }
+
     var body: some View {
         ReadingShell(home: home, reader: home.reader).modifier(ReaderAppearanceModifier()).modifier(NetworkAccessScope())
-            .onAppear { RemileWindows.shared.createWindow = { openWindow(id: "home") }; delegate.bind() }
+            .onAppear {
+                RemileWindows.shared.bindOpeningWindows(
+                    home: { openWindow(id: "home") },
+                    document: { openWindow(id: "document", value: ExternalDocumentWindow(url: $0)) }
+                )
+                delegate.bind()
+            }
             .overlay(alignment: .top) {
                 if showsStorageUpdate {
                     SymbolLabel("Storage location updated", systemImage: "checkmark.circle")
@@ -159,7 +182,7 @@ private struct RemileCommands: Commands {
                 Button("New Window") { windows.createWindow?() }.keyboardShortcut("n", modifiers: [.command, .shift])
                 Divider()
                 Button("New Markdown") { windows.perform { $0.newMarkdown() } }.keyboardShortcut("n")
-                Button("Open…") { windows.perform { if let url = $0.chooseDocument() { $0.open(url) } } }.keyboardShortcut("o")
+                Button("Open…") { windows.perform { if let url = $0.chooseDocument() { windows.openExternalDocument(url) } } }.keyboardShortcut("o")
             }
         }
     }
@@ -189,7 +212,7 @@ private struct HomeCommands: Commands {
             Button("New Markdown") { model.newMarkdown() }.keyboardShortcut("n")
             Button("Open LaTeX Project…") { model.chooseTeX() }
             Divider()
-            Button("Open…") { if let url = model.chooseDocument() { model.open(url) } }.keyboardShortcut("o")
+            Button("Open…") { if let url = model.chooseDocument() { RemileWindows.shared.openExternalDocument(url) } }.keyboardShortcut("o")
         }
         CommandGroup(after: .importExport) {
             Button("Convert to PDF…") { model.presentConversion() }
@@ -216,6 +239,9 @@ private struct HomeCommands: Commands {
         CommandGroup(after: .saveItem) {
             Button(model.showsEditor && model.texProject != nil ? "Close Tab" : "Close Document") {
                 if model.showsLibraryDocument { model.closeLibraryDocument() }
+                else if model.closesWithDocument, model.showsEditor {
+                    if model.texProject?.closeSelectedFileTab() != true { NSApp.keyWindow?.performClose(nil) }
+                }
                 else if model.showsEditor, model.writer != nil { model.closeWriter() }
                 else if model.showsEditor, let project = model.texProject {
                     if !project.closeSelectedFileTab() { model.closeTeXEditor() }

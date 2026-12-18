@@ -18,6 +18,9 @@ enum TeXMathEditing {
     private static let displayEnvironments: Set<String> = [
         "displaymath", "equation", "equation*", "align", "align*", "gather", "gather*"
     ]
+    private static let otherMathEnvironments: Set<String> = [
+        "math", "eqnarray", "eqnarray*", "flalign", "flalign*", "xalignat", "xalignat*", "xxalignat"
+    ]
     private static let tableEnvironments: Set<String> = ["align", "align*", "gather", "gather*"]
     private static let literalEnvironments: Set<String> = ["verbatim", "verbatim*", "Verbatim", "lstlisting", "minted"]
     private static let literalArguments = MathMarkup.textArgumentCommands.union(["label", "ref", "eqref", "cite", "url"])
@@ -219,11 +222,16 @@ enum TeXMathEditing {
         scan(text, caret: caret, preview: false, checkpoint: checkpoint) != nil
     }
 
-    private static func scan(_ text: NSString, caret: Int, preview: Bool, checkpoint: Checkpoints.Ticket?) -> Formula? {
+    static func allowsAcronym(in text: NSString, caret: Int) -> Bool {
+        scan(text, caret: caret, preview: false, checkpoint: nil, plainText: true) != nil
+    }
+
+    private static func scan(_ text: NSString, caret: Int, preview: Bool, checkpoint: Checkpoints.Ticket?, plainText: Bool = false) -> Formula? {
         guard caret >= 0, caret <= text.length else { return nil }
         var delimiter: Delimiter?
         var literalEnd: String?
         var textGroupDepth = 0
+        var braceDepth = 0
         var end = caret
         var excluded = false
         var comments: [NSRange] = []
@@ -285,6 +293,10 @@ enum TeXMathEditing {
                 if environment == active, !beginsEnvironment { literalEnd = nil }
                 return
             }
+            if plainText {
+                if token == "{" || (token.hasPrefix("\\") && token.hasSuffix("{") && token != #"\{"# && environment == nil) { braceDepth += 1 }
+                if token == "}" { braceDepth = max(0, braceDepth - 1) }
+            }
             if comment {
                 if preview, delimiter != nil { comments.append(range) }
                 return
@@ -297,7 +309,7 @@ enum TeXMathEditing {
                 return
             }
 
-            if let environment, beginsEnvironment, literalEnvironments.contains(environment) {
+            if let environment, beginsEnvironment, literalEnvironments.contains(environment) || (plainText && environment == "comment") {
                 literalEnd = environment
             } else if closesMath {
                 delimiter = nil
@@ -315,13 +327,18 @@ enum TeXMathEditing {
                     delimiter = Delimiter(end: #"\]"#, start: start, display: true, environment: nil)
                 default:
                     if let environment, beginsEnvironment,
-                       displayEnvironments.contains(environment) || (!preview && MathMarkup.mathEnvironments.contains(environment)) {
+                       displayEnvironments.contains(environment) || (!preview && MathMarkup.mathEnvironments.contains(environment))
+                        || (plainText && otherMathEnvironments.contains(environment)) {
                         delimiter = Delimiter(end: "", start: start, display: true, environment: environment)
                     }
                 }
             }
         }
         if !Task.isCancelled { checkpoint?.record(added, preview: preview) }
+        if plainText {
+            guard !Task.isCancelled, !excluded, literalEnd == nil, delimiter == nil, braceDepth == 0 else { return nil }
+            return Formula(start: caret, source: "", display: false)
+        }
         guard !Task.isCancelled, !excluded, literalEnd == nil, textGroupDepth == 0,
               let delimiter, delimiter.start <= caret else { return nil }
         if !preview { return Formula(start: delimiter.start, source: "", display: delimiter.display) }

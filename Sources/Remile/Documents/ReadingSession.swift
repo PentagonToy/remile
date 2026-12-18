@@ -6,23 +6,31 @@ import UniformTypeIdentifiers
 /// A document lives inside the main window. Navigation never discards unsaved work.
 @MainActor
 final class ReadingSession: ObservableObject {
+    private static let utf8BOM = Data([0xef, 0xbb, 0xbf])
     private(set) var identity = UUID()
     @Published var document = ReadingDocument() {
         didSet {
             cachedContentChange = nil
-            if case .markdown(let before) = oldValue.content, case .markdown(let after) = document.content, before != after { provenance.transition(before: before, after: after); externalEdits = provenance.ranges }
+            if case .markdown(let before) = oldValue.content, case .markdown(let after) = document.content, before != after {
+                provenance.transition(before: before, after: after); externalEdits = provenance.ranges
+                scheduleTextAutosave()
+            }
         }
     }
     @Published private(set) var externalEdits: [NSRange] = []
     @Published private(set) var pdfTabVisible = true
     private var provenance = EditorProvenance.Tracker()
     private let editMarkStore: EditorEditMarks.Store
+    private let autosavesText: Bool
+    private var textSaveTask: Task<Void, Never>?
     let allowsWindowTabs: Bool
     private var hasSavedEditMarks = false
-    init(editMarkStore: EditorEditMarks.Store = .local, allowsWindowTabs: Bool = true) {
+    init(editMarkStore: EditorEditMarks.Store = .local, allowsWindowTabs: Bool = true, autosavesText: Bool = false) {
         self.editMarkStore = editMarkStore
         self.allowsWindowTabs = allowsWindowTabs
+        self.autosavesText = autosavesText
     }
+    deinit { textSaveTask?.cancel() }
     weak var pdfSession: PDFSession?
     func setPDFTabVisible(_ visible: Bool) {
         if pdfTabVisible != visible { pdfTabVisible = visible }
@@ -30,6 +38,7 @@ final class ReadingSession: ObservableObject {
     var pdfInspection: ((Int?, String?, String?) throws -> [String: Any])?
     var commentsExport: (() throws -> PDFCommentExport.Archive)?
     var editSource: ((String, String) -> Bool)?
+    var isComposingText: (() -> Bool)?
     func markExternalEdit(before: String, after: String) { provenance.mark(before: before, after: after); externalEdits = provenance.ranges }
     @discardableResult func replaceMarkdown(before: String, after: String, undoManager: UndoManager?) -> Bool {
         guard case .markdown(let current) = document.content, current == before else { return false }
@@ -55,10 +64,14 @@ final class ReadingSession: ObservableObject {
     private var pdfRefreshGeneration = UUID()
     @Published private(set) var pdfChangedOutside = false
     @Published private(set) var pdfFileError: String?
+    @Published private(set) var textSaveError: String?
     var bytes: Data {
         switch document.content {
         case .pdf(let data): return data
-        case .markdown(let text): return Data(text.utf8)
+        case .markdown(let text):
+            var data = original.starts(with: Self.utf8BOM) ? Self.utf8BOM : Data()
+            data.append(contentsOf: text.utf8)
+            return data
         }
     }
     var dirty: Bool {
@@ -93,7 +106,10 @@ final class ReadingSession: ObservableObject {
         observedPDFVersion = suppliedData == nil ? try? PDFFileAccess.Version(destination) : nil
         pdfSession?.protection.finish()
         externalEdits = []; provenance = EditorProvenance.Tracker(); editSource = nil; commentsExport = nil; pdfInspection = nil; pdfSession = nil
-        identity = UUID(); document.content = content; original = data; url = destination; isUntitled = false
+        identity = UUID()
+        original = preparedPDF == nil ? data.withUnsafeBytes { Data($0) } : data
+        url = destination; isUntitled = false
+        setInitialContent(content)
         hasSavedEditMarks = false
         if case .markdown(let source) = content, let snapshot = editMarkStore.read(for: destination) {
             hasSavedEditMarks = true
@@ -114,9 +130,49 @@ final class ReadingSession: ObservableObject {
         pdfChangedOutside = false; pdfFileError = nil; observedPDFVersion = nil
         pdfSession?.protection.finish()
         externalEdits = []; provenance = EditorProvenance.Tracker(); editSource = nil; commentsExport = nil; pdfInspection = nil; pdfSession = nil
-        identity = UUID(); document.content = .markdown(""); original = Data(); isUntitled = true; hasSavedEditMarks = false
+        identity = UUID(); original = Data(); isUntitled = true; hasSavedEditMarks = false
+        setInitialContent(.markdown(""))
         url = URL(fileURLWithPath: "/remile-untitled-" + UUID().uuidString + "/Untitled.md")
         return true
+    }
+
+    private func setInitialContent(_ content: ReadingDocument.Content) {
+        document.content = content
+        cancelTextAutosave()
+        textSaveError = nil
+    }
+
+    private var canAutosaveText: Bool {
+        guard autosavesText, url != nil, !isUntitled else { return false }
+        if case .markdown = document.content { return true }
+        return false
+    }
+
+    private func scheduleTextAutosave() {
+        guard canAutosaveText, textSaveTask == nil else { return }
+        textSaveTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(1)); try Task.checkCancellation() } catch { return }
+            guard let self else { return }
+            self.textSaveTask = nil
+            if !self.dirty { self.textSaveError = nil }
+            else if self.isComposingText?() == true { self.scheduleTextAutosave() }
+            else { self.autosaveTextIfPossible() }
+        }
+    }
+
+    private func cancelTextAutosave() {
+        textSaveTask?.cancel()
+        textSaveTask = nil
+    }
+
+    private func autosaveTextIfPossible() {
+        guard canAutosaveText, dirty, textSaveError == nil, isComposingText?() != true, let url else { return }
+        do {
+            try writeCurrentDocument(to: url)
+            finishSave(at: url)
+        } catch StorageFileAccess.SaveFailure.changed {
+            textSaveError = "This file changed in another app. Your edits are still open."
+        } catch { textSaveError = "Save failed. " + error.localizedDescription }
     }
     func signatureSaveNeedsWarning(_ data: Data) -> Bool {
         guard case .pdf = document.content, data != original else { return false }
@@ -204,8 +260,9 @@ final class ReadingSession: ObservableObject {
         if case .pdf = document.content {
             try PDFFileAccess.replace(url, with: data) { $0 == original }
         } else {
-            guard try Data(contentsOf: url) == original else { throw StorageFileAccess.SaveFailure.changed }
-            try data.write(to: url, options: .atomic)
+            try StorageFileAccess.replace(url, with: data) {
+                guard try Data(contentsOf: $0) == original else { throw StorageFileAccess.SaveFailure.changed }
+            }
         }
     }
 
@@ -213,6 +270,7 @@ final class ReadingSession: ObservableObject {
         original = bytes
         observedPDFVersion = try? PDFFileAccess.Version(url)
         pdfChangedOutside = false; pdfFileError = nil
+        textSaveError = nil
         saveEditMarks(at: url)
         pdfSession?.protection.committed()
         objectWillChange.send()
@@ -225,6 +283,8 @@ final class ReadingSession: ObservableObject {
     @discardableResult func confirmLeaving() -> Bool {
         do { try pdfSession?.finishFormEditing() } catch { NSAlert(error: error).runModal(); return false }
         pdfSession?.persistReadingPosition()
+        cancelTextAutosave()
+        autosaveTextIfPossible()
         guard dirty else { return true }
         let alert = NSAlert()
         alert.messageText = "Save changes to “\(url?.lastPathComponent ?? "document")”?"
@@ -243,7 +303,7 @@ final class ReadingSession: ObservableObject {
         pdfChangedOutside = false; pdfFileError = nil; observedPDFVersion = nil
         pdfSession?.protection.finish()
         externalEdits = []; provenance = EditorProvenance.Tracker(); editSource = nil; commentsExport = nil; pdfInspection = nil; pdfSession = nil
-        url = nil; original = Data(); document = ReadingDocument(); isUntitled = false; return true
+        url = nil; original = Data(); setInitialContent(ReadingDocument().content); isUntitled = false; return true
     }
 
     func cancelPDFRefresh() {
@@ -614,14 +674,17 @@ final class RemileWindows: ObservableObject {
     static let shared = RemileWindows()
     @Published private(set) var active: HomeModel?
     var createWindow: (() -> Void)?
+    private var createDocumentWindow: ((URL) -> Void)?
     private var entries: [ObjectIdentifier: (NSWindow, HomeModel)] = [:]
     private var pending: [(HomeModel) -> Void] = []
+    private var pendingExternalDocuments: [URL] = []
+    private var openingDocumentWindows = Set<URL>()
     private var opening = false
-    private var externalActivation = false
     private struct PDFTabRequest {
         let url: URL
         let path: String
         let parent: ObjectIdentifier
+        let external: Bool
     }
     private var pdfTabs: [PDFTabRequest] = []
     private var preparingPDFTab: PDFTabRequest?
@@ -641,28 +704,43 @@ final class RemileWindows: ObservableObject {
         }
     }
 
-    func focusOpenTeXProject(_ root: URL) -> Bool {
+    func focusOpenTeXProject(_ root: URL, selecting source: String? = nil) -> Bool {
         guard let (window, home) = entries.values.first(where: { $0.1.texProject?.root == root.standardizedFileURL }) else { return false }
+        if let source { home.texProject?.selectOpenedSource(source) }
         home.resumeEditor()
         window.makeKeyAndOrderFront(nil)
         active = home
         return true
     }
-    func makeHome(recordRecent: Bool = true) -> HomeModel {
+
+    func bindOpeningWindows(home: @escaping () -> Void, document: @escaping (URL) -> Void) {
+        createWindow = home
+        createDocumentWindow = document
+        let requests = pendingExternalDocuments
+        pendingExternalDocuments.removeAll()
+        for request in requests { openExternalDocument(request) }
+    }
+
+    func makeHome(externalDocument: URL? = nil, recordRecent: Bool = true) -> HomeModel {
         let model = HomeModel(index: index)
-        if let prepared = preparedPDFTab {
+        if let externalDocument {
+            model.closesWithDocument = true
+            model.windowOpeningDocument = externalDocument
+            model.open(externalDocument, inNewPDFTab: false, recordRecent: recordRecent)
+        } else if let prepared = preparedPDFTab {
             preparedPDFTab = nil
             do {
                 try model.openPreparedDocument(prepared.request.url, data: prepared.data, recordRecent: recordRecent)
+                model.closesWithDocument = prepared.request.external || entries[prepared.request.parent]?.1.closesWithDocument == true
                 pdfTabParents[ObjectIdentifier(model)] = prepared.request
             } catch {
                 model.error = error.localizedDescription
                 prepareNextPDFTab()
             }
-        }
-        if externalActivation {
-            let actions = pending; pending = []
-            for action in actions { action(model) }
+        } else if active == nil, !pendingExternalDocuments.isEmpty {
+            let url = pendingExternalDocuments.removeFirst()
+            model.windowOpeningDocument = url
+            model.open(url, inNewPDFTab: false, recordRecent: recordRecent)
         }
         return model
     }
@@ -686,15 +764,16 @@ final class RemileWindows: ObservableObject {
     func register(_ model: HomeModel, window: NSWindow) {
         let isNew = entries[ObjectIdentifier(window)] == nil
         window.animationBehavior = .none
+        if model.closesWithDocument { window.tabbingMode = .disallowed }
         entries[ObjectIdentifier(window)] = (window, model)
         if window.isKeyWindow || active == nil { active = model }
         opening = false
         let actions = pending; pending = []
         for action in actions { action(model) }
-        if externalActivation {
-            externalActivation = false
-            NSApp.activate(ignoringOtherApps: true)
-            window.makeKeyAndOrderFront(nil)
+        if let url = model.windowOpeningDocument {
+            openingDocumentWindows.remove(url)
+            model.windowOpeningDocument = nil
+            focusExternalWindow(window)
         }
         if isNew, let request = pdfTabParents.removeValue(forKey: ObjectIdentifier(model)) {
             defer { prepareNextPDFTab() }
@@ -706,6 +785,7 @@ final class RemileWindows: ObservableObject {
             parent.tabbingMode = .disallowed
             window.tabbingMode = .disallowed
             if window.frame != parent.frame { window.setFrame(parent.frame, display: false) }
+            if request.external { NSApp.activate(ignoringOtherApps: true) }
             selectDocumentTab(windowID)
         }
     }
@@ -759,7 +839,7 @@ final class RemileWindows: ObservableObject {
         return true
     }
     /// Tabs reuse independent document, annotation and CLI sessions without reloading PDF data.
-    func openPDFTab(_ url: URL, from model: HomeModel) -> Bool {
+    func openPDFTab(_ url: URL, from model: HomeModel, external: Bool = false) -> Bool {
         let path = url.resolvingSymlinksInPath().standardizedFileURL.path
         if let existing = entries.values.first(where: { $0.1.reader.url?.resolvingSymlinksInPath().standardizedFileURL.path == path }) {
             existing.1.resumeEditor()
@@ -773,24 +853,55 @@ final class RemileWindows: ObservableObject {
             || pdfTabParents.values.contains(where: { $0.path == path }) || pdfTabs.contains(where: { $0.path == path }) {
             return true
         }
-        pdfTabs.append(PDFTabRequest(url: url, path: path, parent: ObjectIdentifier(parent)))
+        pdfTabs.append(PDFTabRequest(url: url, path: path, parent: ObjectIdentifier(parent), external: external))
         prepareNextPDFTab()
         return true
     }
-    /// Finder opens join the frontmost PDF group, even when another workspace is active.
     func openExternalDocument(_ url: URL) {
-        externalActivation = true
-        NSApp.activate(ignoringOtherApps: true)
-        let pdfHome = NSApp.orderedWindows.compactMap { entries[ObjectIdentifier($0)]?.1 }
-            .first { $0.reader.url?.pathExtension.lowercased() == "pdf" }
-        if url.pathExtension.lowercased() == "pdf", let pdfHome { pdfHome.open(url) }
-        else { perform { model in
-            model.open(url)
-            if let window = self.entries.values.first(where: { $0.1 === model })?.0 {
-                self.externalActivation = false
-                window.makeKeyAndOrderFront(nil)
+        guard url.isFileURL else { return }
+        let url = url.resolvingSymlinksInPath().standardizedFileURL
+        let pdf = url.pathExtension.lowercased() == "pdf"
+        let source = url.pathExtension.lowercased() == "tex"
+        for (window, model) in entries.values {
+            if let project = model.texProject,
+               project.root.resolvingSymlinksInPath().standardizedFileURL == url || (source && project.sourceRelativePath(url) != nil) {
+                if !model.pdfSearchEditing.hasPendingEdits {
+                    if let file = project.sourceRelativePath(url) { project.selectOpenedSource(file) }
+                    model.resumeEditor()
+                }
+                focusExternalWindow(window)
+                return
             }
-        } }
+            let documents = [model.openingDocument, model.reader.url, model.writer?.url]
+            if documents.contains(where: { $0?.resolvingSymlinksInPath().standardizedFileURL == url }) {
+                if !model.pdfSearchEditing.hasPendingEdits { model.resumeEditor() }
+                if pdf, model.reader.url != nil {
+                    NSApp.activate(ignoringOtherApps: true)
+                    selectDocumentTab(ObjectIdentifier(window))
+                } else { focusExternalWindow(window) }
+                return
+            }
+        }
+        if pdf, let reader = NSApp.orderedWindows.lazy.compactMap({ self.entries[ObjectIdentifier($0)] })
+            .first(where: { $0.0.attachedSheet == nil && $0.1.showsEditor &&
+                $0.1.reader.url?.pathExtension.lowercased() == "pdf" })?.1,
+           openPDFTab(url, from: reader, external: true) { return }
+        if let active, active.canOpenExternalInPlace, NSApp.modalWindow == nil,
+           let window = entries.values.first(where: { $0.1 === active })?.0, window.attachedSheet == nil {
+            active.open(url, inNewPDFTab: false)
+            focusExternalWindow(window)
+        } else if let createDocumentWindow {
+            guard openingDocumentWindows.insert(url).inserted else { return }
+            createDocumentWindow(url)
+        } else if !pendingExternalDocuments.contains(url) {
+            pendingExternalDocuments.append(url)
+        }
+    }
+
+    private func focusExternalWindow(_ window: NSWindow) {
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        active = entries[ObjectIdentifier(window)]?.1
     }
     func tabID(for token: String) -> ObjectIdentifier? {
         entries.keys.first { String(describing: $0) == token }

@@ -10,6 +10,7 @@ actor TeXLocalCompletion {
         let commands: [String]
         let packages: [String]
         let environments: [String]
+        let acronyms: TeXAcronymCompletion.Index
     }
     private var entries: [String: Entry] = [:]
     private(set) var preparations = 0
@@ -40,9 +41,10 @@ actor TeXLocalCompletion {
         let line = text.substring(with: NSRange(location: lineStart, length: selection.location - lineStart))
         // Earlier comments can appear between the command and its argument.
         guard Self.comments.firstMatch(in: line, range: NSRange(location: 0, length: line.utf16.count)) == nil else { return nil }
-        guard raw.contains("\\") else { return nil }
-        let suffix = Self.comments.stringByReplacingMatches(in: raw as String, range: NSRange(location: 0, length: raw.length), withTemplate: "$1") as NSString
-        if let match = Self.arguments.firstMatch(in: suffix as String, range: NSRange(location: 0, length: suffix.length)) {
+        let suffix = raw.contains("\\") ? Self.comments.stringByReplacingMatches(
+            in: raw as String, range: NSRange(location: 0, length: raw.length), withTemplate: "$1"
+        ) as NSString : nil
+        if let suffix, let match = Self.arguments.firstMatch(in: suffix as String, range: NSRange(location: 0, length: suffix.length)) {
             let command = suffix.substring(with: match.range(at: 1)), argument = suffix.substring(with: match.range(at: 2))
             let list = ["usepackage", "RequirePackage", "bibliography", "cref", "Cref"].contains(command)
             let prefix = list ? String(argument.split(separator: ",", omittingEmptySubsequences: false).last ?? "").trimmingCharacters(in: .whitespaces) : argument
@@ -72,7 +74,12 @@ actor TeXLocalCompletion {
             guard !candidates.isEmpty else { return nil }
             return .init(range: NSRange(location: selection.location - (prefix as NSString).length, length: (prefix as NSString).length), items: candidates.prefix(12).map { .init(label: $0, insertion: $0) })
         }
-        guard let range = EditorCompletion.commandRange(line, text: text, cursor: selection.location) else { return nil }
+        guard let range = EditorCompletion.commandRange(line, text: text, cursor: selection.location) else {
+            guard (file as NSString).pathExtension.lowercased() == "tex",
+                  let (word, range) = TeXAcronymCompletion.word(in: text, cursor: selection.location, line: line) else { return nil }
+            refresh(buffers, selected: file, main: main)
+            return acronymContext(word, range: range, text: text, file: file, main: main)
+        }
         let prefix = text.substring(with: range)
         refresh(buffers, selected: file, main: main)
         guard !Task.isCancelled else { return nil }
@@ -104,6 +111,32 @@ actor TeXLocalCompletion {
         let items = EditorCompletion.orderedCommands(candidates, matching: prefix, inMath: inMath)
         return items.isEmpty ? nil : .init(range: range, items: Array(items.prefix(12)))
     }
+    private func acronymContext(_ word: String, range: NSRange, text: NSString, file: String, main: String?) -> EditorCompletion.Context? {
+        var pending = [main ?? file], visited = Set<String>(), seen = Set<String>()
+        var items: [EditorCompletion.Item] = []
+        let capitalised = TeXAcronymCompletion.startsSentence(text, at: range.location)
+        while let path = pending.popLast() {
+            guard !Task.isCancelled else { return nil }
+            guard visited.insert(path).inserted, let index = entries[path]?.acronyms else { continue }
+            for definition in index.definitions {
+                for command in definition.commands(for: word, capitalised: capitalised) where seen.insert(command).inserted {
+                    items.append(.init(label: command, insertion: command, detail: definition.long))
+                }
+            }
+            if items.count >= 12 { break }
+            let directory = (path as NSString).deletingLastPathComponent
+            for reference in index.imports.reversed() where !reference.hasPrefix("/") {
+                let relative = directory.isEmpty ? reference : directory + "/" + reference
+                let candidates = [reference, relative].flatMap { item in
+                    [item, item + ".tex"].map { ($0 as NSString).standardizingPath }
+                }
+                if let imported = candidates.first(where: { entries[$0] != nil }) { pending.append(imported) }
+            }
+        }
+        guard !items.isEmpty, TeXMathEditing.allowsAcronym(in: text, caret: range.location) else { return nil }
+        return .init(range: range, items: Array(items.prefix(12)), dismissOnTyping: true)
+    }
+
     private static func fileContext(_ command: String, prefix: String, text: NSString, cursor: Int, paths: [String]) -> EditorCompletion.Context? {
         let extensions: Set<String>
         switch command {
@@ -188,7 +221,8 @@ actor TeXLocalCompletion {
             let environments = values(Self.environmentPattern, 128) { clean.substring(with: $0.range(at: 1)) }
             guard !Task.isCancelled else { return }
             entries[path] = .init(source: bounded, length: length, complete: complete,
-                                  labels: labels, commands: definitions + operators, packages: packages, environments: environments)
+                                  labels: labels, commands: definitions + operators, packages: packages, environments: environments,
+                                  acronyms: TeXAcronymCompletion.index(clean as String))
             preparations += 1
         }
         if entries.keys.contains(where: { !retained.contains($0) }) {

@@ -22,6 +22,7 @@ final class OverleafSourceTests: XCTestCase {
         XCTAssertEqual(comparison.rows.map(\.remote?.number), [1, 2, nil, 3, 4, 5])
         XCTAssertEqual(comparison.rows.map(\.changed), [false, true, true, false, true, false])
         XCTAssertEqual(Set(comparison.rows.map(\.id)).count, comparison.rows.count)
+        XCTAssertEqual(comparison.changeStarts, [.local(2), .remote(4)])
     }
 
     func testBoundedEditsRoundTripUnicodeAndNewlines() throws {

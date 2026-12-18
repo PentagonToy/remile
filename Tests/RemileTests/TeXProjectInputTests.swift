@@ -315,6 +315,103 @@ final class TeXProjectInputTests: XCTestCase {
         }
     }
 
+    func testProjectAcronymsCompleteInProseWithPackageAndSentenceForms() async throws {
+        let index = TeXLocalCompletion()
+        var buffers = [
+            "main.tex": #"\usepackage{acro,glossaries-extra}\input{sections/definitions}\include{body}"#,
+            "sections/definitions.tex": """
+                \\DeclareAcronym{les}{short=LES, long={large eddy simulation}}
+                \\DeclareAcronym{dns}{short=DNS, short-plural-form=DNSes, long={direct numerical simulation, resolved}}
+                \\newacronym{rms}{RMS}{root mean square}
+                \\newabbreviation[shortplural=PDFs]{pdf}{PDF}{probability density function}
+                \\acro{piv}[PIV]{particle image velocimetry}
+                % \\acro{COMMENTED}{commented text}
+                \\begin{verbatim}
+                \\acro{EXAMPLE}{example text}
+                \\end{verbatim}
+                """,
+            "unused.tex": #"\acro{DRAFT}{unrelated definition}"#,
+        ]
+        func context(_ source: String, caret: String? = nil) async -> EditorCompletion.Context? {
+            await index.context(source, selection: NSRange(location: (caret ?? source).utf16.count, length: 0),
+                                file: "body.tex", paths: [], buffers: buffers, main: "main.tex")
+        }
+        let cases: [(String, [String])] = [
+            ("LES", [#"\Ac{les}"#, #"\ac{les}"#]),
+            ("We used LES", [#"\ac{les}"#, #"\Ac{les}"#]),
+            ("We used LES. LESs", [#"\Acp{les}"#, #"\acp{les}"#]),
+            ("We used DNSes", [#"\acp{dns}"#, #"\Acp{dns}"#]),
+            ("We used RMS", [#"\gls{rms}"#, #"\Gls{rms}"#]),
+            ("PDFs", [#"\Glspl{pdf}"#, #"\glspl{pdf}"#]),
+            ("We used PIV", [#"\ac{piv}"#, #"\Ac{piv}"#]),
+        ]
+        for (source, expected) in cases {
+            let result = await context(source)
+            XCTAssertEqual(result?.items.map(\.insertion), expected, source)
+        }
+        let result = await context("Used LES, here.", caret: "Used LES")
+        XCTAssertEqual(result?.range, NSRange(location: 5, length: 3))
+        XCTAssertEqual(result?.items.first?.detail, "large eddy simulation")
+        for source in ["% LES", "We used LE", "DRAFT", "COMMENTED", "EXAMPLE", #"\label{LES"#, #"\ce{LES"#,
+                       #"$LES"#, #"$$ LES"#, #"\( LES"#, #"\[ LES"#, "\\begin{align*}\nLES",
+                       #"\begin{equation}\text{LES"#, #"\begin{math}LES"#, #"\begin{flalign*}LES"#, #"\verb|LES"#, "\\begin{lstlisting}\nLES"] {
+            let unwanted = await context(source)
+            XCTAssertNil(unwanted, source)
+        }
+        let midway = await context("Used LESsolver", caret: "Used LES")
+        XCTAssertNil(midway)
+        let preparations = await index.preparations
+        _ = await context("Another LES")
+        let currentPreparations = await index.preparations
+        XCTAssertEqual(currentPreparations, preparations)
+        buffers["sections/definitions.tex"] = #"\DeclareAcronym{les2}{short=LES,long=updated}"#
+        let updated = await context("Used LES")
+        XCTAssertEqual(updated?.items.first?.insertion, #"\ac{les2}"#)
+    }
+
+    @MainActor func testPlainAcronymPopupDismissesOnSpaceAndInsertsOnSelection() async throws {
+        _ = NSApplication.shared
+        let editor = MarkdownEditorController()
+        editor.texTheme = .remile
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 400),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = editor.makeView()
+        defer { editor.suspend(); window.close() }
+        let view = try XCTUnwrap(editor.textView)
+        let index = TeXLocalCompletion()
+        editor.citationCompletion = { source, range, _ in
+            await index.context(source, selection: range, file: "main.tex", paths: [],
+                                buffers: ["main.tex": #"\acro{les}[LES]{large eddy simulation}"#])
+        }
+        func key(_ characters: String, _ code: UInt16) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
+        }
+        func typeAcronym() async throws {
+            editor.update("Used ", size: 17, serif: false, document: "main.tex")
+            XCTAssertTrue(window.makeFirstResponder(view))
+            view.setSelectedRange(NSRange(location: 5, length: 0))
+            for character in "LES" { view.insertText(String(character), replacementRange: view.selectedRange()) }
+            for _ in 0..<80 where window.childWindows?.contains(where: \.isVisible) != true {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertTrue(window.childWindows?.contains(where: \.isVisible) == true)
+        }
+        try await typeAcronym()
+        view.keyDown(with: try key(" ", 49))
+        XCTAssertEqual(view.string, "Used LES ")
+        XCTAssertFalse(window.childWindows?.contains(where: \.isVisible) == true)
+        try await typeAcronym()
+        view.keyDown(with: try key("\t", 48))
+        XCTAssertTrue(view.string.hasPrefix("Used LES"))
+        XCTAssertFalse(window.childWindows?.contains(where: \.isVisible) == true)
+        try await typeAcronym()
+        view.keyDown(with: try key("\r", 36))
+        XCTAssertEqual(view.string, #"Used \ac{les}"#)
+    }
+
     @MainActor func testAcronymCommandCompletionInsertsItsArgument() async throws {
         _ = NSApplication.shared
         let editor = MarkdownEditorController()

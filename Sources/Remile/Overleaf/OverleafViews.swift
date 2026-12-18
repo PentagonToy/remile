@@ -243,6 +243,8 @@ struct OverleafComparison: View {
     @State private var versions: [String: OverleafGit.ReviewVersion] = [:]
     @State private var mode = Mode.compare
     @State private var showsFiles = true
+    @State private var rows: OverleafComparisonRows?
+    @State private var changeIndex = 0
     @Environment(\.colorScheme) private var scheme
     @RemileMotionDisabled private var reduceMotion
 
@@ -365,6 +367,9 @@ struct OverleafComparison: View {
                         Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
                     }
                 }
+                if mode == .compare, let rows, rows.changeStarts.count > 1 {
+                    changeNavigation(count: rows.changeStarts.count)
+                }
                 RemileSegmentedControl(title: "Preview", selection: $mode, options: Mode.allCases, label: { $0.rawValue })
                     .frame(width: 174)
             }
@@ -373,9 +378,9 @@ struct OverleafComparison: View {
                     Text("Both versions edit this file. Choose the version to keep.")
                         .font(RemileType.caption).foregroundStyle(RemileStyle.warning)
                 }
-                ComparisonColumns(local: file.local, remote: file.remote, localExists: file.localExists,
-                                  remoteExists: file.remoteExists, version: versions[file.path],
-                                  choose: file.versionsDiffer && !library.busy ? { versions[file.path] = $0 } : nil)
+                ComparisonColumns(localExists: file.localExists, remoteExists: file.remoteExists, version: versions[file.path],
+                                  choose: file.versionsDiffer && !library.busy ? { versions[file.path] = $0 } : nil,
+                                  comparison: rows, changeIndex: changeIndex)
                     .id(review.id.uuidString + "/" + file.path)
             } else {
                 if unresolved {
@@ -394,6 +399,26 @@ struct OverleafComparison: View {
         .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .foregroundStyle(RemileStyle.ink)
+        .task(id: review.id.uuidString + "/" + file.path) {
+            rows = nil
+            changeIndex = 0
+            let local = file.local, remote = file.remote
+            let worker = Task.detached(priority: .userInitiated) { OverleafComparisonRows(local: local, remote: remote) }
+            let result = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+            if !Task.isCancelled { rows = result }
+        }
+    }
+
+    private func changeNavigation(count: Int) -> some View {
+        let position = "Change \(changeIndex + 1) of \(count)"
+        return HStack(spacing: 0) {
+            Button { changeIndex -= 1 } label: { SymbolIcon(systemName: "chevron.up") }
+                .disabled(changeIndex == 0).remileHelp("Previous change").accessibilityLabel("Previous change")
+                .accessibilityValue(position)
+            Button { changeIndex += 1 } label: { SymbolIcon(systemName: "chevron.down") }
+                .disabled(changeIndex + 1 >= count).remileHelp("Next change").accessibilityLabel("Next change")
+                .accessibilityValue(position)
+        }.buttonStyle(RemileToolStyle()).fixedSize()
     }
 
     private func finishCombined(publish: Bool) {
@@ -446,6 +471,7 @@ struct OverleafComparisonRows: Sendable {
     }
 
     let rows: [Row]
+    let changeStarts: [Row.ID]
     let hasMore: Bool
 
     init(local: String, remote: String) {
@@ -478,19 +504,21 @@ struct OverleafComparisonRows: Sendable {
             aligned.append(Row(id: id, local: localLine, remote: remoteLine, changed: removed || inserted))
         }
         rows = aligned
+        changeStarts = aligned.indices.compactMap { index in
+            aligned[index].changed && (index == 0 || !aligned[index - 1].changed) ? aligned[index].id : nil
+        }
         hasMore = ours.hasMore || theirs.hasMore
     }
 }
 
 private struct ComparisonColumns: View {
-    let local: String
-    let remote: String
     let localExists: Bool
     let remoteExists: Bool
     let version: OverleafGit.ReviewVersion?
     let choose: ((OverleafGit.ReviewVersion) -> Void)?
     @Environment(\.colorScheme) private var scheme
-    @State private var comparison: OverleafComparisonRows?
+    let comparison: OverleafComparisonRows?
+    let changeIndex: Int
 
     var body: some View {
         GeometryReader { viewport in
@@ -507,29 +535,37 @@ private struct ComparisonColumns: View {
                 }
 
                 if let comparison {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(comparison.rows) { row in
-                                HStack(alignment: .top, spacing: lineGap) {
-                                    line(row.local, width: lineWidth)
-                                    line(row.remote, width: lineWidth)
-                                }
-                                .background {
-                                    if row.changed {
-                                        HStack(spacing: lineGap) {
-                                            rowTint(row.local, color: RemileStyle.warning, width: lineWidth)
-                                            rowTint(row.remote, color: RemileStyle.success, width: lineWidth)
+                    ScrollViewReader { reader in
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 0) {
+                                ForEach(comparison.rows) { row in
+                                    HStack(alignment: .top, spacing: lineGap) {
+                                        line(row.local, width: lineWidth)
+                                        line(row.remote, width: lineWidth)
+                                    }
+                                    .background {
+                                        if row.changed {
+                                            HStack(spacing: lineGap) {
+                                                rowTint(row.local, color: RemileStyle.warning, width: lineWidth)
+                                                rowTint(row.remote, color: RemileStyle.success, width: lineWidth)
+                                            }
                                         }
                                     }
+                                    .id(row.id)
+                                }
+                                if comparison.hasMore {
+                                    Text("Preview shows up to 2,000 lines per version").foregroundStyle(.secondary)
                                 }
                             }
-                            if comparison.hasMore {
-                                Text("Preview shows up to 2,000 lines per version").foregroundStyle(.secondary)
+                            .font(.system(size: 12, design: .monospaced))
+                            .padding(.horizontal, inset)
+                            .padding(.vertical, RemileControl.spacing)
+                        }
+                        .onChange(of: changeIndex, initial: true) { _, index in
+                            if comparison.changeStarts.indices.contains(index) {
+                                reader.scrollTo(comparison.changeStarts[index], anchor: .center)
                             }
                         }
-                        .font(.system(size: 12, design: .monospaced))
-                        .padding(.horizontal, inset)
-                        .padding(.vertical, RemileControl.spacing)
                     }
                 } else {
                     ProgressView().controlSize(.small)
@@ -546,13 +582,7 @@ private struct ComparisonColumns: View {
             }
 
         }
-        .task {
-            guard comparison == nil else { return }
-            let local = local, remote = remote
-            let worker = Task.detached(priority: .userInitiated) { OverleafComparisonRows(local: local, remote: remote) }
-            let rows = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
-            if !Task.isCancelled { comparison = rows }
-        }
+
     }
 
     private func cardTitle(_ candidate: OverleafGit.ReviewVersion, width: CGFloat) -> some View {

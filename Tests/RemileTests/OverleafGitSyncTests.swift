@@ -1084,12 +1084,20 @@ final class OverleafGitSyncTests: XCTestCase {
             XCTAssertThrowsError(try OverleafGit.applyVersion(.local, path: "notes.tex", in: review))
 
             review = try OverleafGit.prepare(connection, root: local, reviewRoot: reviews, transport: remote.path)
-            XCTAssertEqual(review.changes.first { $0.path == "main.tex" }?.versionsDiffer, false)
+            XCTAssertEqual(review.changes.map(\.path), ["notes.tex"])
             try OverleafGit.applyVersion(.local, path: "notes.tex", in: review)
             XCTAssertEqual(try git(["rev-parse", "main^"], remote), originalRemote)
             XCTAssertEqual(try git(["diff", "--name-only", "main^", "main"], remote), "notes.tex")
             XCTAssertEqual(try git(["show", "main:notes.tex"], remote), "Local notes.tex")
             XCTAssertEqual(try git(["show", "main:main.tex"], remote), "Overleaf main.tex")
+
+            let matched = try OverleafGit.prepare(connection, root: local, reviewRoot: reviews, transport: remote.path)
+            XCTAssertTrue(matched.changes.isEmpty)
+            XCTAssertNotEqual(try git(["rev-parse", "HEAD"], local), matched.remoteHead)
+            try OverleafGitSync.finishMatchingReview(matched, recovery: reviews)
+            XCTAssertEqual(try git(["rev-parse", "HEAD"], local), matched.remoteHead)
+            XCTAssertEqual(try git(["rev-parse", "main"], remote), matched.remoteHead)
+            XCTAssertEqual(try git(["status", "--porcelain"], local), "")
 
             try FileManager.default.removeItem(at: local.appendingPathComponent("main.tex"))
             review = try OverleafGit.prepare(connection, root: local, reviewRoot: reviews, transport: remote.path)

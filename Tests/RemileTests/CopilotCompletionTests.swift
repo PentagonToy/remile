@@ -21,7 +21,7 @@ final class CopilotCompletionTests: XCTestCase {
 
         var requests = 0, accepted = 0, cellMoves = 0
         let assistance = EditorAssistance(copilot: { context, file, latex in
-            XCTAssertEqual(context.prefix.prefix, "t")
+            XCTAssertEqual(context.prefix?.prefix, "t")
             XCTAssertTrue(file?.lastPathComponent.hasPrefix("Writer-") == true)
             XCTAssertFalse(latex)
             requests += 1
@@ -71,7 +71,7 @@ final class CopilotCompletionTests: XCTestCase {
     func testCompletionUsesUTF16PositionsAndStopsAfterTheNextWord() throws {
         let before = "Heading\nThe 🌊 tur"
         let prefix = try XCTUnwrap(InlineWordCompletion(before: before))
-        let context = CopilotWordContext(before: before, after: "", prefix: prefix)
+        let context = CopilotCompletionContext(before: before, after: "", prefix: prefix)
         XCTAssertEqual(context.row, 1)
         XCTAssertEqual(context.column, 10)
 
@@ -93,13 +93,13 @@ final class CopilotCompletionTests: XCTestCase {
 
         let completeWord = "I love"
         let completePrefix = try XCTUnwrap(InlineWordCompletion(before: completeWord, allowNextWord: true))
-        let continuationContext = CopilotWordContext(before: "Heading\n" + completeWord, after: "", prefix: completePrefix)
+        let continuationContext = CopilotCompletionContext(before: "Heading\n" + completeWord, after: "", prefix: completePrefix)
         XCTAssertEqual(continuationContext.suffix(from: item(" you", start: 6, end: 6))?.text, " you")
         XCTAssertEqual(continuationContext.suffix(from: item("love you", start: 2, end: 6))?.acceptedLength, 8)
 
         let initialWord = "Results "
         let boundary = try XCTUnwrap(InlineWordCompletion(before: initialWord, allowNextWord: true))
-        let next = CopilotWordContext(before: "Heading\n" + initialWord, after: "", prefix: boundary)
+        let next = CopilotCompletionContext(before: "Heading\n" + initialWord, after: "", prefix: boundary)
         XCTAssertEqual(next.suffix(from: item("Results indicate that", start: 0, end: 8))?.text, "indicate that")
         let phrase = "indicate a trend beyond the expected range"
         let continuation = try XCTUnwrap(next.suffix(from: item("Results " + phrase, start: 0, end: 8)))
@@ -111,6 +111,101 @@ final class CopilotCompletionTests: XCTestCase {
         XCTAssertNil(next.suffix(from: item("Results \\cite{example}", start: 0, end: 8)))
         XCTAssertNil(InlineWordCompletion(before: #"\cite "#, allowNextWord: true))
         XCTAssertNil(InlineWordCompletion(before: "Results\n", allowNextWord: true))
+    }
+
+    func testLaTeXCompletionPreservesTextAcrossTheServerEditRange() throws {
+        func item(_ text: String, _ start: (Int, Int), _ end: (Int, Int)) -> [String: Any] {
+            ["insertText": text, "range": [
+                "start": ["line": start.0, "character": start.1],
+                "end": ["line": end.0, "character": end.1],
+            ]]
+        }
+
+        let header = String(repeating: "% context\r\n", count: 300)
+        let before = header + "\\begin{align}\r\n  🌊 x &= "
+        let after = "\r\n\\end{align}"
+        let maths = try XCTUnwrap(CopilotCompletionContext(latex: before + after, cursor: before.utf16.count, prefix: nil))
+        XCTAssertTrue(maths.source.hasPrefix("% context\n"))
+        XCTAssertEqual(maths.row, 301)
+        XCTAssertEqual(maths.column, 10)
+        let formula = #"\frac{a}{b}"# + "\n  &+ c"
+        let tail = "\n\\end{align}"
+        let reply = item("  🌊 x &= " + formula + tail, (301, 0), (302, 11))
+        let insertion = try XCTUnwrap(maths.suffix(from: reply))
+        XCTAssertEqual(insertion.text, formula.replacingOccurrences(of: "\n", with: "\r\n"))
+        XCTAssertTrue(insertion.atomic)
+        XCTAssertNil(maths.suffix(from: item("  🌊 y &= " + formula + tail, (301, 0), (302, 11))))
+        XCTAssertNil(maths.suffix(from: item("  🌊 x &= " + formula + "\n\\end{equation}", (301, 0), (302, 11))))
+        XCTAssertNil(maths.suffix(from: item("x", (301, 3), (301, 10))))
+
+        let prose = "This is the reason why "
+        let word = InlineWordCompletion(before: prose, allowNextWord: true)
+        let mixed = try XCTUnwrap(CopilotCompletionContext(latex: prose + " is cool!", cursor: prose.utf16.count, prefix: word))
+        XCTAssertEqual(mixed.suffix(from: item(#"\ac{LES} is cool!"#, (0, mixed.column), (0, mixed.column + 9)))?.text, #"\ac{LES}"#)
+        let plain = try XCTUnwrap(CopilotCompletionContext(latex: prose, cursor: prose.utf16.count, prefix: word))
+        XCTAssertEqual(plain.suffix(from: item("this works", (0, plain.column), (0, plain.column)))?.atomic, false)
+
+        let argument = try XCTUnwrap(CopilotCompletionContext(latex: #"\textbf{}"#, cursor: 8, prefix: nil))
+        XCTAssertEqual(argument.suffix(from: item("text}", (0, 8), (0, 8)))?.text, "text")
+        XCTAssertEqual(argument.suffix(from: item(#"\emph{text}"#, (0, 8), (0, 8)))?.text, #"\emph{text}"#)
+        XCTAssertNil(argument.suffix(from: item("}", (0, 8), (0, 8))))
+    }
+
+    @MainActor func testCopilotShowsAndAcceptsLaTeXAsOneEdit() async throws {
+        _ = NSApplication.shared
+        let defaults = UserDefaults.standard
+        let original = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        var fixture = original
+        fixture[CopilotExtension.activationPreference] = true
+        fixture[CopilotExtension.preference] = true
+        fixture[EditorAssistance.inlinePreference] = true
+        fixture[NetworkAccessGate.preference] = false
+        defaults.setVolatileDomain(fixture, forName: UserDefaults.argumentDomain)
+        let usage = AIUsage.shared
+        let wasOnline = usage.online
+        usage.online = true
+        defer { defaults.setVolatileDomain(original, forName: UserDefaults.argumentDomain); usage.online = wasOnline }
+
+        let block = "\\begin{align}\n  x &= y\n\\end{align}"
+        let cases = [("$x = ", "$ remains.", #"\frac{a}{b} + c"#),
+                     ("\\section{Methods}\n", "\n\\section{Results}", block)]
+        for (before, after, addition) in cases {
+            let frame = NSRect(x: 0, y: 0, width: 650, height: 300)
+            let view = NSTextView(frame: frame)
+            view.font = .monospacedSystemFont(ofSize: 15, weight: .regular)
+            let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = view
+            let source = before + after
+            var accepted: Int?
+            let assistance = EditorAssistance(copilot: { context, _, latex in
+                XCTAssertTrue(latex)
+                XCTAssertEqual(context.source, source)
+                let caret = ["line": context.row, "character": context.column]
+                guard let result = context.suffix(from: ["insertText": addition, "range": ["start": caret, "end": caret]])
+                else { return nil }
+                return .init(text: result.text, accepted: { accepted = $0 }, atomic: result.atomic)
+            }, appleCompletion: { _, _, _ in
+                XCTFail("Only the selected provider should run")
+                return nil
+            })
+            defer { assistance.cancel(); window.close() }
+            view.string = source
+            XCTAssertTrue(window.makeFirstResponder(view))
+            view.setSelectedRange(NSRange(location: before.utf16.count, length: 0))
+            assistance.schedule(view, file: nil, latex: true)
+            for _ in 0..<120 where !view.subviews.contains(where: { ($0 as? NSTextField)?.stringValue == addition }) {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            let preview = try XCTUnwrap(view.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == addition })
+            if addition.contains("\n") {
+                XCTAssertGreaterThan(preview.frame.height, 30)
+            }
+            XCTAssertEqual(view.string, source)
+            XCTAssertTrue(assistance.accept(view))
+            XCTAssertEqual(view.string, before + addition + after)
+            XCTAssertEqual(accepted, addition.utf16.count)
+        }
     }
 
     func testDownloadDigestRejectsMismatchedData() throws {
@@ -126,7 +221,7 @@ final class CopilotCompletionTests: XCTestCase {
         let before = "The dynamic v"
         let after = " was measured. 🌊"
         let prefix = try XCTUnwrap(InlineWordCompletion(before: before, minimumLetters: 1, finishesWordOnly: true))
-        let context = CopilotWordContext(before: before, after: after, prefix: prefix)
+        let context = CopilotCompletionContext(before: before, after: after, prefix: prefix)
         func item(_ text: String, tail: Int) -> [String: Any] {
             ["insertText": text, "range": [
                 "start": ["line": 0, "character": context.column - 1],
@@ -242,12 +337,12 @@ final class CopilotCompletionTests: XCTestCase {
         let assistance = EditorAssistance(copilot: { context, _, _ in
             copilotRequests += 1
             if copilotRequests == 1 {
-                if context.prefix.prefix.isEmpty {
+                if context.prefix?.prefix.isEmpty == true {
                     return copilotHasSuggestion ? .init(text: "indicate", accepted: { _ in }) : nil
                 }
                 return await withCheckedContinuation { pending = $0 }
             }
-            return context.prefix.prefix == "turx" ? .init(text: "ample", accepted: { _ in }) : nil
+            return context.prefix?.prefix == "turx" ? .init(text: "ample", accepted: { _ in }) : nil
         }, appleCompletion: { completion, _, _ in
             appleRequests += 1
             if waitForApple { return await withCheckedContinuation { pendingApple = $0 } }
@@ -416,7 +511,7 @@ final class CopilotCompletionTests: XCTestCase {
         ]
         for (latex, before) in examples {
             let prefix = try XCTUnwrap(InlineWordCompletion(before: before, allowNextWord: true))
-            let context = CopilotWordContext(before: before, after: "", prefix: prefix)
+            let context = CopilotCompletionContext(before: before, after: "", prefix: prefix)
             let start = ContinuousClock.now
             let proposal = await copilot.complete(context, file: nil, latex: latex)
             print("GitHub Copilot (\(start.duration(to: .now))): \(before)<CURSOR> → \(proposal?.text ?? "NONE")")

@@ -328,6 +328,93 @@ final class InlineWordCompletionTests: XCTestCase {
         XCTAssertEqual(view.string, leading + typed + "clear trend" + trailing)
     }
 
+    @MainActor func testInlineProvidersReserveAndRestoreSpaceBeforeExistingText() async throws {
+        _ = NSApplication.shared
+        let defaults = UserDefaults.standard
+        let original = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        let usage = AIUsage.shared
+        let wasOnline = usage.online
+        usage.online = true
+        defer {
+            defaults.setVolatileDomain(original, forName: UserDefaults.argumentDomain)
+            usage.online = wasOnline
+        }
+        let frame = NSRect(x: 0, y: 0, width: 650, height: 300)
+        let cases = [("this is exac", " the way you left me", "tly", false),
+                     (#"\newacro{LES}{large-eddy simul"#, "}", "ation", true)]
+        for usesCopilot in [true, false] {
+            for (leading, trailing, expected, latex) in cases {
+                let source = leading + trailing
+                let selection = NSRange(location: leading.utf16.count, length: 0)
+                var fixture = original
+                fixture[EditorAssistance.inlinePreference] = true
+                fixture[CopilotExtension.activationPreference] = usesCopilot
+                fixture[CopilotExtension.preference] = usesCopilot
+                fixture[NetworkAccessGate.preference] = false
+                defaults.setVolatileDomain(fixture, forName: UserDefaults.argumentDomain)
+                var requests = 0
+                let assistance = EditorAssistance(copilot: { context, _, inputIsTeX in
+                    XCTAssertTrue(usesCopilot)
+                    XCTAssertEqual(context.source, source)
+                    XCTAssertEqual(inputIsTeX, latex)
+                    requests += 1
+                    return .init(text: expected, accepted: { _ in })
+                }, appleCompletion: { _, _, after in
+                    XCTAssertFalse(usesCopilot)
+                    XCTAssertEqual(after, trailing)
+                    requests += 1
+                    return expected
+                })
+
+                let view = NSTextView(frame: frame)
+                let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                defer { assistance.cancel(); window.close() }
+                window.contentView = view
+                view.font = .monospacedSystemFont(ofSize: 15, weight: .regular)
+                view.string = source
+                XCTAssertTrue(window.makeFirstResponder(view))
+                view.setSelectedRange(selection)
+                let container = try XCTUnwrap(view.textContainer)
+                let layout = try XCTUnwrap(view.layoutManager)
+                let existing = NSBezierPath(rect: NSRect(x: 90, y: 155, width: 30, height: 20))
+                container.exclusionPaths = [existing]
+                func trailingRect() -> CGRect {
+                    let characters = NSRange(location: selection.location + (latex ? 0 : 1), length: 1)
+                    let glyphs = layout.glyphRange(forCharacterRange: characters, actualCharacterRange: nil)
+                    return layout.boundingRect(forGlyphRange: glyphs, in: container)
+                }
+                let initial = trailingRect()
+                func showSuggestion() async throws -> NSTextField {
+                    assistance.schedule(view, file: nil, latex: latex)
+                    func field() -> NSTextField? { view.subviews.compactMap { $0 as? NSTextField }.first }
+                    for _ in 0..<150 where field() == nil { try await Task.sleep(for: .milliseconds(5)) }
+                    return try XCTUnwrap(field())
+                }
+                let ghost = try await showSuggestion()
+                XCTAssertEqual(ghost.stringValue, expected)
+                if latex {
+                    XCTAssertEqual(trailingRect(), initial)
+                    XCTAssertTrue(ghost.drawsBackground)
+                } else {
+                    XCTAssertGreaterThan(trailingRect().minX, initial.minX + 10)
+                    XCTAssertGreaterThanOrEqual(trailingRect().minX + view.textContainerOrigin.x, ghost.frame.maxX - 0.5)
+                }
+                XCTAssertEqual(view.string, source)
+                XCTAssertEqual(view.selectedRange(), selection)
+                XCTAssertTrue(assistance.cancel())
+                XCTAssertEqual(trailingRect(), initial)
+                XCTAssertTrue(container.exclusionPaths.first === existing)
+                XCTAssertEqual(container.exclusionPaths.count, 1)
+                _ = try await showSuggestion()
+                XCTAssertTrue(assistance.accept(view))
+                XCTAssertEqual(view.string, leading + expected + trailing)
+                XCTAssertEqual(container.exclusionPaths.count, 1)
+                XCTAssertEqual(requests, 2)
+            }
+        }
+    }
+
     @MainActor func testAppleCompletesAProseWordFromOneLetterUsingFollowingText() async throws {
         _ = NSApplication.shared
         let defaults = UserDefaults.standard
