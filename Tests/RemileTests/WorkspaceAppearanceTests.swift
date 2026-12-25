@@ -1,0 +1,392 @@
+import AppKit
+import SwiftUI
+import XCTest
+@testable import Remile
+
+final class WorkspaceAppearanceTests: XCTestCase {
+    func testRecentOpenDistinguishesMissingFilesFromDeniedAccess() throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try manager.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: root) }
+        let file = root.appendingPathComponent("Preview.pdf")
+        XCTAssertEqual(RecentOpenIssue.check(file), .missing(file))
+        try Data().write(to: file)
+        XCTAssertNil(RecentOpenIssue.check(file))
+        if getuid() != 0 {
+            try manager.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+            XCTAssertEqual(RecentOpenIssue.check(file), .accessDenied(file))
+        }
+        let detachedVolume = URL(fileURLWithPath: "/Volumes/\(UUID().uuidString)/Preview.pdf")
+        XCTAssertNil(RecentOpenIssue.check(detachedVolume))
+        let cloudFile = manager.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/CloudStorage/\(UUID().uuidString)/Preview.pdf")
+        XCTAssertNil(RecentOpenIssue.check(cloudFile))
+    }
+
+    @MainActor func testModalSuppressesNativeTooltipsBehindIt() throws {
+        _ = NSApplication.shared
+        let recent = "/Fixture/Drafts/method.md"
+        let dialogHelp = "Settings action"
+        let frame = NSRect(x: 0, y: 0, width: 580, height: 420)
+        let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+
+        func tooltips(in view: NSView) -> Set<String> {
+            Set([view.toolTip].compactMap { $0 }).union(view.subviews.flatMap { tooltips(in: $0) })
+        }
+
+        func visibleTips(presented: Bool, theme: WorkspaceVisualTheme, dark: Bool) throws -> Set<String> {
+            let host = NSHostingView(rootView: Text("method.md")
+                .remileHelp(recent)
+                .environment(\.workspaceForeground, true)
+                .frame(width: frame.width, height: frame.height)
+                .remileModal(presented: presented) { _ in
+                    Button("Done") {}.remileHelp(dialogHelp).padding(20)
+                }
+                .environment(\.workspaceVisualTheme, theme)
+                .environment(\.colorScheme, dark ? .dark : .light))
+            host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            host.frame = frame
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            let image = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: image)
+            return tooltips(in: host)
+        }
+
+        for theme in WorkspaceVisualTheme.allCases {
+            for dark in [false, true] {
+                XCTAssertTrue(try visibleTips(presented: false, theme: theme, dark: dark).contains(recent))
+                let settings = try visibleTips(presented: true, theme: theme, dark: dark)
+                XCTAssertFalse(settings.contains(recent))
+                XCTAssertTrue(settings.contains(dialogHelp))
+                XCTAssertNil(window.attachedSheet)
+                XCTAssertTrue(window.childWindows?.isEmpty != false)
+            }
+        }
+    }
+
+    @MainActor func testPopMigratesModernAndLoadsArtworkInBothAppearances() throws {
+        XCTAssertEqual(WorkspaceVisualTheme.defaultTheme, .retro)
+        XCTAssertEqual(WorkspaceVisualTheme.allCases, [.retro, .pop])
+        let suite = "remile.test.workspace-theme." + UUID().uuidString
+        let store = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        let preference = WorkspaceVisualTheme.preference
+        try PortableSettings.apply(.init(preferences: [preference: .string("Modern")]), to: store)
+        XCTAssertEqual(store.string(forKey: preference), "Pop")
+        store.set("Modern", forKey: preference)
+        XCTAssertEqual(PortableSettings.snapshot(store).preferences[preference], .string("Pop"))
+        for dark in [false, true] {
+            for scene in ["home", "sidebar", "harbour"] {
+                let artwork = try XCTUnwrap(RemileArtwork.image("cobalt-" + scene, dark: dark))
+                XCTAssertGreaterThan(artwork.size.width, 400)
+            }
+        }
+    }
+
+    @MainActor func testSharedBannerScalesWithTheSidebar() throws {
+        _ = NSApplication.shared
+        let suite = "remile.test.banner." + UUID().uuidString
+        let store = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        store.set(true, forKey: "editor.sidebarArtwork")
+        func bannerHeight(at width: CGFloat, theme: WorkspaceVisualTheme) -> CGFloat {
+            let host = NSHostingController(rootView: RemileBrandCard().defaultAppStorage(store)
+                .environment(\.workspaceVisualTheme, theme))
+            return host.sizeThatFits(in: CGSize(width: width, height: 200)).height
+        }
+        let narrow = bannerHeight(at: 180, theme: .retro)
+        let wide = bannerHeight(at: 320, theme: .retro)
+        XCTAssertGreaterThan(wide, narrow + 16)
+        XCTAssertLessThan(wide, 80)
+        XCTAssertEqual(narrow, bannerHeight(at: 180, theme: .pop), accuracy: 0.1)
+        XCTAssertEqual(wide, bannerHeight(at: 320, theme: .pop), accuracy: 0.1)
+    }
+
+    @MainActor func testTabsAndHomeBannerKeepTheirGeometryAcrossThemes() {
+        _ = NSApplication.shared
+        for width: CGFloat in [156, 250, 560, 660, 760, 960] {
+            func geometry(theme: WorkspaceVisualTheme, selected: String) -> (tabs: CGSize, bannerHeight: CGFloat) {
+                let labels = ["Files", "Groups", "Outline"]
+                let tabs = WorkspaceTabs(title: "Project navigator", selection: .constant(selected), options: labels, label: { $0 })
+                let banner = HomePanorama(showsArtwork: width >= 600, width: width) {
+                    Color.clear.frame(width: 100, height: RemileControl.height)
+                }
+                let tabsHost = NSHostingController(rootView: tabs.environment(\.workspaceVisualTheme, theme))
+                let bannerHost = NSHostingController(rootView: banner.environment(\.workspaceVisualTheme, theme))
+                return (tabsHost.sizeThatFits(in: CGSize(width: width, height: 60)),
+                        bannerHost.sizeThatFits(in: CGSize(width: width, height: 400)).height)
+            }
+            let retro = geometry(theme: .retro, selected: "Files")
+            let pop = geometry(theme: .pop, selected: "Outline")
+            XCTAssertEqual(retro.tabs.width, pop.tabs.width, accuracy: 0.1, "Tabs at width \(width)")
+            XCTAssertEqual(retro.tabs.height, pop.tabs.height, accuracy: 0.1, "Tabs at width \(width)")
+            XCTAssertEqual(retro.bannerHeight, pop.bannerHeight, accuracy: 0.5, "Home banner at width \(width)")
+        }
+    }
+
+    @MainActor func testSettingsAndSidebarArtworkRenderInBothThemes() throws {
+        _ = NSApplication.shared
+        let suite = "remile.test.settings-style." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(AIConfiguration.Mode.manual.rawValue, forKey: "assistant.provider")
+        let pages: [ReaderSettings.Page] = ProcessInfo.processInfo.environment["REMILE_SETTINGS_CAPTURES"] == nil
+            ? [.general] : ReaderSettings.Page.allCases
+        for theme in WorkspaceVisualTheme.allCases {
+            defaults.set(theme.rawValue, forKey: WorkspaceVisualTheme.preference)
+            for dark in [false, true] {
+                let name = theme.rawValue.lowercased() + (dark ? "-dark" : "-light")
+                for page in pages {
+                    let settings = theme.canvas.frame(width: 820, height: 660)
+                        .readerSettings(isPresented: .constant(true), initialPage: page)
+                    let prefix = page == .general ? "settings" : "settings-" + page.rawValue.lowercased()
+                    try capture(settings.defaultAppStorage(defaults), theme: theme, dark: dark,
+                                name: prefix + "-" + name, size: CGSize(width: 820, height: 660))
+                }
+                try capture(RemileBrandCard().defaultAppStorage(defaults), theme: theme, dark: dark,
+                            name: "sidebar-" + name, size: CGSize(width: 248, height: 67))
+                let harbour = ReferenceHarbour(size: CGSize(width: 230, height: 242), bottomInset: 0,
+                                               canDrop: true, isDragging: false, expanded: .constant(true),
+                                               dropTarget: .constant(false), receive: { _ in false })
+                try capture(harbour.defaultAppStorage(defaults), theme: theme, dark: dark,
+                            name: "harbour-" + name, size: CGSize(width: 230, height: 286))
+            }
+        }
+    }
+
+    @MainActor func testLibraryDialogFitsCompactWindowsInEveryAppearance() throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = HomeModel(index: LibraryIndex(location: root.appendingPathComponent("search.sqlite")),
+                              overleaf: OverleafLibrary(directory: root.appendingPathComponent("Overleaf")))
+        model.summary = LibrarySummary(folders: (1...6).map { number in
+            .init(id: String(number), path: "/Library/Folder \(number)", bookmark: Data())
+        }, documents: 36, needsOCR: 2)
+        let stages: [(String, LibraryProgress?)] = [
+            ("idle", nil),
+            ("ocr", .init(completed: 18, total: 29, name: "Scanned document.pdf", recognisingScans: true)),
+            ("preparing", .init(completed: 0, total: 1, name: "Preparing search…", preparingSearch: true)),
+        ]
+        for dark in [false, true] {
+            for size in [CGSize(width: 350, height: 240), CGSize(width: 760, height: 540)] {
+                var heights: [String: CGFloat] = [:]
+                for theme in WorkspaceVisualTheme.allCases {
+                    for (stage, progress) in stages {
+                        model.indexing = progress != nil
+                        model.progress = progress
+                        let library = LibraryManager(model: model, open: { _ in }, availableSize: size)
+                        let host = NSHostingController(rootView: library.environment(\.workspaceVisualTheme, theme)
+                            .environment(\.colorScheme, dark ? .dark : .light))
+                        let fitted = host.sizeThatFits(in: size)
+                        XCTAssertEqual(fitted.width, min(500, size.width - 32), accuracy: 1)
+                        XCTAssertLessThanOrEqual(fitted.height, size.height - 31)
+                        XCTAssertGreaterThan(fitted.height, 60)
+                        if let previous = heights[stage] {
+                            XCTAssertEqual(fitted.height, previous, accuracy: 0.5, "Library \(stage) shifts when switching theme")
+                        } else {
+                            heights[stage] = fitted.height
+                        }
+                        if ProcessInfo.processInfo.environment["REMILE_SETTINGS_CAPTURES"] != nil {
+                            let name = "library-\(stage)-" + theme.rawValue.lowercased()
+                                + (dark ? "-dark-" : "-light-") + String(Int(size.width))
+                            let modal = theme.canvas.frame(width: size.width, height: size.height)
+                                .remileModal(presented: true) { _ in library }
+                            try capture(modal, theme: theme, dark: dark, name: name, size: size)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor private func capture<Content: View>(_ content: Content, theme: WorkspaceVisualTheme,
+                                                   dark: Bool, name: String, size: CGSize) throws {
+        let host = NSHostingView(rootView: content.environment(\.workspaceVisualTheme, theme)
+            .environment(\.colorScheme, dark ? .dark : .light))
+        host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        host.frame = NSRect(origin: .zero, size: size)
+        host.layoutSubtreeIfNeeded()
+        let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        if let directory = ProcessInfo.processInfo.environment["REMILE_SETTINGS_CAPTURES"] {
+            try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(
+                to: URL(fileURLWithPath: directory).appendingPathComponent(name + ".png"))
+        }
+    }
+
+    @MainActor func testWorkspacesRenderAtCompactAndStandardWidths() throws {
+        guard ProcessInfo.processInfo.environment["REMILE_SETTINGS_CAPTURES"] != nil else {
+            throw XCTSkip("Set REMILE_SETTINGS_CAPTURES to capture Home and Writer.")
+        }
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let home = HomeModel(index: LibraryIndex(location: root.appendingPathComponent("search.sqlite")),
+                             overleaf: OverleafLibrary(directory: root.appendingPathComponent("Overleaf")))
+        home.recent = ["Paper3/method.md", "Notes/Field notes.md", "Reports/Annual report.docx",
+                       "Paper3/Manuscript.tex", "Downloads/Workshop.pdf", "Notes/Meeting minutes.md",
+                       "Reading/References.pdf", "Paper3/Appendix.tex", "Reading/Reading list.md"]
+            .map { URL(fileURLWithPath: "/Documents").appendingPathComponent($0) }
+        let dashboard = HomeDashboard(model: home, open: { _ in }, copyLocalID: { _, _ in }, clearHistory: {}, startTour: {})
+        let texRoot = root.appendingPathComponent("LaTeX")
+        try FileManager.default.createDirectory(at: texRoot, withIntermediateDirectories: false)
+        try "\\documentclass{article}\n\\begin{document}A quiet page.\\end{document}"
+            .write(to: texRoot.appendingPathComponent("main.tex"), atomically: true, encoding: .utf8)
+        let tex = try TeXProject(texRoot, historyEnabled: false)
+        for theme in WorkspaceVisualTheme.allCases {
+            for dark in [false, true] {
+                for (width, height) in [(560, 760), (640, 740), (850, 620), (1200, 620), (1200, 760)] {
+                    let suffix = theme.rawValue.lowercased() + (dark ? "-dark-" : "-light-") + "\(width)x\(height)"
+                    let size = CGSize(width: width, height: height)
+                    let homeView = VStack(spacing: 0) {
+                        WorkspaceNavigation(model: home)
+                        dashboard
+                    }
+                    try capture(homeView, theme: theme, dark: dark, name: "home-" + suffix, size: size)
+                    if height == 760 {
+                        try capture(WriterWorkspace(model: WriterModel(), goHome: {}), theme: theme, dark: dark,
+                                    name: "writer-" + suffix, size: size)
+                        for compiling in [false, true] {
+                            tex.compiling = compiling
+                            try capture(TeXWorkspace(project: tex, close: {}), theme: theme, dark: dark,
+                                        name: (compiling ? "latex-busy-" : "latex-idle-") + suffix,
+                                        size: CGSize(width: width, height: 380))
+                        }
+                        tex.compiling = false
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor func testCompileControlKeepsItsSizeAcrossThemesAndStates() throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try "\\documentclass{article}\n\\begin{document}Hello.\\end{document}"
+            .write(to: root.appendingPathComponent("main.tex"), atomically: true, encoding: .utf8)
+        let project = try TeXProject(root, historyEnabled: false)
+        let proposal = CGSize(width: 350, height: 60)
+        for compact in [false, true] {
+            var reference: CGSize?
+            for theme in WorkspaceVisualTheme.allCases {
+                for compiling in [false, true] {
+                    project.compiling = compiling
+                    let control = TeXCompileControl(project: project, compact: compact,
+                                                    recompile: .init(title: "Recompile from scratch"), compile: {})
+                    let host = NSHostingController(rootView: control.environment(\.workspaceVisualTheme, theme))
+                    let measured = host.sizeThatFits(in: proposal)
+                    XCTAssertEqual(measured.height, RemileControl.toolHit, accuracy: 0.1)
+                    if let reference {
+                        XCTAssertEqual(measured.width, reference.width, accuracy: 0.1)
+                    } else { reference = measured }
+                }
+            }
+        }
+    }
+
+    @MainActor func testDropdownTriggerDismissesOnceAndOutsideClickPassesThrough() async throws {
+        _ = NSApplication.shared
+        let frame = CGRect(x: -3000, y: -3000, width: 400, height: 300)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let container = NSView(frame: CGRect(origin: .zero, size: frame.size))
+        let trigger = NSView(frame: CGRect(x: 34, y: 180, width: 32, height: 32))
+        container.addSubview(trigger)
+        window.contentView = container
+        defer { window.close() }
+
+        let menu = RemileDropdownPanel<Text>.Coordinator()
+        var presented = false
+        menu.isPresented = Binding(get: { presented }, set: { presented = $0 })
+        defer { menu.close() }
+
+        func click(in window: NSWindow, at point: CGPoint) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [],
+                                            timestamp: 0, windowNumber: window.windowNumber,
+                                            context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+
+        for theme in WorkspaceVisualTheme.allCases {
+            for closeOnTrigger in [true, false] {
+                presented = true
+                menu.present(Text("Example"), from: trigger, edge: .bottom, nativeShadow: theme == .retro,
+                             dismissOnTriggerClick: true)
+                await Task.yield()
+                let panel = try XCTUnwrap(window.childWindows?.first)
+                XCTAssertEqual(window.childWindows?.count, 1)
+                XCTAssertEqual(panel.styleMask, .borderless)
+                XCTAssertFalse(panel.isOpaque)
+                XCTAssertEqual(panel.backgroundColor?.alphaComponent, 0)
+                let inside = try click(in: panel, at: CGPoint(x: 5, y: 5))
+                XCTAssertTrue(menu.routeClick(inside) === inside)
+                XCTAssertTrue(presented)
+
+                let point = closeOnTrigger ? CGPoint(x: trigger.bounds.midX, y: trigger.bounds.midY) : CGPoint(x: 150, y: 80)
+                let event = try click(in: window, at: trigger.convert(point, to: nil))
+                let routed = menu.routeClick(event)
+                if closeOnTrigger { XCTAssertNil(routed) }
+                else { XCTAssertTrue(routed === event) }
+                XCTAssertFalse(presented)
+                XCTAssertTrue(window.childWindows?.isEmpty != false)
+            }
+        }
+    }
+
+    @MainActor func testTourOutlineFitsAtBothWindowEdges() throws {
+        let viewport = CGRect(x: 0, y: 0, width: 560, height: 450)
+        let leading = CGRect(x: 12, y: 4, width: 76, height: 34)
+        let trailing = CGRect(x: 526, y: 4, width: 32, height: 34)
+        for target in [leading, trailing] {
+            let outline = try XCTUnwrap(WelcomeTour.highlightRect(for: target, in: viewport))
+            XCTAssertTrue(viewport.insetBy(dx: 1, dy: 1).contains(outline))
+            XCTAssertEqual(outline, target)
+        }
+        let clipped = try XCTUnwrap(WelcomeTour.highlightRect(for: trailing.offsetBy(dx: 12, dy: 0), in: viewport))
+        XCTAssertEqual(clipped.maxX, viewport.maxX - 1)
+        XCTAssertNil(WelcomeTour.highlightRect(for: trailing.offsetBy(dx: 60, dy: 0), in: viewport))
+    }
+
+    @MainActor func testTourCardFollowsTheTargetAndStaysInsideTheWindow() {
+        let viewport = CGRect(x: 0, y: 0, width: 560, height: 450)
+        let card = CGSize(width: 360, height: 158)
+        let first = CGRect(x: 25, y: 253, width: 168, height: 34)
+        let settings = CGRect(x: 506, y: 5, width: 32, height: 38)
+        let source = CGRect(origin: WelcomeTour.cardOrigin(for: first, card: card, in: viewport), size: card)
+        let destination = CGRect(origin: WelcomeTour.cardOrigin(for: settings, card: card, in: viewport), size: card)
+        XCTAssertEqual(source.maxY, first.minY - 12)
+        XCTAssertEqual(destination.minY, settings.maxY + 12)
+        XCTAssertLessThan(source.minX, destination.minX)
+        XCTAssertTrue(viewport.insetBy(dx: 16, dy: 16).contains(source))
+        XCTAssertTrue(viewport.insetBy(dx: 16, dy: 16).contains(destination))
+    }
+
+    @MainActor func testRestoringPreferencesKeepsStorageAndFirstRunState() throws {
+        let suite = "remile.test.restore-preferences." + UUID().uuidString
+        let store = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        let width = WorkspaceLayout.key("LaTeX source")
+        let nonPortableWidth = WorkspaceLayout.key("conversion files")
+        store.set("Dark", forKey: ReaderAppearance.preference)
+        store.set(250, forKey: width)
+        store.set(205, forKey: nonPortableWidth)
+        store.set(true, forKey: WelcomeTour.completedPreference)
+        store.set("/fixture/shared/remile", forKey: StorageLocation.preference)
+
+        PortableSettings.restoreDefaults(in: store)
+
+        XCTAssertEqual(PortableSettings.snapshot(store).preferences[ReaderAppearance.preference], .string("System"))
+        XCTAssertNil(store.object(forKey: width))
+        XCTAssertNil(store.object(forKey: nonPortableWidth))
+        XCTAssertTrue(store.bool(forKey: WelcomeTour.completedPreference))
+        XCTAssertEqual(store.string(forKey: StorageLocation.preference), "/fixture/shared/remile")
+    }
+}

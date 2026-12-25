@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 200" width="100%" height="100%">
+  <defs><linearGradient id="harbour-beam" x1="0" x2="1"><stop stop-color="#D6B777" stop-opacity="0"/><stop offset="1" stop-color="#D6B777" stop-opacity="0.22"/></linearGradient></defs>
+  <g>
+    <path d="M 404,56 L 104,14 L 104,96 Z" fill="url(#harbour-beam)"/>
+    <path d="M 60,118 Q 78,114 96,120 T 132,120 T 168,118 T 204,122 T 240,120 T 276,121 T 312,120 T 348,121 T 384,120 T 420,112 T 435,110"
+          fill="none" stroke="#2c3a47" stroke-width="2" stroke-linecap="round"/>
+    <path d="M 118,135 Q 140,132 160,138 T 210,136 T 260,137 T 310,135 T 360,137 T 380,136"
+          fill="none" stroke="#2c3a47" stroke-width="2" stroke-linecap="round"/>
+    <path d="M 226,108 C 235,118 275,128 322,123 C 324,122 325,116 324,101 C 290,111 255,111 226,108 Z"
+          fill="#1c2631"/>
+    <path d="M 226,108 C 255,111 290,111 324,101 C 322,106 310,110 290,111 C 265,111 240,110 226,108 Z"
+          fill="#f4f0ea"/>
+    <path d="M 226,108 C 235,120 275,128 322,123"
+          fill="none" stroke="#f4f0ea" stroke-width="1.2" stroke-linecap="round"/>
+    <path d="M 322,103 Q 342,118 367,100"
+          fill="none" stroke="#e5a93c" stroke-width="2" stroke-linecap="round"/>
+    <path d="M 367,93 C 367,90 375,90 375,93 L 375,124 C 375,126 367,126 367,124 Z"
+          fill="#2c3a47" stroke="#f4f0ea" stroke-width="1"/>
+    <line x1="366" y1="100" x2="376" y2="100" stroke="#e5a93c" stroke-width="2.2" stroke-linecap="round"/>
+    <line x1="366" y1="104" x2="376" y2="104" stroke="#e5a93c" stroke-width="2.2" stroke-linecap="round"/>
+    <path d="M 375,112 H 448" fill="none" stroke="#2c3a47" stroke-width="2" stroke-linecap="round"/>
+
+    <g transform="translate(404 56) scale(.74) translate(-1104 -99)">
+    <path d="M1114 162H1158V174H1114Z" fill="#7d858a" />
+    <path d="M1116 155H1149L1159 162H1116Z" fill="#475564" />
+    <path d="M1117 162H1158V167H1117Z" fill="#c7c0b3" />
+    <path d="M1094 111H1115L1122 174H1087Z" fill="#c7c0b3" />
+    <path d="M1094 111H1101L1097 174H1087Z" fill="#ead8bd" />
+    <path d="M1109 111H1115L1122 174H1111Z" fill="#7d858a" />
+    <path d="M1093 115l22-1v1.4l-22 1.5Z" fill="#7d858a" />
+    <path d="M1103 139h2.5v7h-2.5Z M1104 159h2.4v7h-2.4Z" fill="#475564" />
+    <path d="M1091 108h26l2 3h-30Z" fill="#475564" />
+    <path d="M1090 106h28v2.5h-28Z" fill="#52606a" />
+    <path d="M1093 92h22v14h-22Z" fill="#475564" />
+    <path d="M1094.5 94h19v10.5h-19Z" fill="#eab675" />
+    <path d="M1095 94h4.5v10h-4.5Z M1104.5 94h3.8v10h-3.8Z" fill="#fff0bd" />
+    <path d="M1099 93.5h1.1v12h-1.1Z M1104 93.5h1.05v12h-1.05Z M1109 93.5h1v12h-1Z" fill="#475564" />
+    <path d="M1089 92.5l15-12 15 12Z" fill="#475564" />
+    <path d="M1089 92.5l15-12-3.7 12Z" fill="#748392" />
+    <path d="M1103.4 78h1.2v3.5h-1.2Z" fill="#475564" />
+    <path d="M1089.5 103.5h29m-28.6 0v5m4-5v5m21.5-5v5m3-5v5" fill="none" stroke="#52606a" stroke-width=".8" />
+    </g>
+
+  </g>
+</svg>

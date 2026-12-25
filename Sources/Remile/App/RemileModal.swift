@@ -1,0 +1,206 @@
+import SwiftUI
+
+private struct RemileModal<Dialog: View>: ViewModifier {
+    let presented: Bool
+    @ViewBuilder let dialog: (CGSize) -> Dialog
+    @Environment(\.workspaceVisualTheme) private var theme
+
+    func body(content: Content) -> some View {
+        content.disabled(presented).accessibilityHidden(presented).allowsHitTesting(!presented)
+            .transformEnvironment(\.workspaceCoveredByModal) { $0 = $0 || presented }
+            .overlay {
+                if presented {
+                    GeometryReader { geometry in
+                        ZStack {
+                            Color.black.opacity(theme == .retro ? 0.53 : 0.37)
+                                .ignoresSafeArea().contentShape(Rectangle()).onTapGesture {}
+                                .accessibilityHidden(true)
+                            dialog(geometry.size)
+                                .modifier(RemileDialogSurface())
+                        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+            }
+    }
+}
+
+struct RemileDialogSurface: ViewModifier {
+    @Environment(\.workspaceVisualTheme) private var theme
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: theme.cardRadius)
+        content.background(theme.canvas)
+            .clipShape(shape)
+            .overlay {
+                if theme == .retro {
+                    shape.strokeBorder(theme.ink.opacity(contrast == .increased ? 0.7 : 0.48)).allowsHitTesting(false)
+                }
+            }
+            .shadow(color: theme == .retro ? .black.opacity(0.26) : .clear, radius: 5, y: 5)
+            .popFrame(theme == .pop, radius: theme.cardRadius, depth: 5)
+            .accessibilityElement(children: .contain)
+    }
+}
+
+struct RemileDialogTitle: View {
+    let title: String
+    @Environment(\.workspaceVisualTheme) private var theme
+
+    init(_ title: String) { self.title = title }
+
+    var body: some View {
+        Text(title).font(theme.dialogHeadingFont)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+struct RemilePrompt<Content: View>: View {
+    let title: String
+    let actionTitle: String
+    let availableWidth: CGFloat
+    var destructive = false
+    var canConfirm = true
+    var cancelTitle = "Cancel"
+    let cancel: () -> Void
+    let confirm: () -> Void
+    @ViewBuilder let content: () -> Content
+    @Environment(\.workspaceVisualTheme) private var theme
+    @FocusState private var cancelFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: RemileControl.rowSpacing) {
+            RemileDialogTitle(title)
+            content().onSubmit {
+                if canConfirm && !destructive { confirm() }
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: RemileControl.spacing) { actions }.fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .trailing, spacing: RemileControl.spacing) { actions }
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .padding(18).frame(width: min(390, max(1, availableWidth - 32)))
+        .font(theme.controlFont).foregroundStyle(theme.ink).tint(theme.accent)
+        .buttonStyle(RemileActionStyle())
+        .task { if destructive { cancelFocused = true } }
+    }
+
+    @ViewBuilder private var actions: some View {
+        Button(cancelTitle, role: .cancel, action: cancel)
+            .keyboardShortcut(.cancelAction).focused($cancelFocused)
+        Button(actionTitle, role: destructive ? .destructive : nil, action: confirm)
+            .buttonStyle(RemileActionStyle(emphasis: destructive ? .standard : .primary))
+            .keyboardShortcut(destructive ? nil : .defaultAction)
+            .disabled(!canConfirm)
+    }
+}
+
+struct RemileNotice: View {
+    let title: String
+    var message: String = ""
+    let close: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: RemileControl.rowSpacing) {
+            RemileDialogTitle(title)
+            if !message.isEmpty { RemileDialogMessage(message) }
+            HStack {
+                Spacer()
+                Button("OK", action: close)
+                    .buttonStyle(RemileActionStyle(emphasis: .primary))
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(18).frame(width: 390)
+        .onExitCommand(perform: close)
+    }
+}
+
+struct RemileSaveDecision: View {
+    enum Choice { case save, discard, cancel }
+
+    let title: String
+    let document: String?
+    let message: String
+    let saveTitle: String?
+    let discardTitle: String
+    let cancelTitle: String
+    let defaultToSave: Bool
+    let choose: (Choice) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: RemileControl.rowSpacing) {
+            RemileDialogTitle(title).fixedSize(horizontal: false, vertical: true)
+            if let document, !document.isEmpty {
+                Text(document).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
+            }
+            if !message.isEmpty { RemileDialogMessage(message) }
+            HStack(spacing: RemileControl.spacing) {
+                Button(discardTitle, role: .destructive) { choose(.discard) }
+                    .fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: RemileControl.spacing)
+                Button(cancelTitle, role: .cancel) { choose(.cancel) }
+                    .buttonStyle(RemileActionStyle(emphasis: defaultToSave && saveTitle != nil ? .standard : .primary))
+                    .keyboardShortcut(.cancelAction)
+                    .fixedSize(horizontal: true, vertical: false)
+                if let saveTitle {
+                    Button(saveTitle) { choose(.save) }
+                        .buttonStyle(RemileActionStyle(emphasis: defaultToSave ? .primary : .standard))
+                        .keyboardShortcut(defaultToSave ? .defaultAction : nil)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+        }
+        .padding(18).frame(width: saveTitle != nil && !defaultToSave ? 440 : 390)
+        .onExitCommand { choose(.cancel) }
+    }
+}
+
+private struct RemileDialogMessage: View {
+    let text: String
+    @Environment(\.workspaceVisualTheme) private var theme
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        ViewThatFits(in: .vertical) {
+            paragraph
+            ScrollView { paragraph }
+        }
+        .frame(maxHeight: 200)
+    }
+
+    private var paragraph: some View {
+        Text(text).foregroundStyle(theme.secondaryInk).textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+extension View {
+    func remileNotice(_ title: String, message: Binding<String?>, when visible: Bool = true) -> some View {
+        remileSheet(isPresented: Binding(get: { visible && message.wrappedValue != nil },
+                                         set: { if !$0 { message.wrappedValue = nil } })) {
+            RemileNotice(title: title, message: message.wrappedValue ?? "") { message.wrappedValue = nil }
+        }
+    }
+
+    func remileDecision(_ title: String, isPresented: Binding<Bool>, action: String,
+                        cancel: String = "Cancel", message: String, destructive: Bool = false,
+                        confirm: @escaping () -> Void) -> some View {
+        remileSheet(isPresented: isPresented) {
+            RemilePrompt(title: title, actionTitle: action, availableWidth: 422, destructive: destructive,
+                         cancelTitle: cancel, cancel: { isPresented.wrappedValue = false }, confirm: {
+                isPresented.wrappedValue = false
+                confirm()
+            }) {
+                RemileDialogMessage(message)
+            }
+        }
+    }
+
+    func remileModal<Dialog: View>(presented: Bool, @ViewBuilder dialog: @escaping (CGSize) -> Dialog) -> some View {
+        modifier(RemileModal(presented: presented, dialog: dialog))
+    }
+}
