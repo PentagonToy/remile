@@ -168,6 +168,8 @@ enum EditorCompletion {
 
 @MainActor final class EditorCompletionPanel: NSObject {
     private var panel: NSPanel?
+    private var outsideMonitor: Any?
+    private var windowObserver: NSObjectProtocol?
     private weak var view: NSTextView?
     private var context: EditorCompletion.Context?
     private var source = ""
@@ -222,6 +224,7 @@ enum EditorCompletion {
         if scrolls {
             rows.orientation = .vertical
             rows.alignment = .leading
+            rows.spacing = 0
         }
         buttons = context.items.enumerated().map { number, item in
             let button = NSButton(title: item.label, target: self, action: #selector(choose(_:))); button.tag = number; button.isBordered = false; button.alignment = .left; button.font = font
@@ -256,6 +259,7 @@ enum EditorCompletion {
             scroll.scrollerStyle = .overlay
             scroll.autohidesScrollers = true
             scroll.verticalScrollElasticity = .none
+            scroll.contentView.clipsToBounds = true
             let document = CompletionListView(frame: NSRect(x: 0, y: 0, width: innerWidth, height: listHeight))
             scroll.documentView = document
             document.addSubview(rows)
@@ -305,8 +309,26 @@ enum EditorCompletion {
         let below = rect.minY - height - 3
         let y = below >= screen.minY ? below : max(screen.minY, min(rect.maxY + 3, screen.maxY - height))
         panel.setFrame(NSRect(x: max(leading, min(rect.minX, trailing - width)), y: y, width: width, height: height), display: false)
-        if self.panel !== panel { window.addChildWindow(panel, ordered: .above); self.panel = panel }
+        if self.panel !== panel {
+            window.addChildWindow(panel, ordered: .above)
+            self.panel = panel
+            observeDismissal(in: window)
+        }
+        background.layoutSubtreeIfNeeded()
         refresh(); panel.orderFront(nil)
+    }
+
+    private func observeDismissal(in window: NSWindow) {
+        outsideMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]) { [weak self] event in
+            MainActor.assumeIsolated {
+                if let self, event.window !== self.panel { self.dismiss() }
+                return event
+            }
+        }
+        windowObserver = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification,
+                                                                object: window, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.dismiss() }
+        }
     }
     private func configureCitationRow(_ button: NSButton, title: String, citation: EditorCompletion.Item.Citation, width: CGFloat) {
         button.title = ""
@@ -502,6 +524,8 @@ enum EditorCompletion {
         if item.continuesCitation { citationAccepted?() }
     }
     func dismiss() {
+        if let outsideMonitor { NSEvent.removeMonitor(outsideMonitor); self.outsideMonitor = nil }
+        if let windowObserver { NotificationCenter.default.removeObserver(windowObserver); self.windowObserver = nil }
         panel?.orderOut(nil)
         if let panel { panel.parent?.removeChildWindow(panel) }
         panel = nil
@@ -516,6 +540,11 @@ enum EditorCompletion {
         footer = nil
         mathPreview = nil
         previewedTemplate = nil
+    }
+
+    deinit {
+        if let outsideMonitor { NSEvent.removeMonitor(outsideMonitor) }
+        if let windowObserver { NotificationCenter.default.removeObserver(windowObserver) }
     }
 }
 

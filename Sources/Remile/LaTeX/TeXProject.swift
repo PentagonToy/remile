@@ -11,7 +11,6 @@ import UniformTypeIdentifiers
     var currentPreviewLocation: (() -> TeXSync.PDFLocation?)?
     @Published var overleafReview: OverleafReviewSnapshot?
     let overleafReply = OverleafReplyDraft()
-    @Published var referenceForCitation: ReferenceRecord?
     @Published var showsAssistant = false
     @Published var canReviewChanges = false
     @Published var overleafEditingLocked = false

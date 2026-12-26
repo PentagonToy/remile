@@ -45,6 +45,54 @@ final class OverleafCloudSyncTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "Local edit")
     }
 
+    @MainActor func testFirstPreviewWaitingForSyncCompilesWhenProjectReopens() async throws {
+        let source = "\\documentclass{article}\n\\begin{document}\nFirst preview.\n\\end{document}\n"
+        try XCTSkipUnless(TeXConfiguration.current.missingTools(buffers: ["main.tex": source]).isEmpty,
+                          "A local TeX installation is required.")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let projectID = String(repeating: "1", count: 24), documentID = String(repeating: "2", count: 24)
+        let connection = OverleafConnection(id: UUID(), projectID: projectID, name: "Fixture", account: "Test", branch: "main")
+        let root = OverleafLibrary.projectRoot(connection, directory: directory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try source.write(to: root.appendingPathComponent("main.tex"), atomically: true, encoding: .utf8)
+
+        let library = OverleafLibrary(directory: directory)
+        let project = try TeXProject(root, historyEnabled: false, waitForOverleaf: true)
+        let gate = AsyncStream<Void>.makeStream()
+        defer { gate.continuation.finish() }
+        let channel = TestChannel(projectID: projectID, documentID: documentID, text: source, accepts: true) {
+            var iterator = gate.stream.makeAsyncIterator()
+            _ = await iterator.next()
+        }
+        let workspace = OverleafOnlineWorkspace(makeLiveChannel: { _ in channel })
+        await workspace.start(project: project, library: library, connection: connection)
+        defer { UserDefaults.standard.removeObject(forKey: "overleaf.synced." + connection.id.uuidString) }
+        do {
+            try await waitUntil { !workspace.loadingLocalCopy && workspace.connecting }
+            workspace.setVisible(false)
+            gate.continuation.finish()
+            try await waitUntil { workspace.connected && !workspace.connecting }
+            XCTAssertFalse(project.compiling)
+            XCTAssertNil(project.pdf)
+
+            workspace.reopen()
+            XCTAssertTrue(project.compiling, "Reopening should start the deferred first compile.")
+            try await waitUntil { project.pdf != nil && !project.compiling }
+            XCTAssertTrue(project.outputCurrent)
+
+            workspace.setVisible(false)
+            workspace.reopen()
+            XCTAssertFalse(project.compiling)
+            XCTAssertTrue(project.outputCurrent)
+        } catch {
+            gate.continuation.finish()
+            await workspace.stop()
+            throw error
+        }
+        await workspace.stop()
+    }
+
     @MainActor func testNativeWorkspaceConfirmsAnEditWithoutGit() async throws {
         let manager = FileManager.default
         let directory = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -907,16 +955,18 @@ private actor TestChannel: OverleafLiveChannel {
     private let accepts: Bool
     private let textAfterConcurrentEdit: String?
     private let holdConfirmation: Bool
+    private let beforeConnect: @Sendable () async -> Void
     private var documents: [String: (name: String, snapshot: OverleafLive.Snapshot)] = [:]
     private var attachments: [String: String] = [:]
     private(set) var writes = 0
     private(set) var joins = 0
 
     init(projectID: String, documentID: String, text: String, version: Int = 1, accepts: Bool, textAfterConcurrentEdit: String? = nil,
-         holdConfirmation: Bool = false) {
+         holdConfirmation: Bool = false, beforeConnect: @escaping @Sendable () async -> Void = {}) {
         self.projectID = projectID; self.documentID = documentID; self.accepts = accepts
         self.textAfterConcurrentEdit = textAfterConcurrentEdit
         self.holdConfirmation = holdConfirmation
+        self.beforeConnect = beforeConnect
         documents[documentID] = ("main.tex", .init(version: version, text: text))
         let stream = AsyncStream<OverleafLiveSocket.Event>.makeStream()
         events = stream.stream; output = stream.continuation
@@ -925,8 +975,9 @@ private actor TestChannel: OverleafLiveChannel {
         .object(["name": .string(name), "_id": .string(id)])
     }
 
-    func connect() -> OverleafLiveWire.JSON {
-        .object(["_id": .string(projectID), "rootFolder": .array([
+    func connect() async -> OverleafLiveWire.JSON {
+        await beforeConnect()
+        return .object(["_id": .string(projectID), "rootFolder": .array([
             .object(["docs": .array(documents.map { entity($0.key, $0.value.name) }),
                      "fileRefs": .array(attachments.map { entity($0.key, $0.value) })])
         ])])

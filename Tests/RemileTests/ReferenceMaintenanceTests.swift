@@ -3,6 +3,41 @@ import PDFKit
 @testable import Remile
 
 final class ReferenceMaintenanceTests: XCTestCase {
+    func testMetadataReviewRefreshesOnlyProvisionalKeysAndUpdatesRelations() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let rule = ReferenceKeyRule.surnameYearTwoWords
+        let repository = ReferenceRepository(root: folder, keyRule: rule)
+        let fields = ["title": "Computational methods", "author": "Ferziger, Joel H.", "year": "2020", "doi": "10.1007/book"]
+        let complete = ReferenceRecord(type: "book", fields: fields)
+        let usedKey = try XCTUnwrap(repository.add([complete]).first)
+        let added = try repository.add((0..<3).map { _ in ReferenceRecord(fields: ["title": "Old PDF"]) })
+        var old = added[0]
+        old.fields = fields
+        old.type = "book"
+        old = try repository.update(old, expected: old.revision)
+        try repository.setKeyLock([added[1]], locked: true)
+        var custom = added[2]
+        custom.key = "Reference_nd_Custom"
+        custom = try repository.update(custom, expected: custom.revision, renameKey: true)
+        let child = try XCTUnwrap(repository.add([
+            ReferenceRecord(fields: ["title": "Chapter", "crossref": old.key])
+        ]).first)
+
+        let change = try XCTUnwrap(ReferenceCleanup.onlineChange(old, local: old, fetched: complete,
+                                                                 reviewExisting: true, keyRule: rule))
+        XCTAssertEqual(change.fields, ["@key"])
+        XCTAssertEqual(change.after.key, "Ferziger_2020_Computational_methods")
+        let saved = try XCTUnwrap(repository.applyCleanup([change]).first)
+        XCTAssertEqual(saved.key, usedKey.key + "_2")
+        XCTAssertEqual(try repository.records().first { $0.id == child.id }?.fields["crossref"], saved.key)
+        let lockAndCustom = try repository.records().filter { [added[1].id, custom.id].contains($0.id) }
+        for var record in lockAndCustom {
+            record.fields = fields
+            XCTAssertNil(rule.provisionalReplacement(for: record))
+        }
+    }
+
     @MainActor func testTrashMenuOffersPermanentDeletion() throws {
         let workspace = ReferenceWorkspace(model: ReferenceModel(repository: repository), goHome: {})
         var record = ReferenceRecord(fields: ["title": "Discarded reference"])

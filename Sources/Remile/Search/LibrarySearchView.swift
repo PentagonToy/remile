@@ -556,21 +556,8 @@ struct LibrarySearchView: View {
                 assistant.cancel(); citationState.selectedPassages = context.passages(path: hit.path)
                 if assistant.question.isEmpty { assistant.question = "Explain the selected passage." }
                 model.askPresented = true
-            }, editing: model.pdfSearchEditing, resultNavigation: navigation, citationDestination: citationDestination) }
+            }, editing: model.pdfSearchEditing, resultNavigation: navigation) }
         }.frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private var citationDestination: ReferenceSaveButton.CitationDestination? {
-        guard let project = model.texProject, !project.overleafEditingLocked,
-              project.selected.lowercased().hasSuffix(".tex") else { return nil }
-        return .init(title: project.displayName) { record in
-            guard model.texProject === project else {
-                model.error = "The reference was saved. Reopen a LaTeX project to cite it."
-                return
-            }
-            project.referenceForCitation = record
-            model.resumeEditor()
-        }
     }
 
     @ViewBuilder private func resultMenu(_ hit: LibraryHit) -> some View {

@@ -244,6 +244,31 @@ final class ReferenceLinkTests: XCTestCase {
         XCTAssertEqual(try ReferencePassages.list(recordID: record.id, repository: repository), passages)
     }
 
+    func testPassageSaveAcceptsConcurrentMetadataButRequiresTheSameAttachment() throws {
+        let quote = "Filtered reaction rate"
+        let file = try pdf(text: quote)
+        let record = try ReferenceCollect.save(file, library: ReferenceLibrary.primaryID, repository: repository)
+        let attachment = try XCTUnwrap(record.attachments.first)
+        let saved = try ReferencePassages.save(recordID: record.id, attachmentID: attachment.id,
+                                               expectedSHA256: attachment.sha256, page: 1, repository: repository) { text in
+            var completed = record
+            completed.fields["author"] = "Example, Ada"
+            completed.fields["year"] = "2026"
+            completed.key = try XCTUnwrap(repository.citationKeyRule.provisionalReplacement(for: completed))
+            _ = try repository.applyCleanup([.init(before: record, after: completed)])
+            return (text as NSString).range(of: quote)
+        }
+        XCTAssertEqual(saved.text, quote)
+        let updated = try XCTUnwrap(repository.records().first)
+        XCTAssertNotEqual(updated.revision, record.revision)
+        XCTAssertTrue(updated.key.hasPrefix("Example_2026"))
+        XCTAssertThrowsError(try ReferencePassages.save(recordID: record.id, attachmentID: attachment.id,
+                                                        expectedSHA256: attachment.sha256, page: 1, repository: repository) { text in
+            _ = try repository.removeAttachments([attachment.id], from: record.id, expected: updated.revision)
+            return (text as NSString).range(of: quote)
+        })
+    }
+
     @MainActor func testSavedPassageRevealsAnUnchangedAttachmentCopy() throws {
         let quote = "Fixture source"
         let file = try pdf(text: quote)

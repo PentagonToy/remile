@@ -8,7 +8,20 @@ enum ReferenceCleanup {
         let after: ReferenceRecord
         var requiresReview = false
         var id: UUID { before.id }
-        var fields: [String] { (Set(before.fields.keys).union(after.fields.keys).filter { before.fields[$0] != after.fields[$0] } + (before.type != after.type ? ["@type"] : [])).sorted() }
+        var fields: [String] {
+            var changed = Set(before.fields.keys).union(after.fields.keys).filter { before.fields[$0] != after.fields[$0] }
+            if before.type != after.type { changed.insert("@type") }
+            if before.key != after.key { changed.insert("@key") }
+            return changed.sorted()
+        }
+
+        func value(_ field: String, in record: ReferenceRecord) -> String? {
+            switch field {
+            case "@type": return record.type
+            case "@key": return record.citationKey
+            default: return record.fields[field]
+            }
+        }
     }
     /// Independent public lookups share a small concurrency window, preserving provider pacing.
     @MainActor static func lookup(_ records: [ReferenceRecord], load: @escaping @Sendable (ReferenceRecord) async throws -> ReferenceRecord = { try await ReferencePaperLookup.metadata(for: $0) }, receive: (ReferenceRecord, ReferenceRecord?) -> Void) async throws {
@@ -40,7 +53,8 @@ enum ReferenceCleanup {
         ReferenceRecognition.eligible(record) && (record.contributors.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || record.year.isEmpty || ReferencePDFMetadata.placeholderTitle(record.title, journal: record.fields["journal"]) || ReferencePDFMetadata.unreliableAuthor(record.authors, title: record.title) || (record.fields["abstract"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
     /// Preview only. Applying keeps the existing revision check and Undo boundary.
-    static func onlineChange(_ before: ReferenceRecord, local: ReferenceRecord, fetched: ReferenceRecord, reviewExisting: Bool = false) throws -> Change? {
+    static func onlineChange(_ before: ReferenceRecord, local: ReferenceRecord, fetched: ReferenceRecord, reviewExisting: Bool = false,
+                             keyRule: ReferenceKeyRule = .current) throws -> Change? {
         let filled = try ReferenceRecognition.merged(local, with: fetched, originalTitle: before.title)
         var after = filled
         if fetched.type == "book", before.attachments.count == 1, let file = before.attachments.first?.name,
@@ -68,7 +82,8 @@ enum ReferenceCleanup {
                 }
             }
         }
-        guard after.fields != before.fields || after.type != before.type else { return nil }
+        after.key = keyRule.provisionalReplacement(for: after) ?? after.key
+        guard after.fields != before.fields || after.type != before.type || after.key != before.key else { return nil }
         return Change(before: before, after: after, requiresReview: after.fields != filled.fields || (reviewExisting && local.fields["pii"] != nil))
     }
 
@@ -81,6 +96,7 @@ enum ReferenceCleanup {
     }
     static func proposals(_ records: [ReferenceRecord], repository: ReferenceRepository) throws -> [Change] {
         var result: [Change] = [], cached: [UUID: ReferencePDFMetadata.Extraction] = [:]
+        let keyRule = repository.citationKeyRule
         for record in records where record.trashed == nil {
             try Task.checkCancellation()
             var next = record
@@ -151,7 +167,10 @@ enum ReferenceCleanup {
                 next = ReferenceKind.article.applying(to: next)
                 requiresReview = true
             }
-            if next.fields != record.fields || next.type != record.type {
+            if keyRule.provisionalReplacement(for: record) != nil {
+                next.key = keyRule.provisionalReplacement(for: next) ?? next.key
+            }
+            if next.fields != record.fields || next.type != record.type || next.key != record.key {
                 result.append(Change(before: record, after: next, requiresReview: requiresReview))
             }
         }

@@ -83,12 +83,6 @@ struct TeXWorkspace: View {
                 .id(tool)
             }
         }
-        .onChange(of: project.referenceForCitation?.id, initial: true) { _, id in
-            if id != nil && workspaceForeground { showReferences() }
-        }
-        .onChange(of: workspaceForeground) { _, active in
-            if active && project.referenceForCitation != nil { showReferences() }
-        }
         .onChange(of: project.displayName + (project.dirty ? " •" : ""), initial: true) { _, title in windowTitleChanged(title) }
     }
     private var workspaceContent: some View {
@@ -119,6 +113,7 @@ struct TeXWorkspace: View {
                     }
                 }, content: {
                     sourcePane(availableHeight: geometry.size.height)
+                        .environment(\.workspaceForeground, workspaceForeground && !compactInspector)
                 })
             })
             .opacity(compactInspector ? 0 : 1)
@@ -196,7 +191,6 @@ struct TeXWorkspace: View {
     }
 
     private func closeInspector() {
-        project.referenceForCitation = nil
         presentation.evidence = nil
         presentation.review = false
         presentation.references = false
@@ -210,7 +204,6 @@ struct TeXWorkspace: View {
     }
 
     private func finishPickingReference() {
-        project.referenceForCitation = nil
         presentation.evidence = nil
         presentation.references = false
         presentation.pane = "Source"
@@ -257,7 +250,7 @@ struct TeXWorkspace: View {
             let selection = NSRange(location: range.location + text.utf16.count, length: 0)
             editor.apply(.init(range: range, text: text, selection: selection), name: "Insert citation")
         }, bibliographies: project.buffers.keys.filter { $0.lowercased().hasSuffix(".bib") }.sorted(),
-            context: project.root.path, preferredReference: project.referenceForCitation, saveChoice: project.chooseCitations,
+            context: project.root.path, saveChoice: project.chooseCitations,
             embeddedClose: finishPickingReference, openEvidence: { record, insert in
                 presentation.insertEvidence = insert
                 presentation.evidence = record
@@ -665,7 +658,6 @@ struct TeXWorkspace: View {
 
     private func toggleReview() {
         if presentation.review { returnToPDF(); return }
-        project.referenceForCitation = nil
         presentation.evidence = nil
         presentation.review = true
         presentation.references = false
@@ -674,7 +666,6 @@ struct TeXWorkspace: View {
     }
 
     private func returnToPDF() {
-        project.referenceForCitation = nil
         project.showsLog = false
         project.showsHistory = false
         showPDF()

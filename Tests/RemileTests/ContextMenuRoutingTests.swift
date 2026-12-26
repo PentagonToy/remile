@@ -35,6 +35,52 @@ final class ContextMenuRoutingTests: XCTestCase {
         XCTAssertTrue(router.route(primary) === primary)
     }
 
+    @MainActor func testReferenceContextMenuShowsTrashWithoutScrollingWhenItFits() async throws {
+        _ = NSApplication.shared
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let workspace = ReferenceWorkspace(model: ReferenceModel(repository: ReferenceRepository(root: directory)), goHome: {})
+        var record = ReferenceRecord(fields: ["title": "A test paper"])
+        record.attachments = [.init(name: "Paper.pdf", sha256: "", bytes: 0)]
+        let menu = try XCTUnwrap(workspace.referenceMenu(for: record))
+        let rows = menu.items.filter { !$0.isSeparatorItem }
+        XCTAssertGreaterThan(rows.count, 10)
+        XCTAssertEqual(rows.last?.title, "Move to Trash")
+
+        let themePreference = WorkspaceVisualTheme.preference
+        let previousTheme = UserDefaults.standard.object(forKey: themePreference)
+        defer { UserDefaults.standard.set(previousTheme, forKey: themePreference) }
+        for theme in WorkspaceVisualTheme.allCases {
+            UserDefaults.standard.set(theme.rawValue, forKey: themePreference)
+            let root = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+            root.appearance = NSAppearance(named: theme == .retro ? .darkAqua : .aqua)
+            root.menu = menu
+            let window = makeWindow(containing: root)
+            let router = RemileContextMenus()
+            let event = try mouseEvent(for: window, type: .rightMouseDown)
+            defer { root.menu = nil; _ = router.route(event); window.close() }
+            let screen = try XCTUnwrap(window.screen ?? NSScreen.main)
+            let expectedHeight = CGFloat(rows.count) * RemileControl.height
+            try XCTSkipUnless(screen.visibleFrame.height >= expectedHeight + RemileControl.spacing)
+
+            XCTAssertNil(router.route(event))
+            for _ in 0..<30 where window.childWindows?.isEmpty != false {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let panel = try XCTUnwrap(window.childWindows?.first)
+            let content = try XCTUnwrap(panel.contentView)
+            content.layoutSubtreeIfNeeded()
+            XCTAssertGreaterThanOrEqual(panel.frame.height, expectedHeight)
+            XCTAssertTrue(screen.visibleFrame.contains(panel.frame))
+            if let path = ProcessInfo.processInfo.environment["REMILE_SETTINGS_CAPTURES"] {
+                let bitmap = try XCTUnwrap(content.bitmapImageRepForCachingDisplay(in: content.bounds))
+                content.cacheDisplay(in: content.bounds, to: bitmap)
+                let name = "reference-context-\(theme.rawValue.lowercased()).png"
+                try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(
+                    to: URL(fileURLWithPath: path).appendingPathComponent(name))
+            }
+        }
+    }
+
     @MainActor private func makeWindow(containing view: NSView) -> NSWindow {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
                               styleMask: [.titled], backing: .buffered, defer: false)

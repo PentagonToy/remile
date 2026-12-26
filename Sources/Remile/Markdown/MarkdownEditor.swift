@@ -32,6 +32,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
     var prepareCitation: ((EditorCompletion.Item) throws -> Void)?
     var citationFailure: ((String) -> Void)?
     private let completion = EditorCompletionPanel()
+    private var suggestionsVisible = true
     var shelterColorScheme: ColorScheme? {
         didSet { if oldValue != shelterColorScheme { scheduleStyle() } }
     }
@@ -131,7 +132,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         view.backgroundColor = NSColor(RemileStyle.surface); view.textColor = NSColor(RemileStyle.ink)
         view.sourceWidthChanged = { [weak self] in self?.assistance.cancel() }
         view.suggestAtCaret = { [weak self, weak view] in
-            guard let self, let view, self.texTheme != nil, view.window?.firstResponder === view,
+            guard let self, let view, self.suggestionsVisible, self.texTheme != nil, view.window?.firstResponder === view,
                   CopilotExtension.canComplete else { return }
             self.assistance.schedule(view, file: self.completionFile, latex: true)
         }
@@ -146,7 +147,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
             return self.writingReview?.suggestSpelling(range, in: view, editor: self) ?? false
         }
         view.completionKey = { [weak self, weak view] event in
-            guard let self, let view else { return false }
+            guard let self, let view, self.suggestionsVisible else { return false }
             if event.keyCode == 53, event.modifierFlags.intersection([.command, .control, .option]).isEmpty {
                 let pending = self.pendingTeXAcceptance
                 let dismissesCompletion = self.completion.visible || pending != nil
@@ -178,12 +179,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         view.findAction = { [weak self] in self?.find($0) }
         view.explicitCompletion = { [weak self] in guard let self, self.texTheme != nil else { return false }; self.complete(); return true }
         view.resigned = { [weak self] closeDocument in
-            self?.pendingTeXAcceptance = nil
-            self?.citationContinuation = nil
-            self?.completionTask?.cancel()
-            self?.completionTask = nil
-            self?.completion.dismiss()
-            self?.assistance.cancel()
+            self?.dismissSourceCompletions()
             if closeDocument, let self, CopilotExtension.enabled {
                 CopilotExtension.shared.closeDocument(file: self.completionFile, latex: self.texTheme != nil)
             }
@@ -277,7 +273,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
     }
 
     private func refreshWordCompletion() {
-        guard assistance.preferencesChanged(), let view = textView,
+        guard assistance.preferencesChanged(), suggestionsVisible, let view = textView,
               view.window?.firstResponder === view, !completion.visible else { return }
         assistance.schedule(view, file: completionFile, latex: texTheme != nil)
     }
@@ -379,7 +375,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         guard let view = textView else { return }
         if !continuesCitation(in: view) { citationContinuation = nil }
         fadeFlash(); changed(view.string); scroll?.verticalRulerView?.needsDisplay = true; scheduleStyle()
-        if view.window?.firstResponder === view {
+        if suggestionsVisible, view.window?.firstResponder === view {
             scheduleCompletion()
             assistance.schedule(view, file: completionFile, latex: texTheme != nil)
         }
@@ -444,19 +440,34 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         guard textView?.string == source, NSMaxRange(range) <= (source as NSString).length else { return }
         apply(.init(range: range, text: replacement, selection: NSRange(location: range.location + (replacement as NSString).length, length: 0)), name: "Writing suggestion")
     }
-    func suspend() {
+    func setSuggestionsVisible(_ visible: Bool) {
+        guard suggestionsVisible != visible else { return }
+        suggestionsVisible = visible
+        guard !visible else { return }
+        dismissSourceCompletions()
+        writingReview?.dismissSuggestion()
+        mathPreview.clear()
         dismissDraftNotice()
-        pendingSyncLocation = nil
+    }
+
+    private func dismissSourceCompletions() {
+        pendingCompletion = false
         pendingTeXAcceptance = nil
         citationContinuation = nil
         completionTask?.cancel()
         completionTask = nil
+        completion.dismiss()
+        assistance.cancel()
+    }
+
+    func suspend() {
+        dismissDraftNotice()
+        pendingSyncLocation = nil
+        dismissSourceCompletions()
         styling?.cancel()
         styling = nil
         cancelRuleScan()
         clearFlash()
-        completion.dismiss()
-        assistance.cancel()
         writingReview?.dismissSuggestion()
         findState.close()
         equationCaretReveal?.cancel()
@@ -493,7 +504,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         return documentID
     }
     private func scheduleMathPreview() {
-        guard equationPreviewEnabled, let document = mathDocument, let view = textView else { return }
+        guard suggestionsVisible, equationPreviewEnabled, let document = mathDocument, let view = textView else { return }
         if mathPreview.overlaySize != .zero, mathPreview.content?.document == document,
            view.window?.firstResponder === view { revealCaretAboveEquationPreview() }
         mathPreview.schedule(in: view, document: document, checkpoint: mathCheckpoints.ticket())
@@ -504,6 +515,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
     }
 
     private func scheduleCompletion(explicit: Bool = false) {
+        guard suggestionsVisible else { return }
         completionTask?.cancel()
         let debounced = !explicit && texTheme == nil
         completionTask = Task { @MainActor [weak self] in
@@ -519,7 +531,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
             let custom = self.texTheme == nil ? nil : await self.citationCompletion?(source, selection, appending)
             guard !Task.isCancelled else { return }
             self.completionTask = nil
-            guard view.window?.firstResponder === view, !view.hasMarkedText(), view.string == source,
+            guard self.suggestionsVisible, view.window?.firstResponder === view, !view.hasMarkedText(), view.string == source,
                   view.selectedRange() == selection, !appending || self.continuesCitation(in: view) else {
                 self.pendingTeXAcceptance = nil
                 self.completion.dismiss()
@@ -808,6 +820,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         } else { scroll.isFindBarVisible = false; scroll.findBarView = nil; findHost = nil }
     }
     func complete() {
+        guard suggestionsVisible else { return }
         guard let view = textView, let window = view.window else { pendingCompletion = true; return }
         window.makeFirstResponder(view)
         if texTheme != nil { scheduleCompletion(explicit: true) }
@@ -1164,7 +1177,11 @@ final class MarkdownSourceTextView: NSTextView {
         if let item = sender as? NSMenuItem, let action = NSTextFinder.Action(rawValue: item.tag), let findAction { findAction(action) }
         else { super.performTextFinderAction(sender) }
     }
-    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); if window != nil { attached() } else { focusChanged(false) } }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { attached() }
+        else { resigned(false); focusChanged(false) }
+    }
     override func complete(_ sender: Any?) { if !explicitCompletion() { super.complete(sender) } }
     override func paste(_ sender: Any?) {
         guard markdownMode else { super.paste(sender); return }
@@ -1448,6 +1465,7 @@ struct MarkdownEditor: NSViewRepresentable {
     var liveFormatting = false
     func makeNSView(context: Context) -> NSScrollView { controller.makeView() }
     func updateNSView(_ view: NSScrollView, context: Context) {
+        controller.setSuggestionsVisible(context.environment.workspaceForeground && !context.environment.workspaceCoveredByModal)
         controller.texTheme = texTheme
         controller.liveFormatting = liveFormatting
         controller.shelterColorScheme = liveFormatting ? context.environment.colorScheme : nil

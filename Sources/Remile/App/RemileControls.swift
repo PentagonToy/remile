@@ -375,6 +375,7 @@ struct RemileMenuChoices<Selection: Hashable>: View {
     var nativeImage: ((Selection) -> NSImage?)? = nil
     var hasSubmenu: ((Selection) -> Bool)? = nil
     var back: (() -> Void)? = nil
+    var maximumVisibleRows = 10
     @State private var active: Int?
     @State private var search = ""
     @State private var lastKey = Date.distantPast
@@ -387,6 +388,8 @@ struct RemileMenuChoices<Selection: Hashable>: View {
             swatch?(option) != nil || symbol?(option) != nil || nativeImage?(option) != nil
         }
         let showsCheckmarks = !showsIcons || options.contains { isChecked?($0) ?? ($0 == selection) }
+        let visibleRows = min(options.count, maximumVisibleRows)
+        let overflows = options.count > visibleRows
         return ScrollViewReader { scroll in
             ScrollView {
                 VStack(spacing: 0) {
@@ -434,7 +437,7 @@ struct RemileMenuChoices<Selection: Hashable>: View {
                             .id(index)
                     }
                 }
-            }.scrollIndicators(options.count > 10 ? .automatic : .hidden)
+            }.scrollIndicators(overflows ? .visible : .hidden)
             .onAppear {
                 active = selection.flatMap { canChoose($0) ? options.firstIndex(of: $0) : nil }
                     ?? options.firstIndex(where: canChoose)
@@ -463,8 +466,8 @@ struct RemileMenuChoices<Selection: Hashable>: View {
         .onKeyPress(action: typeAhead)
         .font(theme.controlFont)
         .foregroundStyle(RemileStyle.ink)
-        .frame(width: listWidth(extraIconColumn: showsIcons && showsCheckmarks),
-               height: CGFloat(min(options.count, 10)) * RemileControl.height)
+        .frame(width: listWidth(extraIconColumn: showsIcons && showsCheckmarks, overflows: overflows),
+               height: CGFloat(visibleRows) * RemileControl.height)
         .background(theme.field)
         .overlay {
             if theme == .retro {
@@ -488,14 +491,14 @@ struct RemileMenuChoices<Selection: Hashable>: View {
         }
     }
 
-    private func listWidth(extraIconColumn: Bool) -> CGFloat {
+    private func listWidth(extraIconColumn: Bool, overflows: Bool) -> CGFloat {
         let font = theme == .retro
             ? NSFont.monospacedSystemFont(ofSize: theme.controlPointSize, weight: .regular)
             : NSFont.systemFont(ofSize: theme.controlPointSize)
         let gap = RemileControl.spacing
         let iconWidth = extraIconColumn ? RemileSymbol.detailSize + gap : 0
         let fixedWidth = rowInset * 2 + RemileSymbol.detailSize + gap * 2 + iconWidth
-        let scrollerWidth = options.count > 10 ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
+        let scrollerWidth = overflows ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
         let widest = options.map { option -> CGFloat in
             let titleWidth = (label(option) as NSString).size(withAttributes: [.font: font]).width
             let keyWidth = shortcut?(option).map { (Self.keyLabel($0) as NSString).size(withAttributes: [.font: font]).width + gap } ?? 0

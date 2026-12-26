@@ -55,6 +55,7 @@ enum OverleafLiveSyncPreference {
     private var scheduledWake: Date?
     private var visible = true
     @Published private(set) var loadingLocalCopy = true
+    private var initialPreviewPending = false
     private var departure: Task<Void, Never>?
     private var modeChange: Task<Void, Never>?
     private var requestedLiveSync: Bool?
@@ -226,6 +227,7 @@ enum OverleafLiveSyncPreference {
     private func requireLocalCopy() {
         generation = UUID()
         loadingLocalCopy = true
+        initialPreviewPending = false
         allowsInitialPush = false
         connected = false
         lastConfirmedAt = nil
@@ -236,6 +238,7 @@ enum OverleafLiveSyncPreference {
     }
     func foregrounded() {
         guard visible, enabled else { return }
+        compileInitialPreviewIfNeeded()
         if connecting { startTicker(); return }
         if failures == 0 {
             let now = Date()
@@ -243,6 +246,14 @@ enum OverleafLiveSyncPreference {
         }
         wake()
     }
+
+    private func compileInitialPreviewIfNeeded() {
+        guard initialPreviewPending, visible, enabled, !loadingLocalCopy,
+              let project, !project.overleafEditingLocked else { return }
+        initialPreviewPending = false
+        if project.pdf == nil && !project.compiling { project.compile() }
+    }
+
     static func foregroundDeadline(now: Date, attempt: Date) -> Date {
         max(now, attempt.addingTimeInterval(15))
     }
@@ -368,7 +379,10 @@ enum OverleafLiveSyncPreference {
             }
         }
         defer {
-            if wasLoading, project.pdf == nil, visible { project.compile() }
+            if wasLoading {
+                initialPreviewPending = true
+                compileInitialPreviewIfNeeded()
+            }
         }
         // Local saving uses the same sleeper, independently of remote cadence.
         // Never change disk files while a Git snapshot is being prepared.

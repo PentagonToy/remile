@@ -173,14 +173,8 @@ struct ReferencePreview: View {
             .task(id: request) { await load(request, attachment: attachment) }
     }
     private var suggestedKey: String? {
-        guard !model.repository.isReadOnly, !model.showingTrash, record.trashed == nil,
-              record.citationKeyLocked != true, record.originalKey == nil, record.remarkable == nil, record.zotero == nil,
-              !record.contributors.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              !record.year.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        let parts = record.key.split(separator: "_", maxSplits: 2)
-        guard parts.count >= 2, parts[0] == "Reference" || parts[1] == "nd" else { return nil }
-        let key = model.repository.citationKeyRule.key(for: record)
-        return key == record.key ? nil : key
+        guard !model.repository.isReadOnly, !model.showingTrash, record.trashed == nil else { return nil }
+        return model.repository.citationKeyRule.provisionalReplacement(for: record)
     }
     @ViewBuilder private func attachmentActions(_ attachment: ReferenceAttachment, page: Int) -> some View {
         Button("Open PDF") { model.openAttachment(attachment, from: record, page: page, openPDF: openPDF) }

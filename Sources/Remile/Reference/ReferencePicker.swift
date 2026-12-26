@@ -6,7 +6,6 @@ struct ReferencePicker: View {
     var insert: ((ReferenceRecord, String) throws -> Void)? = nil
     var bibliographies: [String] = []
     var context = "shared"
-    var preferredReference: ReferenceRecord? = nil
     var changed: () -> Void = {}
     var saveChoice: ((ReferenceCitationPreferences.Choice) throws -> Void)?
     var closeDialog: (() -> Void)?
@@ -28,7 +27,6 @@ struct ReferencePicker: View {
         @Published var loading = true
         @Published var loadingZotero = false
         @Published var bibliography = ""
-        @Published var browsing = false
     }
     var availableSize: CGSize?
 
@@ -48,7 +46,6 @@ struct ReferencePicker: View {
                 WorkspaceRule(subdued: true)
             }
             if state.loading { PreferenceProgress("Loading references…").frame(maxHeight: .infinity) }
-            else if let preferredReference, !state.browsing { handoff(preferredReference) }
             else if state.libraries.isEmpty { Text("Add a library in Reference to begin.").foregroundStyle(.secondary) }
             else {
                 HStack {
@@ -161,41 +158,6 @@ struct ReferencePicker: View {
         RemileMenuPicker(title: "Bibliography", value: state.bibliography.isEmpty ? "Choose a .bib file" : state.bibliography,
                          selection: $state.bibliography, options: [""] + bibliographies,
                          label: { $0.isEmpty ? "Choose a .bib file" : $0 })
-    }
-
-    private func handoff(_ preferred: ReferenceRecord) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if let record = state.entries.first(where: { $0.record.id == preferred.id })?.record {
-                Text(record.displayTitle).font(RemileType.heading).fixedSize(horizontal: false, vertical: true)
-                Text(record.citationKey).font(.system(.caption, design: .monospaced))
-                    .textSelection(.enabled).foregroundStyle(RemileStyle.secondaryInk)
-                if bibliographies.count > 1 {
-                    bibliographyPicker
-                } else if !state.bibliography.isEmpty {
-                    SymbolLabel(state.bibliography, systemImage: "doc.text")
-                        .font(RemileType.caption).foregroundStyle(RemileStyle.secondaryInk).lineLimit(1)
-                }
-                HStack {
-                    if let openEvidence {
-                        Button("View source") {
-                            let insertion = insert.map { insert in { try insertChoice(record, using: insert) } }
-                            openEvidence(record, insertion)
-                        }.buttonStyle(RemileActionStyle(emphasis: .quiet))
-                    }
-                    Spacer(minLength: 4)
-                    if let insert {
-                        Button("Insert citation") { insertRecord(record, using: insert) }
-                            .buttonStyle(RemileActionStyle(emphasis: .primary))
-                            .disabled(format == .latex && state.bibliography.isEmpty)
-                    }
-                }
-            } else {
-                Text("This reference is no longer available.").foregroundStyle(RemileStyle.secondaryInk)
-            }
-            WorkspaceRule()
-            Button("Browse library") { state.browsing = true }
-                .buttonStyle(RemileActionStyle(emphasis: .quiet))
-        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func insertRecord(_ record: ReferenceRecord, using insert: (ReferenceRecord, String) throws -> Void) {

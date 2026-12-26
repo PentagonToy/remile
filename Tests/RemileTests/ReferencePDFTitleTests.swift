@@ -201,6 +201,135 @@ final class ReferencePDFTitleTests: XCTestCase {
         XCTAssertEqual(result?.year, "2004")
     }
 
+    func testExactBookISBNRecoversATitleImportedAsAnAuthorList() async throws {
+        let draft = ReferenceRecord(key: "saved-key", type: "misc", fields: [
+            "title": "Joel H. Ferziger Milovan Perić Robert L. Street", "isbn": "9783319996936"
+        ])
+        let result = try await ReferenceBookLookup.metadata(draft, evidence: nil, deadline: Date().addingTimeInterval(6)) { url, _ in
+            if url.host == "openlibrary.org" { return Data("{}".utf8) }
+            let filters = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first(where: { $0.name == "filter" })?.value?.split(separator: ",") ?? []
+            XCTAssertEqual(Set(filters), ["isbn:9783319996936", "type:book", "type:monograph", "type:edited-book", "type:reference-book"])
+            return Data(#"""
+            {"message":{"items":[{
+                "type":"book","title":["Computational Methods for Fluid Dynamics"],"DOI":"10.1007/978-3-319-99693-6",
+                "ISBN":["9783319996912","9783319996936"],"isbn-type":[{"value":"9783319996936","type":"electronic"}],
+                "publisher":"Springer International Publishing","issued":{"date-parts":[[2020]]},
+                "author":[{"given":"Joel H.","family":"Ferziger"},{"given":"Milovan","family":"Perić"},{"given":"Robert L.","family":"Street"}]
+            }]}}
+            """#.utf8)
+        }
+        let fetched = try XCTUnwrap(result)
+        let change = try XCTUnwrap(ReferenceCleanup.onlineChange(draft, local: draft, fetched: fetched, reviewExisting: true))
+        XCTAssertEqual(change.after.title, "Computational Methods for Fluid Dynamics")
+        XCTAssertEqual(change.after.type, "book")
+        XCTAssertEqual(change.after.fields["doi"], "10.1007/978-3-319-99693-6")
+        XCTAssertEqual(change.after.year, "2020")
+        XCTAssertEqual(change.after.key, draft.key)
+
+        var curated = draft
+        curated.fields["title"] = "My fluid dynamics textbook"
+        XCTAssertEqual(try ReferenceRecognition.merged(curated, with: fetched).title, curated.title)
+    }
+
+    func testImportedBookUsesCopyrightDOIBeforeCatalogueAndReusesVerifiedEdition() async throws {
+        let doi = "10.1007/978-3-319-99693-6"
+        let title = "Joel H. Ferziger Milovan Perić Robert L. Street"
+        let pdf = try makePDF(infoTitle: title, body: ["Copyright Springer", "ISBN: 9783319996912 (hardback)",
+                                                       "ISBN: 9783319996936 (eBook)", "https://doi.org/" + doi])
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("volume.pdf")
+        try XCTUnwrap(pdf.dataRepresentation()).write(to: file)
+        let repository = ReferenceRepository(root: folder.appendingPathComponent("Reference"))
+        let imported = try repository.importWithResult([file])
+        let record = try XCTUnwrap(imported.records.first)
+        let extraction = try XCTUnwrap(imported.pdfMetadata[record.id])
+        XCTAssertEqual(extraction.bookDOI, doi)
+        XCTAssertEqual(record.fields["isbn"], "9783319996936")
+        XCTAssertNil(record.fields["doi"])
+        XCTAssertNil(ReferenceBookLookup.copyrightDOI(in: [
+            "Copyright Springer\nISBN: 9783319996936\nhttps://doi.org/" + doi + "_1"
+        ], matching: "9783319996936"))
+
+        let cache = ReferenceMetadataCache()
+        let deadline = Date().addingTimeInterval(30)
+        let result = try await ReferenceBookLookup.metadata(record, evidence: extraction.book, doiHint: extraction.bookDOI,
+                                                             deadline: deadline, cache: cache) { url, _ in
+            XCTAssertEqual(url, ReferencePaperLookup.crossrefDOIURL(doi))
+            return Data(#"""
+            {"message":{"type":"monograph","title":["Computational Methods for Fluid Dynamics"],"DOI":"10.1007/978-3-319-99693-6",
+              "ISBN":["9783319996912","9783319996936"],"isbn-type":[{"value":"9783319996936","type":"electronic"}],
+              "published-print":{"date-parts":[[2019]]},"issued":{"date-parts":[[2020]]},
+              "author":[{"given":"Joel H.","family":"Ferziger"},{"given":"Milovan","family":"Perić"},{"given":"Robert L.","family":"Street"}]}}
+            """#.utf8)
+        }
+        let fetched = try XCTUnwrap(result)
+        XCTAssertEqual(fetched.year, "2020")
+        XCTAssertEqual(try ReferenceRecognition.merged(record, with: fetched).title, "Computational Methods for Fluid Dynamics")
+        let cached = try await ReferenceBookLookup.metadata(record, evidence: nil, deadline: deadline, cache: cache) { _, _ in
+            XCTFail("A verified ISBN should use the cached edition")
+            return Data()
+        }
+        XCTAssertEqual(cached, fetched)
+    }
+
+    func testOptionalAbstractHasItsOwnDeadlineAndReusesVerifiedText() async throws {
+        let record = ReferenceRecord(fields: ["title": "A verified paper", "doi": "10.1234/abstract"])
+        let deadline = Date().addingTimeInterval(30)
+        let cache = ReferenceMetadataCache()
+        let result = try await ReferencePaperLookup.fillingAbstract(record, deadline: deadline, cache: cache) { doi, budget in
+            XCTAssertEqual(doi, "10.1234/abstract")
+            XCTAssertLessThanOrEqual(budget.timeIntervalSinceNow, 3)
+            return Data(#"{"doi":"https://doi.org/10.1234/abstract","abstract_inverted_index":{"A":[0],"short":[1],"but":[2],"complete":[3],"abstract.":[4]}}"#.utf8)
+        }
+        XCTAssertEqual(result.fields["abstract"], "A short but complete abstract.")
+        let cached = try await ReferencePaperLookup.fillingAbstract(record, deadline: deadline, cache: cache) { _, _ in
+            XCTFail("A verified abstract should use the cache")
+            return Data()
+        }
+        XCTAssertEqual(cached, result)
+        let unavailable = try await ReferencePaperLookup.fillingAbstract(record, deadline: deadline) { _, _ in
+            throw URLError(.timedOut)
+        }
+        XCTAssertEqual(unavailable, record)
+    }
+
+    @MainActor func testSearchReusesTheSavedPublicationYearWhenRepairingAPreviousKey() throws {
+        let defaults = UserDefaults.standard
+        let domain = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        var offline = domain
+        offline[NetworkAccessGate.preference] = true
+        defaults.setVolatileDomain(offline, forName: UserDefaults.argumentDomain)
+        defer { defaults.setVolatileDomain(domain, forName: UserDefaults.argumentDomain) }
+        let title = "LARGE-EDDY SIMULATION OF TURBULENT COMBUSTION"
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("paper.pdf")
+        let pdf = try makePDF(infoTitle: title, infoAuthor: "Heinz Pitsch", body: ["DOI: 10.1000/pitsch"])
+        try XCTUnwrap(pdf.dataRepresentation()).write(to: file)
+        let library = ReferenceLibrary.primaryID
+        let repository = ReferenceRepository(root: folder.appendingPathComponent("Reference"), keyRule: .surnameYearWord)
+        var old = try ReferenceCollect.save(file, library: library, repository: repository)
+        XCTAssertEqual(old.key, "Pitsch_nd_LARGE")
+        old.fields["year"] = "2006"
+        old = try repository.update(old, expected: old.revision)
+        let proposal = try XCTUnwrap(ReferenceCleanup.proposals([old], repository: repository).first)
+        XCTAssertEqual(proposal.fields, ["@key"])
+        XCTAssertEqual(proposal.after.key, "Pitsch_2006_LARGE")
+
+        let saved = try ReferenceCollect.saveAndQueueMetadata(file, library: library, repository: repository) { _ in
+            XCTFail("The saved year should be enough to repair the citation key")
+            throw CancellationError()
+        }
+        XCTAssertEqual(saved.id, old.id)
+        XCTAssertEqual(saved.attachments, old.attachments)
+        XCTAssertEqual(saved.key, "Pitsch_2006_LARGE")
+        XCTAssertEqual(try repository.records().map(\.key), [saved.key])
+    }
+
     @MainActor func testImportAssignsKeyAfterRecognitionAndKeepsExistingKeys() async throws {
         let defaults = UserDefaults.standard
         let domain = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
@@ -304,7 +433,7 @@ final class ReferencePDFTitleTests: XCTestCase {
         }
     }
 
-    @MainActor func testSearchCollectionFindsAnOlderPaperByTitleWithoutAnEmbeddedDOI() async throws {
+    @MainActor func testSearchCollectionSavesBeforeLookingUpAnOlderPaperByTitle() async throws {
         let defaults = UserDefaults.standard
         let domain = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
         var online = domain
@@ -325,7 +454,11 @@ final class ReferencePDFTitleTests: XCTestCase {
                                   body: ["J. Fluid Mech. (1979), vol. 91, part 1, pp. 1–16"])
             try XCTUnwrap(pdf.dataRepresentation()).write(to: file)
         }
+        let gate = AsyncStream<Void>.makeStream()
+        defer { gate.continuation.finish() }
         let stub: @Sendable (ReferenceRecord) async throws -> ReferenceRecord = { draft in
+            var iterator = gate.stream.makeAsyncIterator()
+            _ = await iterator.next()
             XCTAssertNil(draft.fields["doi"])
             XCTAssertEqual(draft.title, title)
             XCTAssertTrue(draft.authors.contains("Clark RA, Ferziger JH and Reynolds WC"))
@@ -335,13 +468,22 @@ final class ReferencePDFTitleTests: XCTestCase {
             ])
         }
         let repository = ReferenceRepository(root: root.appendingPathComponent("Library"), keyRule: .surnameYearTwoWords)
-        let record = try await ReferenceCollect.saveWithMetadata(file, library: ReferenceLibrary.primaryID,
-                                                                 repository: repository, lookup: fixture == nil ? stub : nil)
+        let saved = try ReferenceCollect.saveAndQueueMetadata(file, library: ReferenceLibrary.primaryID,
+                                                              repository: repository, lookup: fixture == nil ? stub : nil)
+        XCTAssertNil(saved.fields["doi"])
+        XCTAssertEqual(try repository.records().first?.id, saved.id)
+        XCTAssertEqual(saved.attachments.count, 1)
+        gate.continuation.finish()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(fixture == nil ? 5 : 55))
+        var record = saved
+        while record.fields["doi"] == nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+            record = try XCTUnwrap(repository.records().first)
+        }
         XCTAssertEqual(ReferenceDuplicates.normaliseDOI(record.fields["doi"] ?? ""), doi)
         XCTAssertEqual(record.year, "1979")
         XCTAssertEqual(ReferenceText.firstAuthorFamily(in: record.authors), "Clark")
-        XCTAssertTrue(record.citationKey.hasPrefix("Clark_1979_"))
-        XCTAssertEqual(record.citationKey, ReferenceKeyRule.surnameYearTwoWords.key(for: record))
+        XCTAssertEqual(record.citationKey, "Clark_1979_Evaluation_of")
         XCTAssertEqual(ReferenceText.authors(record.authors).count, 3)
         XCTAssertEqual(record.attachments.count, 1)
     }
@@ -731,7 +873,7 @@ final class ReferencePDFTitleTests: XCTestCase {
         XCTAssertEqual(try repository.records(), before)
     }
 
-    @MainActor func testFiftyPDFsAreAvailableBeforeBoundedMetadataLookupAndKeepTheirKeys() async throws {
+    @MainActor func testFiftyPDFsAreAvailableBeforeBoundedMetadataLookupAndReceiveUniqueKeys() async throws {
         let defaults = UserDefaults.standard
         let domain = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
         var online = domain
@@ -779,8 +921,9 @@ final class ReferencePDFTitleTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
         let after = try repository.records()
-        let keys = Dictionary(uniqueKeysWithValues: before.map { ($0.id, $0.key) })
-        XCTAssertTrue(after.allSatisfy { $0.key == keys[$0.id] })
+        XCTAssertEqual(Set(after.map(\.citationKey)).count, 50)
+        XCTAssertEqual(after.first { $0.id == edited.id }?.key, edited.key)
+        XCTAssertTrue(after.filter { $0.id != edited.id }.allSatisfy { $0.key.hasPrefix("Example_2026") })
         XCTAssertEqual(after.first { $0.id == edited.id }?.year, "1999")
         XCTAssertEqual(after.filter { $0.year == "2026" }.count, 49)
         let finalPeak = await lookup.peak
@@ -811,7 +954,7 @@ final class ReferencePDFTitleTests: XCTestCase {
         func record(_ input: ReferenceRecord) { inputs.append(input) }
     }
 
-    func testCleanupRepairsStoredProductionTitleWithoutChangingCitationKey() throws {
+    func testCleanupRepairsStoredProductionTitleAndKeepsEstablishedCitationKey() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -821,6 +964,7 @@ final class ReferencePDFTitleTests: XCTestCase {
         let repository = ReferenceRepository(root: root.appendingPathComponent("Library"))
         var record = try XCTUnwrap(repository.importFiles([file]).first)
         XCTAssertEqual(record.title, articleTitle)
+        record.key = "Sample_2021_synthetic"
         record.fields = ["title": productionTitle, "doi": "10.1000/example", "author": "Sample, A.", "year": "2021"]
 
         XCTAssertTrue(ReferenceRecognition.automaticEligible(record))

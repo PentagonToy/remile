@@ -210,7 +210,6 @@ struct SearchPDFPreview: View {
     var citation: AssistantCitation? = nil
     var askSelection: ((PDFSelectionContext) -> Void)? = nil
     let resultNavigation: SearchResultNavigation?
-    let citationDestination: ReferenceSaveButton.CitationDestination?
     private let ownsModel: Bool
     @StateObject private var presentation = Presentation()
     private final class Presentation: ObservableObject { @Published var translation: SelectionTranslation? }
@@ -221,11 +220,9 @@ struct SearchPDFPreview: View {
     @StateObject private var zoom = ReaderZoom()
     init(hit: LibraryHit?, query: String, revision: UUID, open: @escaping (URL) -> Void, revealID: UUID? = nil, citation: AssistantCitation? = nil,
          askSelection: ((PDFSelectionContext) -> Void)? = nil, editing: SearchPDFModel? = nil,
-         resultNavigation: SearchResultNavigation? = nil,
-         citationDestination: ReferenceSaveButton.CitationDestination? = nil) {
+         resultNavigation: SearchResultNavigation? = nil) {
         self.hit = hit; self.query = query; self.revision = revision; self.open = open; self.revealID = revealID; self.citation = citation; self.askSelection = askSelection
         self.resultNavigation = resultNavigation
-        self.citationDestination = citationDestination
         ownsModel = editing == nil
         _model = StateObject(wrappedValue: editing ?? SearchPDFModel())
     }
@@ -238,8 +235,8 @@ struct SearchPDFPreview: View {
                             .contentShape(Rectangle())
                             .contextMenu { SearchOpenPDFButton(hit: hit, query: query, open: open) }
                     } action: {
-                        ReferenceSaveButton(source: URL(fileURLWithPath: hit.path), fingerprint: model.referenceFingerprint, passage: citation,
-                                            citationDestination: citationDestination).id(hit.path + revision.uuidString)
+                        ReferenceSaveButton(source: URL(fileURLWithPath: hit.path), fingerprint: model.referenceFingerprint, passage: citation)
+                            .id(hit.path + revision.uuidString)
                     } evidence: {
                         if hit.assessment != nil {
                             WorkspaceRule()

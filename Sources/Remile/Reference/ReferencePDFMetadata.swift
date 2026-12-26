@@ -11,11 +11,12 @@ enum ReferencePDFMetadata {
     private static let repositoryCover = try! NSRegularExpression(pattern: #"^\h*(?:originally published in|citation for (?:the )?published version|link to publication)\b"#, options: [.caseInsensitive, .anchorsMatchLines])
     private static let legacyMasthead = try! NSRegularExpression(pattern: #"^(.{4,100}?)\s+(\d{1,5})\s*:\s*(\d{1,7}\s*[-–—]\s*\d{1,7})\s+\(((?:18|19|20)\d{2})\)(?:\s+\d{1,7})?$"#)
 
-    struct Extraction {
+    struct Extraction: Sendable {
         let fields: [String: String]
         let kind: ReferenceKind
         let truncatedDOI: String?
         let book: ReferenceBookLookup.Evidence?
+        var bookDOI: String? = nil
         var embeddedTitle: String? = nil
         var embeddedAuthor: String? = nil
 
@@ -93,15 +94,25 @@ enum ReferencePDFMetadata {
         let degree = degree(in: front.joined(separator: "\n"))
         if let degree { fields["type"] = degree == .mastersThesis ? "Master's thesis" : "PhD dissertation" }
         var book: ReferenceBookLookup.Evidence?
-        if fields["doi"] == nil, fields["eprint"] == nil, fields["journal"] == nil, fields["type"] == nil,
+        var bookDOI: String?
+        let copyrightDOI = fields["doi"].flatMap { doi in
+            ReferenceBookLookup.frontISBNs(in: front).lazy.compactMap {
+                ReferenceBookLookup.copyrightDOI(in: front, matching: $0)
+            }.first { $0 == doi }
+        }
+        if fields["doi"] == nil || copyrightDOI != nil, fields["eprint"] == nil, fields["journal"] == nil, fields["type"] == nil,
            !hasArticleHeader, fields["pii"] == nil {
             let keywords = attributes[PDFDocumentAttribute.keywordsAttribute] as? [String] ?? []
             let pages = ReferenceBookLookup.frontMatter(pdf, firstPages: front, keywords: keywords)
             let imprint = ReferenceBookLookup.imprint(in: pages, fields: fields, keywords: keywords)
+            bookDOI = imprint?["isbn"].flatMap { ReferenceBookLookup.copyrightDOI(in: pages, matching: $0) }
+            if let bookDOI, fields["doi"] == bookDOI { fields.removeValue(forKey: "doi") }
             if let imprint { fields.merge(imprint) { current, _ in current } }
             book = ReferenceBookLookup.evidence(in: pages, title: fields["title"] ?? fallback)
             fields["edition"] = book?.edition
-            if imprint?["title"] != nil { return Extraction(fields: fields, kind: .book, truncatedDOI: nil, book: book) }
+            if imprint?["title"] != nil {
+                return Extraction(fields: fields, kind: .book, truncatedDOI: nil, book: book, bookDOI: bookDOI)
+            }
         }
         if fields["title"] == nil { fields["title"] = fallback.lowercased().hasSuffix(".pdf") ? String(fallback.dropLast(4)) : fallback }
         let kind: ReferenceKind
@@ -109,7 +120,7 @@ enum ReferencePDFMetadata {
         else if fields["entrysubtype"] == "preprint" { kind = .preprint }
         else if hasArticleHeader || fields["doi"] != nil || fields["journal"] != nil { kind = .article }
         else { kind = .other }
-        return Extraction(fields: fields, kind: kind, truncatedDOI: truncatedDOI, book: book)
+        return Extraction(fields: fields, kind: kind, truncatedDOI: truncatedDOI, book: book, bookDOI: bookDOI)
     }
 
     private static func joiningDOILines(in source: String) -> String {

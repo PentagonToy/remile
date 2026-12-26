@@ -3,18 +3,26 @@ import Foundation
 /// Collect a PDF while preserving the catalogue's duplicate checks.
 enum ReferenceCollect {
     static func save(_ source: URL, library: UUID, repository: ReferenceRepository = ReferenceRepository()) throws -> ReferenceRecord {
-        try requirePDF(source)
-        guard let record = try repository.importFiles([source], libraryID: library, matchingExisting: true, rejectAmbiguous: true).first else { throw ReferenceFailure("Could not save this reference.") }
+        try imported(source, library: library, repository: repository).record
+    }
+
+    static func saveAndQueueMetadata(_ source: URL, library: UUID, repository: ReferenceRepository,
+                                     lookup: (@Sendable (ReferenceRecord) async throws -> ReferenceRecord)? = nil) throws -> ReferenceRecord {
+        let (record, pdfMetadata) = try imported(source, library: library, repository: repository)
+        if !NetworkAccess.offline, ReferenceRecognition.importedEligible(record) {
+            Task(priority: .utility) {
+                _ = await ReferenceRecognition.enrich([record], repository: repository, pdfMetadata: pdfMetadata, lookup: lookup)
+            }
+        }
         return record
     }
 
-    static func saveWithMetadata(_ source: URL, library: UUID, repository: ReferenceRepository = ReferenceRepository(),
-                                 lookup: (@Sendable (ReferenceRecord) async throws -> ReferenceRecord)? = nil) async throws -> ReferenceRecord {
+    private static func imported(_ source: URL, library: UUID, repository: ReferenceRepository)
+        throws -> (record: ReferenceRecord, pdfMetadata: [UUID: ReferencePDFMetadata.Extraction]) {
         try requirePDF(source)
-        let result = try await ReferenceRecognition.importFiles([source], repository: repository, library: library,
-                                                                matchingExisting: true, rejectAmbiguous: true, lookup: lookup)
+        let result = try repository.importWithResult([source], libraryID: library, matchingExisting: true, rejectAmbiguous: true)
         guard let record = result.records.first else { throw ReferenceFailure("Could not save this reference.") }
-        return record
+        return (record, result.pdfMetadata)
     }
 
     static func existing(fingerprint: String, preferred: UUID?, repository: ReferenceRepository = ReferenceRepository()) throws -> ReferenceRecord? {

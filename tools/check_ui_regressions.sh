@@ -65,6 +65,8 @@ run_check() {
 export REMILE_SETTINGS_CAPTURES="$captures"
 export REMILE_UNUSED_REVIEW_CAPTURE="$captures"
 filter='UIRegressionTests|ExtensionPanelTests|RemileSheetTests|WorkspaceAppearanceTests/test(ModalSuppressesNativeTooltipsBehindIt|DropdownTriggerDismissesOnceAndOutsideClickPassesThrough|TabsAndHomeBannerKeepTheirGeometryAcrossThemes|CompileControlKeepsItsSizeAcrossThemesAndStates|LibraryDialogFitsCompactWindowsInEveryAppearance)|TeXUsageReviewTests/testCleanupActionsRenderInWritingTools|SearchIndexUpdateTests/testOCRSavesOriginalScansAndUpdatesSearch'
+filter+='|TeXProjectInputTests/test(ScrollableCitationPanelShowsWholeRowsAsSelectionMoves|CitationPanelClosesWhenEditorIsHiddenOrCovered|CitationsCloseAcrossWorkspaceNavigation)'
+filter+='|ContextMenuRoutingTests'
 run_check "AppKit surfaces, navigation optics, and workflow fixtures" "$run_directory/native.log" \
     swift test --build-system native --scratch-path "$scratch_directory" --jobs 2 --filter "$filter"
 run_check "Shared control heights and contrast" "$run_directory/design.log" \
@@ -72,7 +74,8 @@ run_check "Shared control heights and contrast" "$run_directory/design.log" \
 
 for evidence in "$captures/navigation-optics.json" "$captures/native-surfaces.txt" \
                 "$captures/writing-tools-pop-dark.png" "$captures/remarkable-loading-560.png" \
-                "$captures/zotero-connection-560.png" "$run_directory/design/contrast.json"; do
+                "$captures/zotero-connection-560.png" "$captures/citations-retro-dark.png" \
+                "$run_directory/design/contrast.json"; do
     if [[ ! -s "$evidence" ]]; then
         print -u2 -r -- "Missing evidence: $evidence"
         failed=1

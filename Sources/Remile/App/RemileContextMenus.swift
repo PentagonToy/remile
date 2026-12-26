@@ -139,13 +139,17 @@ final class RemileContextMenus {
 
     private func present(_ menu: NSMenu, from anchor: NSView, at location: NSPoint,
                          modifiers: NSEvent.ModifierFlags) {
+        guard let window = anchor.window else { return }
         presented = true
         panel.isPresented = Binding(get: { [weak self] in self?.presented == true },
                                     set: { [weak self] in self?.presented = $0 })
         let theme = WorkspaceVisualTheme.current
         let dark = anchor.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let screen = RemileDropdownPanel<AnyView>.Coordinator.visibleFrame(for: window, at: location)
+        let maximumVisibleRows = max(1, Int((screen.height - RemileControl.spacing) / RemileControl.height))
         let content = RemileNativeMenu(root: menu, modifiers: modifiers, dismiss: close,
-                                      resized: { [weak panel] in panel?.refit(edge: .bottom) })
+                                      resized: { [weak panel] in panel?.refit(edge: .bottom) },
+                                      maximumVisibleRows: maximumVisibleRows)
             .modifier(RemileMenuSurface(theme: theme))
             .environment(\.workspaceVisualTheme, theme)
             .environment(\.colorScheme, dark ? .dark : .light)
@@ -175,6 +179,7 @@ private struct RemileNativeMenu: View {
     let modifiers: NSEvent.ModifierFlags
     let dismiss: () -> Void
     let resized: () -> Void
+    let maximumVisibleRows: Int
     @State private var parents: [NSMenu] = []
 
     private struct Row {
@@ -208,7 +213,7 @@ private struct RemileNativeMenu: View {
             shortcut: { row in shortcut(rows[row].item) },
             symbol: { rows[$0].index == -1 ? "chevron.left" : nil },
             nativeImage: { rows[$0].item.image },
-            hasSubmenu: { rows[$0].item.hasSubmenu }, back: back
+            hasSubmenu: { rows[$0].item.hasSubmenu }, back: back, maximumVisibleRows: maximumVisibleRows
         ).id(parents.count)
             .onChange(of: parents.count) { _, _ in
                 Task { @MainActor in resized() }

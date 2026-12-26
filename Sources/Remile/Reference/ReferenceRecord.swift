@@ -15,6 +15,7 @@ struct ReferenceRecord: Codable, Identifiable, Equatable, Sendable {
     var revision: UUID = UUID()
     var key: String = ""
     var citationKeyLocked: Bool?
+    var citationKeyManuallySet: Bool?
     var type: String = "article"
     var fields: [String: String] = [:]
     var attachments: [ReferenceAttachment] = []

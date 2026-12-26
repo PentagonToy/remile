@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import Remile
 
@@ -619,6 +620,167 @@ final class TeXProjectInputTests: XCTestCase {
             XCTAssertEqual(view.selectedRange().location, finished.utf16.count - 1)
             view.insertText(next, replacementRange: view.selectedRange())
             XCTAssertEqual(view.string, expected)
+        }
+    }
+
+    @MainActor func testScrollableCitationPanelShowsWholeRowsAsSelectionMoves() throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 400),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 560, height: 400))
+        window.contentView = view
+        let completion = EditorCompletionPanel()
+        defer { completion.dismiss(); window.close() }
+        let items = (1...9).map { number in
+            EditorCompletion.Item(label: "A long reference title with repeated words · \(number)",
+                                  insertion: "Key\(number)",
+                                  citation: .init(metadata: "Example et al. · 2025",
+                                                  fullMetadata: "Example et al. · 2025",
+                                                  key: "Key\(number)", source: "main.bib", appends: false))
+        }
+        let caret = NSRange(location: 0, length: 0)
+        let down = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            characters: "\u{F701}", charactersIgnoringModifiers: "\u{F701}", isARepeat: false, keyCode: 125))
+        for theme in [WorkspaceVisualTheme.retro, .pop] {
+            for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+                window.appearance = NSAppearance(named: appearance)
+                XCTAssertTrue(window.makeFirstResponder(view))
+                completion.visualTheme = theme
+                completion.show(in: view, tex: true, custom: .init(range: caret, items: items))
+                let panel = try XCTUnwrap(window.childWindows?.first?.contentView)
+                panel.layoutSubtreeIfNeeded()
+                let stack = try XCTUnwrap(panel.subviews.first as? NSStackView)
+                let scroll = try XCTUnwrap(stack.arrangedSubviews.compactMap { $0 as? NSScrollView }.first)
+                let document = try XCTUnwrap(scroll.documentView)
+                let rows = try XCTUnwrap(document.subviews.first as? NSStackView).arrangedSubviews
+                let footer = try XCTUnwrap(stack.arrangedSubviews.last)
+                XCTAssertFalse(scroll.frame.intersects(footer.frame))
+                func checkVisible(_ row: NSView) {
+                    let frame = row.convert(row.bounds, to: document)
+                    XCTAssertTrue(scroll.documentVisibleRect.insetBy(dx: -0.5, dy: -0.5).contains(frame),
+                                  "The selected citation must fit inside the scroll viewport.")
+                }
+                checkVisible(rows[4])
+                for row in rows.dropFirst() {
+                    XCTAssertTrue(completion.key(down))
+                    checkVisible(row)
+                }
+                if let directory = ProcessInfo.processInfo.environment["REMILE_SETTINGS_CAPTURES"] {
+                    let bitmap = try XCTUnwrap(panel.bitmapImageRepForCachingDisplay(in: panel.bounds))
+                    panel.cacheDisplay(in: panel.bounds, to: bitmap)
+                    let name = "citations-\(theme.rawValue.lowercased())-\(appearance == .aqua ? "light" : "dark").png"
+                    try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(
+                        to: URL(fileURLWithPath: directory).appendingPathComponent(name))
+                }
+                completion.dismiss()
+            }
+        }
+    }
+
+    @MainActor func testCitationPanelClosesWhenEditorIsHiddenOrCovered() async throws {
+        _ = NSApplication.shared
+        let editor = MarkdownEditorController()
+        let source = #"\cite{Example"#
+        let session = ReferenceCitationSession(context: UUID().uuidString)
+        let bibliography = ["main.bib": "@misc{Example, title={Example citation}}"]
+        var delaysCompletion = false
+        var waitingForCompletion = false
+        var completedRequest = false
+        editor.citationCompletion = { text, range, appending in
+            defer { if delaysCompletion { completedRequest = true } }
+            if delaysCompletion {
+                waitingForCompletion = true
+                try? await Task.sleep(for: .seconds(1))
+            }
+            return await session.completion(source: text, selection: range, buffers: bibliography, appending: appending)
+        }
+        func content(foreground: Bool, covered: Bool = false) -> some View {
+            MarkdownEditor(source: .constant(source), controller: editor, size: 17, serif: false,
+                           texTheme: .remile, documentID: "main.tex")
+                .environment(\.workspaceForeground, foreground)
+                .environment(\.workspaceCoveredByModal, covered)
+        }
+        let host = NSHostingView(rootView: content(foreground: true))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 400),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { editor.suspend(); window.close() }
+        host.layoutSubtreeIfNeeded()
+        let view = try XCTUnwrap(editor.textView)
+        let caret = NSRange(location: source.utf16.count, length: 0)
+        func waitFor(_ condition: () -> Bool) async throws {
+            for _ in 0..<80 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertTrue(condition())
+        }
+        func openCitation() {
+            view.setSelectedRange(caret)
+            editor.complete()
+        }
+        func showsCitation() -> Bool { window.childWindows?.contains(where: \.isVisible) == true }
+        for covered in [false, true] {
+            openCitation()
+            try await waitFor { showsCitation() }
+            host.rootView = content(foreground: covered, covered: covered)
+            host.layoutSubtreeIfNeeded()
+            try await waitFor { !showsCitation() }
+            XCTAssertEqual(view.string, source)
+            XCTAssertEqual(view.selectedRange(), caret)
+            host.rootView = content(foreground: true)
+            host.layoutSubtreeIfNeeded()
+        }
+
+        delaysCompletion = true
+        openCitation()
+        try await waitFor { waitingForCompletion }
+        host.rootView = content(foreground: false)
+        host.layoutSubtreeIfNeeded()
+        try await waitFor { completedRequest }
+        XCTAssertFalse(showsCitation())
+        XCTAssertEqual(view.string, source)
+    }
+
+    @MainActor func testCitationsCloseAcrossWorkspaceNavigation() async throws {
+        _ = NSApplication.shared
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = #"\cite{Example"#
+        try source.write(to: directory.appendingPathComponent("main.tex"), atomically: true, encoding: .utf8)
+        try "@misc{Example, title={Example citation}}"
+            .write(to: directory.appendingPathComponent("main.bib"), atomically: true, encoding: .utf8)
+        let home = HomeModel(index: LibraryIndex(location: directory.appendingPathComponent("search.sqlite")),
+                             overleaf: OverleafLibrary(directory: directory.appendingPathComponent("Overleaf")))
+        let project = try TeXProject(directory, historyEnabled: false)
+        home.texProject = project
+        home.resumeEditor()
+        let host = NSHostingView(rootView: ReadingShell(home: home, reader: home.reader))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { project.releaseEditorAssistance(); window.close() }
+        host.layoutSubtreeIfNeeded()
+        let view = try XCTUnwrap(project.sourceEditor.textView)
+        let destinations: [() -> Void] = [
+            { home.showWorkspace(.home) }, { home.showWorkspace(.search) },
+            { home.showWorkspace(.reference) }, { home.overleaf.browsing = true },
+            { home.showWorkspace(.shelter) }, { home.showWorkspace(.extensions) },
+        ]
+        func showsCitation() -> Bool { window.childWindows?.contains(where: \.isVisible) == true }
+        for goTo in destinations {
+            home.resumeEditor()
+            host.layoutSubtreeIfNeeded()
+            view.setSelectedRange(NSRange(location: source.utf16.count, length: 0))
+            project.sourceEditor.complete()
+            for _ in 0..<80 where !showsCitation() { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertTrue(showsCitation())
+            goTo()
+            for _ in 0..<80 where showsCitation() { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertFalse(showsCitation())
+            XCTAssertEqual(view.string, source)
         }
     }
 

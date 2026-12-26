@@ -16,12 +16,12 @@ For an existing entry with one author, **Update metadata…** can recover the re
 
 | Action | Source | How changes are applied |
 | --- | --- | --- |
-| **Automatic PDF import lookup in Reference** | PDF metadata, then a confirmed DOI, arXiv ID, publisher item identifier (PII), ISBN or title when details are missing. | Add the record and assign its citation key from the PDF first. Fill missing fields in the background and keep the assigned key. |
+| **Automatic PDF import lookup in Reference** | PDF metadata, then a confirmed DOI, arXiv ID, publisher item identifier (PII), ISBN or title when details are missing. | Save the PDF first. Fill missing fields and update provisional citation keys in the background. |
 | **Update metadata…** | Attached PDFs, then online lookup by DOI, arXiv ID, PII, ISBN or title. | Review the changes for one or more selected references, then apply the checked rows together. |
 
 **Update metadata…** reads attached PDFs when offline. Online, remile sends the identifier or title to the lookup service to fill missing fields and abstracts. PDF files stay on this Mac.
 
-For likely books, remile checks up to ten PDF pages for a title page and copyright notice. It checks the title and author against PDF metadata or a repeated title and copyright holder. When several formats appear, remile checks the PDF keywords and the ISBN at the end of a DOI against the numbers on the copyright page. A single labelled print ISBN can also identify the print format. If the binding remains unclear, remile can still keep a confirmed title, author and publisher without choosing an ISBN. Use **Update metadata…** to review earlier imports. It checks valid ISBNs against Open Library and can also look them up in Crossref. If the ISBN is missing or unreadable, a matching printed title, contributors and edition can identify a book in Open Library. Ambiguous editions are left for review.
+For likely books, remile checks up to ten PDF pages for a title page and copyright notice. It checks the title and author against PDF metadata or a repeated title and copyright holder. When several formats appear, remile checks the PDF keywords and the ISBN at the end of a DOI against the numbers on the copyright page. A copyright-page DOI with a matching ISBN is checked directly in Crossref. Other ISBN lookups use Open Library and Crossref. A single labelled print ISBN can also identify the print format. If the ISBN is missing or unreadable, a matching printed title, contributors and edition can identify a book in Open Library. Use **Update metadata…** to review earlier imports.
 
 For manuals, remile checks the first page for a guide or manual title, a named organisation and a release or edition. It uses those cover details for a new Manual entry and exports it as `@manual`. For an existing PDF reference, **Update metadata…** shows a cover-based correction unchecked and keeps the citation key. A PDF with no clear type is imported as Other.
 
@@ -75,7 +75,7 @@ Settings below the sidebar artwork controls columns, citation keys and abstract 
 
 Edited volumes may have editors rather than a single author. Author / Editor shows the editor with `(ed.)` or `(eds.)` when no author is recorded. The metadata inspector and BibTeX export keep the two roles separate. An edited book's empty author field is not necessarily missing information.
 
-Existing keys remain unchanged when metadata is enriched. Use **Regenerate key** in the inspector when it suggests a replacement for an older placeholder, or **Regenerate citation key** from the context menu. Update manuscript citations that use the old key.
+When lookup fills in the author or editor and year, remile applies the current rule to provisional keys containing `Reference` or `nd`. Lock a citation key from the context menu to keep it. Use **Update metadata…** or **Regenerate key** in the inspector to review an older placeholder. Update manuscript citations that use the old key.
 
 Double-click a metadata value or citation key to edit it. Click Type to choose a reference type. Return saves and Escape cancels. Stored abstracts appear last, below the dates, in an Abstract section that starts collapsed. Expand it to read or copy the text. Use Edit reference to change the abstract. BibTeX exports omit abstracts unless enabled in Reference settings. Uncommon imported types and fields remain stored.
 
@@ -144,7 +144,7 @@ Right-click a citation and choose View reference source to inspect metadata and 
 
 Select text on a PDF page and choose Save selected passage to retain its reference ID, PDF hash, page, text range and extracted text. Selecting the passage returns to its source. A missing or changed attachment cannot serve as verified evidence. Saving does not insert manuscript text or assess whether it supports a claim.
 
-In Search, **Save reference** beside the PDF title collects the PDF into a selected Reference library. The original file and search position are retained. Search reuses a saved reference when the PDF bytes match. It prefers a unique match in the last chosen library or collection. Save a new passage directly to that reference. When collecting a new PDF online, Search checks its metadata before assigning the key. Offline, Search reads metadata from the PDF.
+In Search, **Save reference** beside the PDF title collects the PDF into a selected Reference library. The original file and search position are retained. Search reuses a saved reference when the PDF bytes match. It prefers a unique match in the last chosen library or collection. Save a new passage directly to that reference. Search saves the PDF first, then looks up missing metadata in the background.
 
 ## CLI
 

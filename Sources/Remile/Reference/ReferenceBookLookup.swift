@@ -70,6 +70,14 @@ enum ReferenceBookLookup {
         text.localizedCaseInsensitiveContains("isbn") && (text.contains("©") || text.contains("c⃝") || text.localizedCaseInsensitiveContains("copyright"))
     }
 
+    static func copyrightDOI(in pages: [String], matching identifier: String) -> String? {
+        guard let page = pages.first(where: isCopyrightPage), frontISBNs(in: [page]).contains(identifier) else { return nil }
+        let matches = ReferencePDFMetadata.dois(in: page).filter { doi in
+            isbn(String(doi.split(separator: "/", maxSplits: 1).last ?? "")) == identifier
+        }
+        return matches.count == 1 ? matches.first : nil
+    }
+
     // A catalogue may list several formats on one copyright page. Pair the printed
     // publication date with a print identifier, never with an electronic edition.
     static func imprint(in pages: [String], fields: [String: String], keywords: [String]) -> [String: String]? {
@@ -164,17 +172,14 @@ enum ReferenceBookLookup {
     }
 
     static func localEvidence(_ record: ReferenceRecord, repository: ReferenceRepository) throws -> ReferencePDFMetadata.Extraction? {
-        guard canLookUp(record) else { return nil }
+        guard canLookUp(record), record.fields["pii"].flatMap(ReferencePaperLookup.normalisePII) == nil else { return nil }
         for attachment in record.attachments.prefix(3) {
             try Task.checkCancellation()
             let url = repository.attachmentURL(attachment)
             guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 200_000_000,
                   let pdf = PDFDocument(url: url), !pdf.isLocked else { continue }
             let extraction = ReferencePDFMetadata.extract(pdf, fallback: record.title)
-            if extraction.book != nil || extraction.fields["isbn"] != nil {
-                guard key(record.title) == key(extraction.fields["title"] ?? "") else { continue }
-                return extraction
-            }
+            if matchesLocalEvidence(extraction, for: record) { return extraction }
         }
         return nil
     }
@@ -184,6 +189,15 @@ enum ReferenceBookLookup {
             && record.fields["type"]?.isEmpty != false && ReferenceRecognition.archiveID(record) == nil
             && !ReferenceDuplicates.normaliseDOI(record.fields["doi"] ?? "").hasPrefix("10.")
             && (record.type == "article" || record.type == "book" || record.type == "misc")
+    }
+
+    static func matchesLocalEvidence(_ extraction: ReferencePDFMetadata.Extraction, for record: ReferenceRecord) -> Bool {
+        guard extraction.book != nil || extraction.fields["isbn"] != nil else { return false }
+        if let identifier = record.fields["isbn"].flatMap(isbn) {
+            return identifier == extraction.fields["isbn"] || (extraction.fields["isbn"] == nil
+                && key(record.title) == key(extraction.fields["title"] ?? ""))
+        }
+        return key(record.title) == key(extraction.fields["title"] ?? "")
     }
 
     static func matchesPDF(_ fields: [String: String], for record: ReferenceRecord) -> Bool {
@@ -199,6 +213,8 @@ enum ReferenceBookLookup {
         return title.count >= 20 || (wanted != nil && wanted == found) || (!authors.isEmpty && authors == printed)
     }
 
+    static let crossrefTypes = ["book", "monograph", "edited-book", "reference-book"]
+
     static func sameEdition(_ local: ReferenceRecord, _ fetched: ReferenceRecord) -> Bool {
         guard fetched.type == "book" else { return false }
         if let identifier = isbn(local.fields["isbn"] ?? "") {
@@ -213,20 +229,48 @@ enum ReferenceBookLookup {
         return names.isEmpty || names == Set(ReferenceText.authors(fetched.contributors).map(personKey))
     }
 
-    static func metadata(_ record: ReferenceRecord, evidence: Evidence?, deadline: Date,
+    static func titleMatchesAuthorList(_ local: ReferenceRecord, of fetched: ReferenceRecord) -> Bool {
+        guard fetched.type == "book", let identifier = isbn(local.fields["isbn"] ?? ""),
+              identifier == isbn(fetched.fields["isbn"] ?? ""), local.contributors.isEmpty,
+              local.originalCitation.isEmpty, local.zotero == nil else { return false }
+        let authors = ReferenceText.authors(fetched.authors)
+        return authors.count > 1 && key(local.title) == authors.map(personKey).joined()
+    }
+
+    static func metadata(_ record: ReferenceRecord, evidence: Evidence?, doiHint: String? = nil, deadline: Date,
+                         cache: ReferenceMetadataCache? = nil,
                          load: @Sendable (URL, Date) async throws -> Data = { try await ReferencePaperLookup.bookData($0, deadline: $1) }) async throws -> ReferenceRecord? {
         guard canLookUp(record) else { return nil }
         if let identifier = isbn(record.fields["isbn"] ?? "") {
+            func matches(_ book: ReferenceRecord) -> Bool {
+                sameEdition(record, book) && evidence?.matches(ReferenceText.authors(book.authors)) != false
+            }
+            let cached = await cache?.record(for: .isbn(identifier)).flatMap { matches($0) ? $0 : nil }
+            if let cached, doiHint == nil || cached.fields["doi"] == doiHint { return cached }
+            if let doiHint, let url = ReferencePaperLookup.crossrefDOIURL(doiHint),
+               let bytes = try await available(url, deadline: min(deadline, Date().addingTimeInterval(3)), load: load),
+               let book = try? ReferencePaperLookup.parseCrossref(bytes, single: true, matchingISBN: identifier).first,
+               book.fields["doi"] == doiHint, matches(book) {
+                await cache?.store(book, for: .isbn(identifier))
+                return book
+            }
+            if let cached { return cached }
+            let filters = (["isbn:" + identifier] + crossrefTypes.map { "type:" + $0 }).joined(separator: ",")
             for url in [catalogueISBN(identifier), endpoint("https://api.crossref.org/works", [
-                .init(name: "filter", value: "isbn:" + identifier), .init(name: "rows", value: "5")
+                .init(name: "filter", value: filters), .init(name: "rows", value: "5")
             ])] {
                 guard let bytes = try await available(url, deadline: deadline, load: load) else { continue }
                 if url.host == "openlibrary.org" {
-                    if let book = try? catalogueRecord(bytes, isbn: identifier), sameEdition(record, book),
-                       evidence?.matches(ReferenceText.authors(book.authors)) != false { return book }
+                    if let book = try? catalogueRecord(bytes, isbn: identifier), matches(book) {
+                        await cache?.store(book, for: .isbn(identifier))
+                        return book
+                    }
                 } else if let results = try? ReferencePaperLookup.parseCrossref(bytes, single: false, matchingISBN: identifier) {
-                    let matches = results.filter { sameEdition(record, $0) && evidence?.matches(ReferenceText.authors($0.authors)) != false }
-                    if matches.count == 1 { return matches.first }
+                    let exact = results.filter(matches)
+                    if exact.count == 1, let book = exact.first {
+                        await cache?.store(book, for: .isbn(identifier))
+                        return book
+                    }
                 }
             }
             return nil
