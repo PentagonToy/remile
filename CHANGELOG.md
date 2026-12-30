@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 — 30 December 2026
 
 ### Find and organise research
 
@@ -16,7 +16,8 @@
 
 ### Workspace and CLI
 
-- Enjoy more consistent controls and layouts across Pop and Retro.
+- Keep fitted PDFs centred when switching page layouts with scroll bars set to always show.
+- Navigate redesigned Home, Harbour and workspace layouts in Pop and Retro.
 - Choose your Obsidian vault when connecting Shelter to retain folder access.
 - Search Surf, download public PDFs, review imports, and resolve Overleaf conflicts from the CLI.
 

@@ -17,7 +17,8 @@ if [[ "$version" == *-beta.* ]]; then
 fi
 # Keep Sparkle builds increasing after the public version reset.
 build_number=$(( 304000 + (release_numbers[1] * 10000 + release_numbers[2] * 100 + release_numbers[3]) * 1000 + build_suffix ))
-if [[ "$version" == 0.1.0 ]]; then
+# These releases were reissued under the same public version.
+if [[ "$version" == 0.1.0 || "$version" == 0.1.1 ]]; then
     build_number=$(( build_number + 1 ))
 fi
 sparkle_public_key="${REMILE_SPARKLE_PUBLIC_KEY:-}"

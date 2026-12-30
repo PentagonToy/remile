@@ -221,7 +221,8 @@ struct SurfWorkspace: View {
                 query = ""
                 searchFocused = true
             }) {
-                TextField("Title, DOI, ISBN or link", text: $query)
+                TextField("Search by title, DOI, ISBN or link", text: $query,
+                          prompt: Text("Title, DOI, ISBN or link").foregroundColor(theme.secondaryInk))
                     .accessibilityLabel("Search by title, DOI, ISBN or link")
                     .focused($searchFocused)
                     .onSubmit(submit)

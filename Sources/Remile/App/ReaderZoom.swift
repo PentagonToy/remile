@@ -104,9 +104,13 @@ final class ReaderZoom: ObservableObject {
 
     /// Complete a pending fit once the document and its viewport are ready.
     func completePendingFit(in pdf: PDFView) {
+        completePendingFit(in: pdf, correctingViewport: false)
+    }
+
+    private func completePendingFit(in pdf: PDFView, correctingViewport: Bool) {
         guard self.pdf === pdf, let (mode, shouldCentre, anchor) = fitting,
               let document = pdf.document, document.pageCount > 0, !document.isLocked else { return }
-        restoreScrollInsets()
+        if !correctingViewport { restoreScrollInsets() }
         pdf.layoutDocumentView()
         let clip = pdf.documentView?.enclosingScrollView?.contentView
         let visible = clip.map { pdf.convert($0.bounds, from: $0) } ?? pdf.bounds
@@ -141,6 +145,15 @@ final class ReaderZoom: ObservableObject {
         if shouldCentre {
             pdf.go(to: page)
             centre(pages, in: pdf, vertically: mode != .width)
+            // Legacy scrollers can change the viewport when the centring insets take effect.
+            if !correctingViewport, let clip = pdf.documentView?.enclosingScrollView?.contentView {
+                let updated = pdf.convert(clip.bounds, from: clip).size
+                if abs(updated.width - viewport.width) > 0.5 || abs(updated.height - viewport.height) > 0.5 {
+                    fitting = (mode, true, page)
+                    completePendingFit(in: pdf, correctingViewport: true)
+                    return
+                }
+            }
             publishPDFScale(pdf.scaleFactor)
         } else {
             publishPDFScaleAfterLayout(in: pdf)
@@ -173,8 +186,11 @@ final class ReaderZoom: ObservableObject {
         let dy = vertically ? (constrained.minY - bounds.minY) * pdf.scaleFactor : 0
         if abs(dx) > 0.5 || abs(dy) > 0.5 {
             let insets = scroll.contentInsets
-            insetScroll = scroll
-            originalInsets = (insets, scroll.automaticallyAdjustsContentInsets)
+            if insetScroll !== scroll {
+                restoreScrollInsets()
+                insetScroll = scroll
+                originalInsets = (insets, scroll.automaticallyAdjustsContentInsets)
+            }
             scroll.automaticallyAdjustsContentInsets = false
             // A centred clip moves by half the difference between opposing insets.
             scroll.contentInsets = NSEdgeInsets(top: insets.top + max(0, dy), left: insets.left + max(0, 2 * dx),

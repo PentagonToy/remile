@@ -96,32 +96,38 @@ import SwiftUI
         let third = try XCTUnwrap(document.page(at: 2))
         let fourth = try XCTUnwrap(document.page(at: 3))
         for width: CGFloat in [840, 1400] {
-            let view = PDFView(frame: CGRect(x: 0, y: 0, width: width, height: 700))
-            view.displayMode = .singlePageContinuous
-            view.document = document
-            let zoom = ReaderZoom()
-            zoom.attach(view)
-            view.go(to: fourth)
-            zoom.fit()
+            for scrollerStyle: NSScroller.Style in [.overlay, .legacy] {
+                let view = PDFView(frame: CGRect(x: 0, y: 0, width: width, height: 700))
+                view.displayMode = .singlePageContinuous
+                view.document = document
+                let zoom = ReaderZoom()
+                zoom.attach(view)
+                let scroll = try XCTUnwrap(view.documentView?.enclosingScrollView)
+                scroll.scrollerStyle = scrollerStyle
+                view.go(to: fourth)
+                zoom.fit()
 
-            zoom.setPageLayout(.twoUpContinuous, in: view, page: fourth)
-            try await Task.sleep(for: .milliseconds(50))
-            let clip = try XCTUnwrap(view.documentView?.enclosingScrollView?.contentView)
-            let visible = view.convert(clip.bounds, from: clip)
-            let spread = view.convert(third.bounds(for: view.displayBox), from: third)
-                .union(view.convert(fourth.bounds(for: view.displayBox), from: fourth))
-            XCTAssertTrue(visible.insetBy(dx: -1, dy: -1).contains(spread))
-            XCTAssertEqual(spread.midX, visible.midX, accuracy: 1)
-            XCTAssertEqual(spread.midY, visible.midY, accuracy: 1)
-            XCTAssertEqual(min(visible.height - spread.height, visible.width - spread.width), 0, accuracy: 1)
+                zoom.setPageLayout(.twoUpContinuous, in: view, page: fourth)
+                try await Task.sleep(for: .milliseconds(50))
+                let clip = try XCTUnwrap(view.documentView?.enclosingScrollView?.contentView)
+                let visible = view.convert(clip.bounds, from: clip)
+                let spread = view.convert(third.bounds(for: view.displayBox), from: third)
+                    .union(view.convert(fourth.bounds(for: view.displayBox), from: fourth))
+                XCTAssertTrue(visible.insetBy(dx: -1, dy: -1).contains(spread))
+                XCTAssertEqual(spread.midX, visible.midX, accuracy: 1)
+                XCTAssertEqual(spread.midY, visible.midY, accuracy: 1)
+                XCTAssertEqual(min(visible.height - spread.height, visible.width - spread.width), 0, accuracy: 1)
 
-            zoom.setPageLayout(.singlePageContinuous, in: view, page: fourth)
-            let paper = view.convert(fourth.bounds(for: view.displayBox), from: fourth)
-            XCTAssertEqual(paper.height, visible.height, accuracy: 1)
-            XCTAssertEqual(paper.midY, visible.midY, accuracy: 1)
-            zoom.change(1.25)
-            zoom.setPageLayout(.twoUpContinuous, in: view, page: fourth)
-            XCTAssertEqual(view.scaleFactor, 1.25, accuracy: 0.001)
+                zoom.setPageLayout(.singlePageContinuous, in: view, page: fourth)
+                let singleClip = try XCTUnwrap(view.documentView?.enclosingScrollView?.contentView)
+                let singleViewport = view.convert(singleClip.bounds, from: singleClip)
+                let paper = view.convert(fourth.bounds(for: view.displayBox), from: fourth)
+                XCTAssertEqual(paper.height, singleViewport.height, accuracy: 1)
+                XCTAssertEqual(paper.midY, singleViewport.midY, accuracy: 1)
+                zoom.change(1.25)
+                zoom.setPageLayout(.twoUpContinuous, in: view, page: fourth)
+                XCTAssertEqual(view.scaleFactor, 1.25, accuracy: 0.001)
+            }
         }
     }
     func testFitHeightUsesAvailableHeightInANarrowViewport() {

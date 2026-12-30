@@ -2,7 +2,16 @@ name: Swift
 
 on:
   push:
+    branches: [main]
     tags: ['v*']
+    paths:
+      - 'Sources/**'
+      - 'Tests/**'
+      - 'tools/**'
+      - 'others/extensions/remarkable/**'
+      - 'Package.swift'
+      - 'Package.resolved'
+      - '.github/workflows/swift.yml'
 
 permissions:
   contents: read
