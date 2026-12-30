@@ -8,6 +8,7 @@ struct ReferencePreview: View {
     let openPDF: (URL, Int) -> Void
     let addFiles: () -> Void
     var removeFiles: () -> Void = {}
+    var editDetails: () -> Void = {}
     @StateObject private var state = Presentation()
     @FocusState private var editingFocus: String?
     private final class Presentation: ObservableObject {
@@ -40,6 +41,9 @@ struct ReferencePreview: View {
         guard let id = state.attachmentID ?? model.previewAttachments[record.id] else { return record.attachments.first }
         return record.attachments.first { $0.matches(id) } ?? record.attachments.first
     }
+    private var isEditable: Bool {
+        record.trashed == nil && !model.showingTrash && !model.repository.isReadOnly
+    }
     var body: some View {
         let attachment = attachment
         let request = attachment.map {
@@ -47,7 +51,20 @@ struct ReferencePreview: View {
                     page: state.requestedPage ?? model.previewPages[$0.id] ?? 0)
         }
         let preview = state.preview.flatMap { $0.request.matches(request) ? $0.page : nil }
-        return ScrollView {
+        return VStack(spacing: 0) {
+            HStack {
+                Text("Details").font(theme.controlFont.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                Spacer()
+                if isEditable {
+                    Button("Edit…", action: editDetails)
+                        .buttonStyle(RemileActionStyle())
+                        .accessibilityLabel("Edit reference details")
+                        .disabled(model.busy || state.editingField != nil || state.saving)
+                }
+            }
+            .padding(.horizontal, 14).frame(height: DocumentTabMetrics.height)
+            WorkspaceRule()
+            ScrollView {
             VStack(spacing: 14) {
                 titleHeading
                 let linked = model.linkedRemarkable(record)
@@ -59,11 +76,13 @@ struct ReferencePreview: View {
                                 Button {
                                     model.selectLibrary(source.library)
                                     model.selected = source.id; model.selectedIDs = [source.id]
-                                } label: { SymbolLabel(source.displayTitle, systemImage: "scribble.variable").lineLimit(2) }
+                                } label: { Text(source.displayTitle).lineLimit(2) }
                                     .buttonStyle(.plain).remileHelp("View reMarkable notes")
                                 Spacer(minLength: 0)
                             }.contextMenu {
-                                Button("Disconnect") { model.connectRemarkable(source, to: record, disconnect: true) }
+                                if isEditable {
+                                    Button("Disconnect") { model.connectRemarkable(source, to: record, disconnect: true) }
+                                }
                             }
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
@@ -91,7 +110,7 @@ struct ReferencePreview: View {
                     HStack(spacing: 8) {
                         Button {
                             model.openAttachment(attachment, from: record, page: preview.index, openPDF: openPDF)
-                        } label: { SymbolLabel("Open PDF", systemImage: "doc.richtext") }
+                        } label: { Text("Open PDF") }
                             .buttonStyle(RemileActionStyle())
                             .disabled(model.busy || model.openingAttachment)
                         Text("\(preview.index + 1) / \(preview.count)")
@@ -108,10 +127,9 @@ struct ReferencePreview: View {
                     DeferredProgress { RemileProgress().controlSize(.small) }.frame(height: 150)
                 } else {
                     HStack(spacing: 8) {
-                        SymbolIcon(systemName: "paperclip").accessibilityHidden(true)
                         Text("Attachment").font(RemileType.small)
                         Spacer(minLength: 4)
-                        if record.trashed == nil {
+                        if isEditable {
                             Button("Attach…", action: addFiles).buttonStyle(RemileActionStyle(emphasis: .quiet))
                                 .remileHelp("Attach a local PDF to this reference")
                         }
@@ -123,6 +141,8 @@ struct ReferencePreview: View {
                     }
                 }
                 WorkspaceRule()
+                    .padding(.leading, -14)
+                    .padding(.trailing, -(14 + ScrollContentSpacing.gutter))
                 VStack(spacing: 0) {
                     ForEach(ReferenceMetadata.rows(record).filter { $0.id != "title" }) { row in
                         if row.id == "abstract" {
@@ -131,10 +151,10 @@ struct ReferencePreview: View {
                                     .frame(maxWidth: .infinity, alignment: .leading).lineSpacing(3).padding(.top, 6)
                             }.font(RemileType.caption).padding(.vertical, 10)
                         } else {
-                            HStack(alignment: .top, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 4) {
                                 Text(row.label).font(RemileType.small).foregroundStyle(RemileStyle.secondaryInk)
-                                    .lineLimit(1).fixedSize(horizontal: true, vertical: false).frame(width: 78, alignment: .trailing)
-                                if row.id == "kind", record.trashed == nil, !model.showingTrash {
+                                    .fixedSize(horizontal: false, vertical: true)
+                                if row.id == "kind", isEditable {
                                     RemileCommandMenu(title: "Type", commands: ReferenceKind.allCases.map { kind in
                                         .init(title: kind.label, checked: kind.label == row.value) {
                                             model.save(kind.applying(to: record), existing: true, selectAfterSave: false)
@@ -151,45 +171,39 @@ struct ReferencePreview: View {
                                         .background(InlineEditBoundary(cancel: { state.editingField = nil; state.snapshot = nil }) { commit() })
                                         .remileHelp("Return or click elsewhere to save · Esc cancels")
                                 } else {
-                                    Text(row.value).textSelection(.enabled).lineSpacing(2).frame(maxWidth: .infinity, alignment: .leading)
-                                        .contentShape(Rectangle()).highPriorityGesture(TapGesture(count: 2).onEnded { edit(row) })
-                                        .accessibilityAction(named: "Edit value") { edit(row) }
+                                    metadataValue(row)
                                 }
-                            }.font(RemileType.caption).padding(.vertical, 7).padding(.horizontal, 2).frame(maxWidth: .infinity, alignment: .leading)
+                            }.font(RemileType.caption).padding(.vertical, 7).frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
                     if let suggestedKey {
                         Button("Regenerate key") { model.regenerate(record) }
                             .buttonStyle(RemileActionStyle(emphasis: .quiet)).font(RemileType.caption)
                             .disabled(model.busy || state.editingField != nil)
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 86)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .remileHelp("Use \(suggestedKey). Update documents using the old key.")
                     }
                 }.padding(.top, 6).contextMenu {
-                    Button("Copy BibTeX", systemImage: "doc.on.clipboard") { model.copy([record]) }
+                    Button { model.copy([record]) } label: { SymbolLabel("Copy BibTeX", systemImage: "doc.on.clipboard") }
                 }
             }.padding(14).scrollContentGutter()
+            }
         }.onDisappear { commit() }.background(theme.pane)
             .task(id: request) { await load(request, attachment: attachment) }
     }
     private var suggestedKey: String? {
-        guard !model.repository.isReadOnly, !model.showingTrash, record.trashed == nil,
-              record.citationKeyLocked != true, record.originalKey == nil, record.remarkable == nil, record.zotero == nil,
-              !record.contributors.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              !record.year.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        let parts = record.key.split(separator: "_", maxSplits: 2)
-        guard parts.count >= 2, parts[0] == "Reference" || parts[1] == "nd" else { return nil }
-        let key = model.repository.citationKeyRule.key(for: record)
-        return key == record.key ? nil : key
+        guard !model.repository.isReadOnly, !model.showingTrash, record.trashed == nil else { return nil }
+        return model.repository.citationKeyRule.provisionalReplacement(for: record)
     }
     @ViewBuilder private func attachmentActions(_ attachment: ReferenceAttachment, page: Int) -> some View {
         Button("Open PDF") { model.openAttachment(attachment, from: record, page: page, openPDF: openPDF) }
             .disabled(model.busy || model.openingAttachment)
         Button("Reveal in Finder") { model.revealAttachment(attachment) }
-        if record.trashed == nil {
+        if isEditable {
             Divider()
-            Button(record.attachments.count == 1 ? "Remove attachment" : "Remove attachments…",
-                   systemImage: "trash", role: .destructive, action: removeFiles)
+            Button(role: .destructive, action: removeFiles) {
+                SymbolLabel(record.attachments.count == 1 ? "Remove attachment" : "Remove attachments…", systemImage: "trash")
+            }
                 .disabled(model.busy)
         }
     }
@@ -203,11 +217,16 @@ struct ReferencePreview: View {
                             .onExitCommand { state.editingField = nil; state.snapshot = nil }
                             .background(InlineEditBoundary(cancel: { state.editingField = nil; state.snapshot = nil }) { commit() })
                     } else {
-                        Text(record.displayTitle).textSelection(.enabled)
-                            .contentShape(Rectangle()).highPriorityGesture(TapGesture(count: 2).onEnded { editTitle() })
-                            .accessibilityAction(named: "Edit title") { editTitle() }
+                        if isEditable {
+                            Text(record.displayTitle).textSelection(.enabled)
+                                .accessibilityAddTraits(.isHeader)
+                                .contentShape(Rectangle()).highPriorityGesture(TapGesture(count: 2).onEnded { editTitle() })
+                                .accessibilityAction(named: "Edit title") { editTitle() }
+                        } else {
+                            Text(record.displayTitle).textSelection(.enabled).accessibilityAddTraits(.isHeader)
+                        }
                     }
-                }.font(.system(size: 17, weight: .semibold)).lineSpacing(3)
+                }.font(.system(size: 17, weight: .semibold, design: .serif)).lineSpacing(3)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
 
@@ -215,9 +234,19 @@ struct ReferencePreview: View {
     private func editTitle() {
         if let row = ReferenceMetadata.rows(record).first(where: { $0.id == "title" }) { edit(row) }
     }
+    @ViewBuilder private func metadataValue(_ row: ReferenceMetadataRow) -> some View {
+        let value = Text(row.value).textSelection(.enabled).lineSpacing(2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        if isEditable && (row.id == "key" || record.fields[row.id] != nil) {
+            value.contentShape(Rectangle()).highPriorityGesture(TapGesture(count: 2).onEnded { edit(row) })
+                .accessibilityAction(named: "Edit value") { edit(row) }
+        } else {
+            value
+        }
+    }
     private func edit(_ row: ReferenceMetadataRow) {
-        guard record.trashed == nil, !model.showingTrash, !model.busy, !state.saving, row.id == "key" || record.fields[row.id] != nil else { return }
-        state.snapshot = record; state.draft = row.id == "key" ? record.citationKey : record.fields[row.id] ?? ""; state.editingField = row.id
+        guard isEditable, !model.busy, !state.saving, row.id == "key" || record.fields[row.id] != nil else { return }
+        state.snapshot = record; state.draft = row.id == "key" ? record.availableCitationKey : record.fields[row.id] ?? ""; state.editingField = row.id
     }
     private func commit() {
         guard var draft = state.snapshot, let field = state.editingField, !state.saving else { return }

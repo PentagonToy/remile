@@ -29,7 +29,7 @@ import UniformTypeIdentifiers
     @Published private(set) var importProgress: (completed: Int, total: Int)?
     @Published private(set) var metadataProgress: (completed: Int, total: Int)?
     @Published private(set) var recognising = false
-    private var recognitionQueue: [(record: ReferenceRecord, automatic: Bool)] = []
+    private var recognitionQueue: [(record: ReferenceRecord, automatic: Bool, pdf: ReferencePDFMetadata.Extraction?)] = []
     private var activeRecognitionIDs = Set<UUID>()
     private var importID = UUID()
     private var recognitionTask: Task<Void, Never>?
@@ -43,6 +43,7 @@ import UniformTypeIdentifiers
     private var reloadRequested = false
     private var pendingEdits: [() -> Void] = []
     private(set) var duplicates: [UUID: [UUID]] = [:]
+    private var catalogueImportReviews: [ReferenceImportReview.Item] = []
     private(set) var libraryCounts: [UUID: Int] = [:]
     var readingAttachment: UUID?
     var previewPages: [UUID: Int] = [:]
@@ -344,11 +345,12 @@ import UniformTypeIdentifiers
                 if self?.importNotice?.id == notice.id { self?.importNotice = nil }
             }
             let needsDetails = target == nil ? ReferenceRecognition.importedEligible : ReferenceRecognition.automaticEligible
-            self?.recognise(result.records.filter(needsDetails), automatic: true)
+            self?.recognise(result.records.filter(needsDetails), automatic: true, pdfMetadata: result.pdfMetadata)
             onImported(true)
         }, failure: { [weak self] in self?.importProgress = nil; onImported(false) }, reportImportDestination: true) { repository in
             let result = try repository.importWithResult(urls, attachingTo: target?.id, expected: target?.revision,
-                                                         libraryID: library, matchingExisting: matchingExisting) { completed in
+                                                         libraryID: library, matchingExisting: matchingExisting,
+                                                         deferCitationKeys: !NetworkAccess.offline, reviewPDFImports: true) { completed in
                 Task { @MainActor in
                     guard self.importID == id, let current = self.importProgress, current.completed < completed else { return }
                     self.importProgress = (completed, current.total)
@@ -358,23 +360,24 @@ import UniformTypeIdentifiers
             return result.records.first?.id
         }
     }
-    func recognise(_ chosen: [ReferenceRecord], automatic: Bool = false) {
-        guard !NetworkAccess.offline else { return }
+    func recognise(_ chosen: [ReferenceRecord], automatic: Bool = false, pdfMetadata: [UUID: ReferencePDFMetadata.Extraction] = [:]) {
+        guard !NetworkAccess.offline || chosen.contains(where: { $0.citationKeyPending == true }) else { return }
         if !automatic { error = nil }
         var queued = activeRecognitionIDs.union(recognitionQueue.map { $0.record.id })
         for record in chosen where ReferenceRecognition.eligible(record) && queued.insert(record.id).inserted {
-            recognitionQueue.append((record, automatic))
+            recognitionQueue.append((record, automatic, pdfMetadata[record.id]))
         }
         guard recognitionTask == nil, !recognitionQueue.isEmpty else { return }
         recognising = true; recognitionGeneration = UUID()
-        let generation = recognitionGeneration, repository = repository, lookup = recognitionLookup
+        let generation = recognitionGeneration, repository = repository, lookup = customRecognitionLookup
         recognitionTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 let batch = self?.takeRecognition() ?? []
                 guard !batch.isEmpty else { break }
                 self?.metadataProgress = (0, batch.count)
                 let receipt = ReferenceRecognition.Receipt()
-                _ = await ReferenceRecognition.enrich(batch.map { $0.record }, repository: repository, lookup: lookup, progress: { [weak self] completed, saved in
+                let pdfs = Dictionary(uniqueKeysWithValues: batch.compactMap { item in item.pdf.map { (item.record.id, $0) } })
+                _ = await ReferenceRecognition.enrich(batch.map { $0.record }, repository: repository, pdfMetadata: pdfs, lookup: lookup, progress: { [weak self] completed, saved in
                     await self?.updateMetadataProgress(completed, total: batch.count, saved: saved, generation: generation)
                 }, onFailure: { await receipt.fail($0) })
                 guard !Task.isCancelled else { break }
@@ -396,7 +399,7 @@ import UniformTypeIdentifiers
         if busy { reloadRequested = true }
         else { perform(preserveNotice: true, reuseUnchangedCatalogue: true) { _ in nil } }
     }
-    private func takeRecognition() -> [(record: ReferenceRecord, automatic: Bool)] {
+    private func takeRecognition() -> [(record: ReferenceRecord, automatic: Bool, pdf: ReferencePDFMetadata.Extraction?)] {
         let batch = recognitionQueue
         recognitionQueue = []
         activeRecognitionIDs = Set(batch.map { $0.record.id })
@@ -409,7 +412,15 @@ import UniformTypeIdentifiers
             return try repository.add([record], libraryID: library).first?.id
         }
     }
-    func applyCleanup(_ changes: [ReferenceCleanup.Change], completion: @escaping () -> Void) { perform(completion: completion, selectResult: false) { try $0.applyCleanup(changes); return nil } }
+    var importReviewItems: [ReferenceImportReview.Item] {
+        guard !showingTrash else { return [] }
+        let checking = activeRecognitionIDs.union(recognitionQueue.map { $0.record.id })
+        return catalogueImportReviews.filter { item in
+            !checking.contains(item.id) && (selectedLibrary == ReferenceLibrary.allID
+                || item.record.library == selectedLibrary || item.record.collectionID == selectedLibrary)
+        }
+    }
+    func applyCleanup(_ changes: [ReferenceCleanup.Change], completion: @escaping () -> Void = {}) { perform(completion: completion, selectResult: false) { try $0.applyCleanup(changes); return nil } }
     func regenerate(_ record: ReferenceRecord? = nil) {
         let rule = repository.citationKeyRule
         let library: UUID? = record?.library ?? (selectedLibrary == ReferenceLibrary.allID ? nil : selectedLibrary)
@@ -445,7 +456,7 @@ import UniformTypeIdentifiers
     }
     private typealias CatalogueUpdate = (
         snapshot: (records: [ReferenceRecord], libraries: [ReferenceLibrary], hasPendingTrashCleanup: Bool),
-        selection: UUID?, duplicates: [UUID: [UUID]], counts: [UUID: Int], version: ReferenceRepository.Version?
+        selection: UUID?, duplicates: [UUID: [UUID]], importReviews: [ReferenceImportReview.Item], counts: [UUID: Int], version: ReferenceRepository.Version?
     )
 
     private func perform(completion: @escaping () async -> Void = {}, failure: @escaping () -> Void = {}, queueIfBusy: Bool = false, selectResult: Bool = true, preserveNotice: Bool = false, reuseUnchangedCatalogue: Bool = false, reportImportDestination: Bool = false, _ operation: @escaping @Sendable (ReferenceRepository) async throws -> UUID?) {
@@ -493,7 +504,9 @@ import UniformTypeIdentifiers
                         counts[record.library, default: 0] += 1
                         if let collection = record.collectionID { counts[collection, default: 0] += 1 }
                     }
-                    return (snapshot: snapshot, selection: selection, duplicates: ReferenceDuplicates.withinLibraries(active),
+                    let duplicates = ReferenceDuplicates.withinLibraries(active)
+                    let importReviews = ReferenceImportReview.items(active, duplicates: duplicates)
+                    return (snapshot: snapshot, selection: selection, duplicates: duplicates, importReviews: importReviews,
                             counts: counts, version: before == after ? after : nil)
                 }.value
                 guard let result = update else { await completion(); return }
@@ -501,10 +514,15 @@ import UniformTypeIdentifiers
                 if records != snapshot.records { records = snapshot.records }
                 if libraries != snapshot.libraries { libraries = snapshot.libraries }
                 if hasPendingTrashCleanup != snapshot.hasPendingTrashCleanup { hasPendingTrashCleanup = snapshot.hasPendingTrashCleanup }
-                duplicates = result.duplicates; libraryCounts = result.counts; loadedVersion = result.version
+                duplicates = result.duplicates; catalogueImportReviews = result.importReviews
+                libraryCounts = result.counts; loadedVersion = result.version
                 if selectedLibrary != ReferenceLibrary.allID, !activeLibraries.contains(where: { $0.id == selectedLibrary }), let first = activeLibraries.first { selectedLibrary = first.id }
                 if selectResult, let id = result.selection, items.contains(where: { $0.id == id }) { selected = id; selectedIDs = [id] }
-                if !items.contains(where: { $0.id == selected }) { selected = items.first?.id }
+                if let selected {
+                    if !items.contains(where: { $0.id == selected }) { self.selected = items.first?.id }
+                } else if previousRecords.isEmpty {
+                    selected = items.first?.id
+                }
                 let retained = selectedIDs.intersection(Set(items.map(\.id)))
                 if selectedIDs != retained { selectedIDs = retained }
                 if selectedIDs.isEmpty, let selected { selectedIDs.insert(selected) }

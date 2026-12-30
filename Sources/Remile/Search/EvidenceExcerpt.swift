@@ -3,22 +3,9 @@ import SwiftUI
 struct EvidenceVerdictLabel: View {
     let verdict: SearchEvidence.Verdict
 
-    @ViewBuilder private var indicator: some View {
-        switch verdict {
-        case .direct: SymbolIcon(systemName: "checkmark.circle").foregroundStyle(RemileStyle.success)
-        case .partial: SymbolIcon(systemName: "circle.lefthalf.filled").foregroundStyle(RemileStyle.accent)
-        case .background: SymbolIcon(systemName: "info.circle").foregroundStyle(RemileStyle.secondaryInk)
-        case .contradictory: SymbolIcon(systemName: "xmark.circle").foregroundStyle(RemileStyle.deletion)
-        }
-    }
-
-
     var body: some View {
-        HStack(spacing: 5) {
-            indicator.accessibilityHidden(true)
-            Text(verdict.label).font(RemileType.small.weight(.semibold))
-                .foregroundStyle(RemileStyle.ink).lineLimit(1)
-        }
+        Text(verdict.label).font(RemileType.small.weight(.semibold))
+            .foregroundStyle(RemileStyle.ink).fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -29,12 +16,17 @@ struct EvidenceExcerpt: View {
     var body: some View {
         if let verdict = hit.evidence, let assessment = hit.assessment {
             VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 8) {
-                    EvidenceVerdictLabel(verdict: verdict)
-                    Spacer(minLength: 4)
-                    Text(assessment.basis.label).font(RemileType.small)
-                        .foregroundStyle(RemileStyle.secondaryInk).lineLimit(1)
-                }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        EvidenceVerdictLabel(verdict: verdict)
+                        Spacer(minLength: 4)
+                        basis(assessment)
+                    }.fixedSize(horizontal: true, vertical: false)
+                    VStack(alignment: .leading, spacing: 3) {
+                        EvidenceVerdictLabel(verdict: verdict)
+                        basis(assessment)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
                 if showsFullPassage {
                     ScrollView { passage(assessment, limit: nil) }
                         .frame(height: 118).scrollBounceBehavior(.basedOnSize)
@@ -55,6 +47,11 @@ struct EvidenceExcerpt: View {
             .padding(.vertical, 8)
             .onChange(of: hit.id) { showsFullPassage = false }
         }
+    }
+
+    private func basis(_ assessment: SearchEvidence.Assessment) -> some View {
+        Text(assessment.basis.label).font(RemileType.small)
+            .foregroundStyle(RemileStyle.secondaryInk).fixedSize(horizontal: false, vertical: true)
     }
 
     private func passage(_ assessment: SearchEvidence.Assessment, limit: Int?) -> some View {

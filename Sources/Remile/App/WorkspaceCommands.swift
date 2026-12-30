@@ -11,8 +11,6 @@ struct WorkspaceActions {
     var findAllowsReplace = true
     var findAllowsSelection = true
     var complete: (() -> Void)? = nil
-    var nextTab: (() -> Void)? = nil
-    var previousTab: (() -> Void)? = nil
     var editorShortcuts: [RemileMenuCommand] = []
 }
 private struct WorkspaceActionsKey: FocusedValueKey { typealias Value = WorkspaceActions }
@@ -81,9 +79,6 @@ struct WorkspaceCommands: Commands {
             if let home { WorkspaceDestinationCommands(home: home) }
             if let home { Button("Shelter") { home.showWorkspace(.shelter) } }
             Divider()
-            Button("Next Source Tab") { actions?.nextTab?() }.keyboardShortcut(.tab, modifiers: .control).disabled(actions?.nextTab == nil)
-            Button("Previous Source Tab") { actions?.previousTab?() }.keyboardShortcut(.tab, modifiers: [.control, .shift]).disabled(actions?.previousTab == nil)
-            Divider()
             Button("Show or Hide Ask") { actions?.ask?() }.keyboardShortcut("a", modifiers: [.command, .shift]).disabled(actions?.ask == nil)
             Button("Reference Library") { actions?.references?() }.keyboardShortcut("r", modifiers: [.command, .shift]).disabled(actions?.references == nil)
             Divider()
@@ -109,6 +104,7 @@ private struct WorkspaceDestinationCommands: View {
     var body: some View {
         let shortcuts = WorkspaceShortcuts(encoded: savedShortcuts) ?? WorkspaceShortcuts()
         ForEach(WorkspaceDestination.allCases) { destination in
+            if destination == .reference { Button("Surf") { home.showWorkspace(.surf) } }
             if destination == .editor { Divider() }
             Button(destination.title) { activate(destination) }
                 .keyboardShortcut(shortcuts[destination].shortcut)

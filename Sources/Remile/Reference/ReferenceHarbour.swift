@@ -42,13 +42,15 @@ struct ReferenceHarbour: View {
     static let headerHeight: CGFloat = 44
 
     var body: some View {
-        let height = showsArtwork ? size.height : min(size.height, 64)
+        let minimum = max(120, size.width * 0.46 + RemileControl.workspaceBarHeight)
+        let illustrated = showsArtwork && size.height >= minimum
+        let height = illustrated ? size.height : min(size.height, 64)
         VStack(spacing: 0) {
             ReferenceSidebarDisclosure(title: "Harbour", expanded: $expanded, minimumHeight: Self.headerHeight)
                 .foregroundStyle(isDragging ? RemileStyle.accent : RemileStyle.ink)
                 .padding(.horizontal, ReferenceSidebarDisclosure.inset)
             if height >= 44 {
-                dropArea(height: height)
+                dropArea(height: height, illustrated: illustrated)
                     .frame(width: size.width, height: height)
                     .frame(maxWidth: .infinity)
                     .padding(.bottom, bottomInset)
@@ -60,21 +62,17 @@ struct ReferenceHarbour: View {
         }
     }
 
-    private func dropArea(height: CGFloat) -> some View {
+    private func dropArea(height: CGFloat, illustrated: Bool) -> some View {
         let targeted = dropTarget && canDrop
         let outline = RoundedRectangle(cornerRadius: theme.cardRadius)
         let border = targeted ? theme.accent : theme.secondaryInk.opacity(contrast == .increased ? 0.78 : 0.42)
-        let hasArtwork = showsArtwork && height >= 120
         let label = Text("Drop PDFs or BibTeX")
             .font(theme.controlFont)
             .foregroundStyle(targeted ? theme.ink : theme.secondaryInk)
             .multilineTextAlignment(.center).lineLimit(2).padding(.horizontal, 8)
         return VStack(spacing: 0) {
-            if hasArtwork {
-                let artworkWidth = max(0, size.width - 8)
-                let artworkHeight = height - 44
-                coast(width: artworkWidth, height: artworkHeight)
-                    .padding(4)
+            if illustrated {
+                coast(width: size.width, height: height - RemileControl.workspaceBarHeight)
                 WorkspaceRule(emphasized: true)
             }
             label.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -95,24 +93,27 @@ struct ReferenceHarbour: View {
         }
         .contentShape(outline)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Harbour. Drop PDFs or BibTeX into the selected library")
+        .accessibilityLabel("Drop PDFs or BibTeX into the selected library")
         .remileHelp("Add PDFs or BibTeX to the selected library. Exact PDF matches attach to an existing reference.")
         .onDrop(of: [UTType.fileURL.identifier], isTargeted: $dropTarget, perform: receive)
         .animation(reduceMotion ? nil : RemileMotion.feedback, value: targeted)
     }
 
     private func coast(width: CGFloat, height: CGFloat) -> some View {
-        let canFill = height >= width * 0.62
-        let mode: ContentMode = canFill ? .fill : .fit
+        // Frame the harbour entrance, keeping the tower and both piers visible in a short pane.
+        let side = max(width, height)
+        let crop = min(max(0, side * 0.47 - height / 2), side * 0.21)
         return Group {
             if theme == .pop, let image = RemileArtwork.image("cobalt-harbour", dark: scheme == .dark) {
-                Image(nsImage: image).resizable().aspectRatio(contentMode: mode)
+                Image(nsImage: image).resizable()
                     .overlay { CobaltBeaconLight(scene: .harbour, animates: expanded) }
             } else {
-                RetroCoastPicture(frame: .harbour).aspectRatio(1, contentMode: mode)
+                RetroCoastPicture(frame: .harbour)
             }
         }
-        .frame(width: width, height: height, alignment: canFill ? .topTrailing : .center)
+        .frame(width: side, height: side)
+        .offset(y: -crop)
+        .frame(width: width, height: height, alignment: .topTrailing)
         .clipped().accessibilityHidden(true).allowsHitTesting(false)
     }
 }

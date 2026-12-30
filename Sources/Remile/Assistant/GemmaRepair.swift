@@ -61,8 +61,34 @@ enum TeXRepairProvider: String, CaseIterable {
         saved = false
     }
 
-    func respond(_ evidence: String) async throws -> String {
+    func suggest(_ evidence: String, source: String, checkSource: @MainActor () throws -> Void) async throws -> (edit: ChatGPTEdit?, nextStep: String?) {
         guard !busy else { throw Failure("Gemma 4 is checking another error.") }
+        busy = true
+        defer { busy = false }
+        return try await Self.validatedSuggestion(source: source, checkSource: checkSource) { limit in
+            try await respond(evidence, limit: limit)
+        }
+    }
+
+    static func validatedSuggestion(source: String, checkSource: @MainActor () throws -> Void = {},
+                                    respond: (Int) async throws -> String) async throws -> (edit: ChatGPTEdit?, nextStep: String?) {
+        @MainActor func attempt() async throws -> (edit: ChatGPTEdit?, nextStep: String?) {
+            try Task.checkCancellation()
+            try checkSource()
+            let reply = try await respond(2048)
+            try Task.checkCancellation()
+            try checkSource()
+            guard let parsed = try? ChatGPTEdit.parseRepair(reply, source: source),
+                  parsed.edit != nil || parsed.nextStep != nil else {
+                throw IncompleteSuggestion(message: "Gemma 4 returned a suggestion that could not be applied.")
+            }
+            return parsed
+        }
+        do { return try await attempt() }
+        catch is IncompleteSuggestion { return try await attempt() }
+    }
+
+    private func respond(_ evidence: String, limit: Int) async throws -> String {
         if let quotaMessage { throw Failure(quotaMessage) }
         try NetworkAccess.requireOnline()
         let query = Self.keychainQuery.merging([kSecReturnData as String: true]) { _, new in new }
@@ -70,8 +96,6 @@ enum TeXRepairProvider: String, CaseIterable {
               let credentials = try? JSONDecoder().decode(Credentials.self, from: data) else {
             throw Failure("Connect Cloudflare Workers AI in AI settings.")
         }
-        busy = true
-        defer { busy = false }
         var request = URLRequest(url: URL(string: "https://api.cloudflare.com/client/v4/accounts/\(credentials.account)/ai/v1/chat/completions")!)
         request.httpMethod = "POST"
         request.setValue("Bearer " + credentials.token, forHTTPHeaderField: "Authorization")
@@ -82,7 +106,7 @@ enum TeXRepairProvider: String, CaseIterable {
                 ["role": "system", "content": AssistantPrompts.latexRepair],
                 ["role": "user", "content": evidence]
             ],
-            "max_completion_tokens": 1024,
+            "max_completion_tokens": limit,
             "temperature": 0.1
         ])
         let configuration = URLSessionConfiguration.ephemeral
@@ -122,9 +146,11 @@ enum TeXRepairProvider: String, CaseIterable {
         default: throw Failure("Cloudflare could not complete the request. Try again.")
         }
         if let tokens = response?.tokens { reportUsage(tokens) }
-        guard let choice = response?.choices?.first, choice.finishReason != "length",
-              let text = choice.message.content, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw Failure("Gemma 4 did not return a complete suggestion.")
+        if response?.choices?.first?.finishReason == "length" {
+            throw OutputLimit()
+        }
+        guard let text = response?.choices?.first?.message.content, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw IncompleteSuggestion(message: "Gemma 4 did not return a complete suggestion.")
         }
         return text
     }
@@ -171,6 +197,13 @@ enum TeXRepairProvider: String, CaseIterable {
         var hasDailyLimit: Bool { error?.code == "3036" || errors?.contains { $0.code == "3036" } == true }
     }
     struct QuotaExhausted: Error {}
+    struct OutputLimit: LocalizedError {
+        var errorDescription: String? { "Gemma 4 reached the output limit before finishing the suggestion." }
+    }
+    struct IncompleteSuggestion: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
     struct Failure: LocalizedError {
         let message: String
         var errorDescription: String? { message }

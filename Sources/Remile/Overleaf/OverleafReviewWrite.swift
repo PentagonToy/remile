@@ -163,6 +163,24 @@ import WebKit
         }
     }
 
+    static func writeAttachment(_ connection: OverleafConnection, entity: String, folder: String,
+                                name: String, bytes: Data?) async throws {
+        guard OverleafLiveSyncPreference.enabled, id(connection.projectID), id(entity), id(folder),
+              OverleafSourceFiles.validPath(name), !name.contains("/") else { throw OverleafSourceFiles.Failure.invalid }
+        let base = "/project/" + connection.projectID
+        try await withDashboard(connection.profileID) { writer in
+            if let bytes {
+                guard bytes.count <= OverleafSourceFiles.fileLimit else { throw OverleafSourceFiles.Failure.invalid }
+                let uploaded = try await writer.request(path: base + "/upload?folder_id=" + folder,
+                    method: "POST", body: ["fileBase64": bytes.base64EncodedString(), "name": name, "targetFolderId": folder],
+                    resultID: "entity_id")
+                guard let uploaded, id(uploaded) else { throw OverleafSourceFiles.Failure.uncertain }
+            } else {
+                try await writer.request(path: base + "/file/" + entity, method: "DELETE")
+            }
+        }
+    }
+
     nonisolated static func projectTrashRoute(_ projectID: String, trashed: Bool) throws -> (path: String, method: String) {
         guard id(projectID) else { throw OverleafGit.Failure("Invalid Overleaf project.") }
         return ("/project/" + projectID + "/trash", trashed ? "POST" : "DELETE")
@@ -232,14 +250,26 @@ import WebKit
     static let script = """
     const csrf = document.querySelector('meta[name="ol-csrfToken"]')?.content;
     if (!csrf) return {status: 401};
+    const headers = {'X-Csrf-Token': csrf, 'Accept': 'application/json'};
+    let body;
+    if (resultID === 'entity_id') {
+        const binary = atob(payload.fileBase64);
+        const bytes = Uint8Array.from(binary, byte => byte.charCodeAt(0));
+        body = new FormData();
+        body.append('name', payload.name);
+        body.append('targetFolderId', payload.targetFolderId);
+        body.append('qqfile', new Blob([bytes]), payload.name);
+    } else if (method !== 'DELETE') {
+        headers['Content-Type'] = 'application/json';
+        body = JSON.stringify(payload);
+    }
     const response = await fetch(path, {
-        method, credentials: 'same-origin', redirect: 'error', signal: AbortSignal.timeout(resultID === 'project_id' ? 300000 : 30000),
-        headers: {'X-Csrf-Token': csrf, 'Accept': 'application/json', 'Content-Type': 'application/json'},
-        body: method === 'DELETE' ? undefined : JSON.stringify(payload)
+        method, credentials: 'same-origin', redirect: 'error', signal: AbortSignal.timeout(resultID === 'project_id' || resultID === 'entity_id' ? 300000 : 30000),
+        headers, body
     });
     if (resultID && response.ok) {
         const result = await response.json();
-        return {status: result.redir ? 401 : response.status, projectID: result[resultID] ?? null};
+        return {status: result.redir ? 401 : result.success === false ? 422 : response.status, projectID: result[resultID] ?? null};
     }
     return {status: response.status};
     """

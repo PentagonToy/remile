@@ -1,0 +1,12 @@
+{
+  "info": {
+    "author": "easysymbols",
+    "version": 1
+  },
+  "symbols": [
+    {
+      "filename": "status-error.svg",
+      "idiom": "universal"
+    }
+  ]
+}

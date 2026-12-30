@@ -20,7 +20,12 @@ final class PDFImageDrag: NSObject, NSDraggingSource {
     private var candidate: Candidate?
     private var consumed = false
     var isPending: Bool { consumed }
-    init(view: PDFView) { self.view = view }
+    private let report: (String) -> Void
+
+    init(view: PDFView, report: @escaping (String) -> Void = { _ in }) {
+        self.view = view
+        self.report = report
+    }
     func cancel() { candidate = nil; consumed = false }
     func prepare(at location: CGPoint) -> Bool {
         cancel()
@@ -58,10 +63,7 @@ final class PDFImageDrag: NSObject, NSDraggingSource {
             item.setDraggingFrame(CGRect(x: location.x - offset.x, y: location.y - offset.y, width: size.width, height: size.height), contents: image)
             view.beginDraggingSession(with: [item], event: event, source: self).animatesToStartingPositionsOnCancelOrFail = AnimationPolicy.enabled()
         } catch {
-            if let window = view.window {
-                let alert = NSAlert(); alert.messageText = "Image could not be dragged"; alert.informativeText = error.localizedDescription
-                alert.beginSheetModal(for: window)
-            }
+            report(error.localizedDescription)
         }
         return true
     }

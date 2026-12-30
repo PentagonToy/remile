@@ -18,7 +18,7 @@ final class UIRegressionTests: XCTestCase {
         let home = HomeModel(index: LibraryIndex(location: root.appendingPathComponent("search.sqlite")),
                              overleaf: OverleafLibrary(directory: root.appendingPathComponent("Overleaf")))
         let destinations: [(String, HomeModel.Page, Bool)] = [
-            ("home", .home, false), ("search", .search, false), ("reference", .reference, false),
+            ("home", .home, false), ("search", .search, false), ("surf", .surf, false), ("reference", .reference, false),
             ("overleaf", .home, true), ("shelter", .shelter, false), ("extensions", .extensions, false),
         ]
         let rowHeight = RemileControl.workspaceBarHeight
@@ -115,13 +115,12 @@ final class UIRegressionTests: XCTestCase {
             ("SwiftUI sheet, alert, or tooltip", #"\.\s*(?:help|sheet|popover|alert|confirmationDialog|fullScreenCover)\s*[(\{]"#,
              ["App/RemileHelp.swift": 1]),
             ("AppKit alert or popover", #"\bNS(?:Alert|Popover)\s*\("#,
-             ["App/AppInstallation.swift": 2, "App/AppUpdates.swift": 1, "App/RemileApp.swift": 2,
-              "Documents/ReadingSession.swift": 3, "Home/HomeModel.swift": 1, "LaTeX/TeXProject.swift": 1,
-              "Markdown/MarkdownEditor.swift": 2, "PDF/PDFImageDrag.swift": 1]),
+             ["App/AppInstallation.swift": 2, "App/AppUpdates.swift": 1, "App/RemileApp.swift": 2]),
             ("AppKit tooltip", #"\.\s*(?:toolTip\s*=(?!=)|addToolTip\s*\()"#,
-             ["App/RemileHelp.swift": 3, "LaTeX/TeXFileTabSurface.swift": 2, "LaTeX/TeXFileTree.swift": 6,
+             ["App/RemileHelp.swift": 3, "LaTeX/TeXFileTree.swift": 6,
               "Markdown/EditorCompletion.swift": 4, "PDF/PDFSelectionActions.swift": 1, "PDF/PDFTabDragSurface.swift": 1]),
-            ("AppKit sheet", #"\.\s*begin(?:Critical)?Sheet\s*\("#, ["App/RemileSheet.swift": 1]),
+            // The shared host presents SwiftUI-managed and AppKit-owned sheets.
+            ("AppKit sheet", #"\.\s*begin(?:Critical)?Sheet\s*\("#, ["App/RemileSheet.swift": 2]),
         ]
         let checks = try rules.map { kind, pattern, allowances in
             (kind, try NSRegularExpression(pattern: pattern), allowances)

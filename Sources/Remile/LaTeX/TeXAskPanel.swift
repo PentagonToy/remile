@@ -40,7 +40,7 @@ struct TeXAskPanel: View {
                 HStack(spacing: 8) {
                     SymbolLabel("Overleaf feedback attached", systemImage: "checkmark").font(RemileType.caption)
                     Button { state.feedback = false } label: { SymbolIcon(systemName: "xmark") }
-                        .buttonStyle(.plain).remileHelp("Remove Overleaf feedback").accessibilityLabel("Remove Overleaf feedback")
+                        .buttonStyle(RemileCompactToolStyle()).remileHelp("Remove Overleaf feedback").accessibilityLabel("Remove Overleaf feedback")
                 }.foregroundStyle(RemileStyle.secondaryInk).padding(.top, 3)
             }
             if let message = state.message {

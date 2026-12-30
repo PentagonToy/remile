@@ -4,6 +4,7 @@ import Foundation
 enum ReferenceCitation {
     enum Format: String, CaseIterable { case latex, markdown }
     static func text(_ record: ReferenceRecord, format: Format) throws -> String {
+        guard record.citationKeyPending != true else { throw ReferenceFailure("Finish the reference metadata or set a citation key first.") }
         guard ReferenceBibTeX.validToken(record.citationKey) else { throw ReferenceFailure("Choose a valid citation key.") }
         return format == .latex ? "\\cite{\(record.citationKey)}" : "[@\(record.citationKey)]"
     }
@@ -17,7 +18,9 @@ enum ReferenceCitation {
             guard try ReferenceExport.bibtex([match]) == entry else { throw ReferenceFailure("This citation key already has different details. Existing entries were kept.") }
             return source
         }
-        let result = source + (source.isEmpty || source.hasSuffix("\n\n") ? "" : source.hasSuffix("\n") ? "\n" : "\n\n") + entry
+        let line = source.first(where: \.isNewline).map(String.init) ?? "\n"
+        let prefix = source.lastIndex(where: { !$0.isWhitespace }).map { String(source[...$0]) + line + line } ?? ""
+        let result = prefix + entry.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).joined(separator: line)
         guard result.utf8.count <= 4_000_000 else { throw ReferenceFailure("The bibliography is too large.") }
         return result
     }

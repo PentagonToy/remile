@@ -114,6 +114,66 @@ final class OverleafOnlineBarTests: XCTestCase {
             }
         }
     }
+    @MainActor func testLocalCopyErrorKeepsTheWideToolbarControlIconSized() async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try "Body".write(to: root.appendingPathComponent("main.tex"), atomically: true, encoding: .utf8)
+        let project = try TeXProject(root, historyEnabled: false, displayName: "Local copy")
+        let library = OverleafLibrary(directory: root.appendingPathComponent("Library"))
+        library.offlineMode = true
+        let connection = OverleafConnection(id: UUID(), projectID: String(repeating: "a", count: 24),
+                                            name: "Fixture", account: "Fixture", branch: "main")
+        let lease = try library.writerLease(connection)
+        defer { withExtendedLifetime(lease) {} }
+        let live = project.liveWorkspace
+        live.connectVisible(project: project, library: library, connection: connection)
+        defer { live.setVisible(false) }
+        await live.retry()
+        XCTAssertTrue(live.loadingLocalCopy)
+        XCTAssertNotNil(live.issue)
+
+        for theme in WorkspaceVisualTheme.allCases {
+            for dark in [false, true] {
+                let content = OverleafSyncControl(library: library, project: project, connection: connection, compact: false)
+                    .environment(\.workspaceVisualTheme, theme).environment(\.colorScheme, dark ? .dark : .light)
+                let host = NSHostingController(rootView: content)
+                host.view.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                let size = host.view.fittingSize
+                XCTAssertEqual(size.width, RemileControl.toolHit, accuracy: 1)
+                if let path = ProcessInfo.processInfo.environment["REMILE_OVERLEAF_BAR_CAPTURE"] {
+                    let view = host.view
+                    view.frame = CGRect(origin: .zero, size: size)
+                    view.layoutSubtreeIfNeeded()
+                    let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+                    view.cacheDisplay(in: view.bounds, to: bitmap)
+                    let appearance = dark ? "dark" : "light"
+                    let directory = URL(fileURLWithPath: path)
+                    let file = "overleaf-copy-error-\(theme.rawValue)-\(appearance).png"
+                    try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: directory.appendingPathComponent(file))
+
+                    let workspace = NSHostingController(rootView: TeXWorkspace(project: project, close: {}, title: "Overleaf",
+                        freeOverleaf: true, overleafConnection: connection, overleafLibrary: library)
+                        .environment(\.workspaceVisualTheme, theme).environment(\.colorScheme, dark ? .dark : .light))
+                    let canvas = workspace.view
+                    canvas.appearance = view.appearance
+                    canvas.frame = CGRect(x: 0, y: 0, width: 1200, height: 360)
+                    canvas.layoutSubtreeIfNeeded()
+                    let frame = canvas.bounds
+                    let image = try XCTUnwrap(canvas.bitmapImageRepForCachingDisplay(in: frame))
+                    canvas.cacheDisplay(in: frame, to: image)
+                    let pixels = try XCTUnwrap(image.cgImage)
+                    let toolbar = try XCTUnwrap(pixels.cropping(to: CGRect(
+                        x: 0, y: 0, width: pixels.width, height: Int(CGFloat(pixels.width) / frame.width * 50)
+                    )))
+                    try XCTUnwrap(NSBitmapImageRep(cgImage: toolbar).representation(using: .png, properties: [:]))
+                        .write(to: directory.appendingPathComponent("overleaf-toolbar-\(theme.rawValue)-\(appearance).png"))
+                }
+            }
+        }
+    }
+
     @MainActor func testReviewDecisionControlsAppearances() throws {
         _ = NSApplication.shared
         for dark in [false, true] {

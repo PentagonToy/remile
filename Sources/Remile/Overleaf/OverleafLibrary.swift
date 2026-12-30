@@ -36,7 +36,6 @@ import Network
     @Published private(set) var catalogue: [UUID: [OverleafWebClient.Project]] = [:]
     @Published private(set) var tags: [UUID: [OverleafWebClient.Tag]] = [:]
     @Published private(set) var unavailableTags = Set<UUID>()
-    @Published var importSize = CGSize(width: 986, height: 600)
     @Published var connectionNoticePresented = false
     private var pendingConnection: (() -> Void)?
     private var proceedAfterNotice = false
@@ -341,17 +340,15 @@ import Network
         proceedAfterNotice = false
         action?()
     }
-    func openLibrary(add: Bool = false, from window: NSWindow? = nil) {
+    func openLibrary(add: Bool = false) {
         requestConnection(allowOffline: !add && hasLocalProjects) { [weak self] in
-            self?.showLibrary(add: add, from: window)
+            guard let self else { return }
+            adding = add
+            presented = add
+            if !add { browsing = true }
+            error = nil
         }
     }
-    private func showLibrary(add: Bool, from window: NSWindow?) {
-        if add, let window = window ?? NSApp.keyWindow ?? NSApp.mainWindow {
-            let parent = window.sheetParent ?? window
-            importSize = OverleafImportSizing.fit(parent: parent.contentLayoutRect.size, screen: parent.screen?.visibleFrame.size ?? parent.frame.size)
-        }
-        adding = add; if add { presented = true } else { presented = false; browsing = true }; error = nil }
     @discardableResult func moveProject(_ id: UUID, before target: UUID?) -> Bool {
         moveProjects([id], before: target)
     }
@@ -648,6 +645,8 @@ import Network
         rememberTags(listed, profile: profile)
     }
 
+    static let unverifiedCopyMessage = "Sync is unverified. Review this copy before moving it to Trash."
+
     func localCopyIssue(_ project: OverleafConnection, hasCheckout: Bool, isOpen: (URL) -> Bool) -> String? {
         if isOpen(root(project)) { return "Close this project before freeing space." }
         if review?.connection.id == project.id || pendingFiles.contains(project.id) || liveOwned.contains(project.id) {
@@ -696,7 +695,7 @@ import Network
             throw OverleafGit.Failure("The local copy is no longer in this library.")
         }
         guard hasCheckout || allowUnverified else {
-            throw OverleafGit.Failure("Sync is unverified. Review this copy before moving it to Trash.")
+            throw OverleafGit.Failure(Self.unverifiedCopyMessage)
         }
         if warmProject?.root.path == path.path { await discardWarmProject() }
         let writer = try writerLease(project)

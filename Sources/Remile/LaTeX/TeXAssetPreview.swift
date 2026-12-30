@@ -121,20 +121,14 @@ struct TeXAssetPreview: View {
                         .accessibilityLabel("Open in TextEdit").remileHelp("Open in TextEdit")
                 }
             }.buttonStyle(RemileToolStyle()).frame(height: RemileControl.toolHit).padding(.horizontal, 10).background(RemileStyle.editorBar)
-            if state.loading { RemileProgress().frame(maxWidth: .infinity, maxHeight: .infinity) }
+            if state.loading { RemileProgress("Loading preview…", layout: .stacked).frame(maxWidth: .infinity, maxHeight: .infinity) }
             else if let document = state.document { TeXPDFPreview(document: document, zoom: zoom, controller: controller, jump: nil) }
             else if let text = state.text {
                 TeXPlainTextPreview(contents: text.contents)
                     .background(interfaceTheme.canvas)
             }
             else {
-                ContentUnavailableView {
-                    Label {
-                        Text("Preview unavailable")
-                    } icon: {
-                        SymbolIcon(systemName: "doc", slot: RemileSymbol.emptySlot, pointSize: RemileSymbol.emptySize)
-                    }
-                } description: { Text(state.error ?? "This file has no built-in preview.") }
+                RemileEmptyState("Preview unavailable", detail: state.error ?? "This file has no built-in preview.")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }

@@ -36,7 +36,7 @@ struct SearchMarkdownPreview: View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
                 SearchPreviewToolbar(location: hit.location, navigation: resultNavigation, zoom: zoom, textZoom: true) {
-                    Text(hit.name).font(RemileType.heading).lineLimit(2).remileHelp(hit.name)
+                    Text(hit.name).font(theme.panelHeadingFont).lineLimit(2).remileHelp(hit.name)
                 } action: {
                     Button("Open Markdown") { open(URL(fileURLWithPath: hit.path)) }
                         .buttonStyle(RemileActionStyle()).fixedSize()
@@ -52,7 +52,7 @@ struct SearchMarkdownPreview: View {
             }.padding(.horizontal, 14).padding(.vertical, 8).background(theme.toolbar)
             WorkspaceRule()
             if let html = model.html { SearchMarkdownCanvas(html: html, section: hit.page, query: query, dark: colorScheme == .dark, citation: citation, zoom: zoom, wide: zoom.wide) }
-            else if let error = model.error { RemileEmptyState(error, systemImage: "exclamationmark.triangle") }
+            else if let error = model.error { RemileEmptyState(error) }
             else { RemileProgress("Loading Markdown…", layout: .stacked).frame(maxWidth: .infinity, maxHeight: .infinity) }
         }.task(id: hit.path + revision.uuidString) { await model.load(path: hit.path) }
     }

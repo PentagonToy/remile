@@ -6,9 +6,9 @@ struct PreferencePage<Content: View>: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18, content: content)
-                .padding(.horizontal, 22)
-                .padding(.bottom, 20)
+            VStack(alignment: .leading, spacing: RemileControl.spacing * 2, content: content)
+                .padding(.horizontal, RemileControl.rowSpacing * 2)
+                .padding(.bottom, RemileControl.rowSpacing * 2)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .scrollBounceBehavior(.basedOnSize)
@@ -21,10 +21,16 @@ struct PreferencePage<Content: View>: View {
 
 private struct PreferenceValueStyle: LabeledContentStyle {
     func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: RemileControl.spacing) {
-            configuration.label
-            Spacer(minLength: RemileControl.spacing)
-            configuration.content
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: RemileControl.spacing) {
+                configuration.label.fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: RemileControl.spacing)
+                configuration.content.fixedSize(horizontal: true, vertical: false)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: RemileControl.spacing) {
+                configuration.label.fixedSize(horizontal: false, vertical: true)
+                configuration.content.frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
         .frame(minHeight: RemileControl.iconSlot)
     }
@@ -42,27 +48,29 @@ struct PreferenceSection<Content: View>: View {
     }
 
     var body: some View {
-        let retro = theme == .retro
-        return VStack(alignment: .leading, spacing: 0) {
+        let inset = theme == .pop || contrast == .increased ? RemileControl.rowSpacing : 0
+        VStack(alignment: .leading, spacing: 0) {
             if let title {
                 Text(title)
-                    .font(theme.controlFont.weight(retro ? .semibold : .bold))
+                    .font(theme.panelHeadingFont)
                     .accessibilityAddTraits(.isHeader)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, RemileControl.rowSpacing)
-                    .frame(height: 36)
-                    .background(theme.toolbar)
-                WorkspaceRule(emphasized: true)
+                    .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, inset)
+                    .background(theme == .pop ? theme.toolbar : theme.canvas)
+                WorkspaceRule(emphasized: theme == .pop)
+                    .frame(height: WorkspaceRule.emphasizedExtent)
             }
             VStack(alignment: .leading, spacing: RemileControl.rowSpacing, content: content)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(RemileControl.rowSpacing)
-                .background(theme.field)
+                .padding(.horizontal, inset)
+                .padding(.vertical, RemileControl.rowSpacing)
+                .background(theme == .pop ? theme.field : theme.canvas)
         }
-        .popFrame(!retro, radius: theme.cardRadius)
+        .popFrame(theme == .pop, radius: theme.cardRadius)
         .overlay {
-            if retro {
-                Rectangle().strokeBorder(RemileStyle.ink.opacity(contrast == .increased ? 0.55 : 0.28))
+            if theme == .retro && contrast == .increased {
+                Rectangle().strokeBorder(theme.ink.opacity(0.55))
                     .allowsHitTesting(false)
             }
         }

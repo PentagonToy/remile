@@ -25,13 +25,21 @@ if [[ -n "$sparkle_public_key" && ! "$sparkle_public_key" =~ '^[A-Za-z0-9+/]{43}
     print -u2 'Supply a base64 Sparkle public key.'
     exit 1
 fi
+python3 tools/catalog_artwork.py --check
 swift build --build-system native --scratch-path "$output_directory/swift-build" -c release --product Remile
 binary_directory="$(swift build --build-system native --scratch-path "$output_directory/swift-build" -c release --show-bin-path)"
 application="$output_directory/remile.app"
 mkdir -p "$application/Contents/MacOS" "$application/Contents/Resources"
+xcrun actool --compile "$application/Contents/Resources" --platform macosx --minimum-deployment-target 14.0 \
+    --output-format human-readable-text --warnings --notices design/RemileSymbols.xcassets
 mkdir -p "$application/Contents/Resources/Brand"
-artwork=(others/brand/{icons,banners,wordmarks,scenes}/*.svg others/symbols/{actions,documents,providers,reference}/*.svg)
+artwork=(others/brand/{icons,banners,wordmarks,scenes}/*.svg(N) others/symbols/{actions,documents,providers,reference}/*.svg(N))
 cp "${artwork[@]}" "$application/Contents/Resources/Brand/"
+mkdir -p "$application/Contents/Resources/RemileIcons"
+while IFS= read -r icon; do
+    [[ -z "$icon" ]] && continue
+    cp "design/icons/$icon.svg" "$application/Contents/Resources/RemileIcons/"
+done < design/icons/runtime.txt
 mkdir -p "$application/Contents/Resources/Templates/Help"
 cp others/templates/help/bubble.json "$application/Contents/Resources/Templates/Help/"
 mkdir -p "$application/Contents/Resources/Templates/Review"
@@ -107,6 +115,8 @@ cat > "$application/Contents/Info.plist" <<PLIST
 </dict></array>
 </dict></plist>
 PLIST
+unpaywall_contact="${REMILE_UNPAYWALL_CONTACT_EMAIL:-pentagontoy@gmail.com}"
+plutil -insert RemileUnpaywallContactEmail -string "$unpaywall_contact" "$application/Contents/Info.plist"
 if [[ -n "$sparkle_public_key" ]]; then
     plist="$application/Contents/Info.plist"
     plutil -insert SUFeedURL -string 'https://github.com/PentagonToy/remile/releases/latest/download/appcast.xml' "$plist"

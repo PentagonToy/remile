@@ -49,7 +49,7 @@ struct StorageSetup: View {
                     .font(RemileType.caption).foregroundStyle(RemileStyle.secondaryInk)
             }
         }
-        .font(RemileType.control).padding(24).frame(width: 472)
+        .font(RemileType.control).padding(24).remileDialogSize(.form)
         .background(RemileStyle.surface).presentationBackground(RemileStyle.surface)
         .interactiveDismissDisabled(preparing)
     }

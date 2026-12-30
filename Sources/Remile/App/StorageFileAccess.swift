@@ -2,6 +2,19 @@ import Foundation
 
 enum StorageFileAccess {
     static let readOnlyPreference = "storage.readOnlyReference"
+
+    static func folderBookmark(_ folder: URL) throws -> Data {
+        do { return try folder.bookmarkData(options: [.withSecurityScope], includingResourceValuesForKeys: nil, relativeTo: nil) }
+        catch { return try folder.bookmarkData(options: [.minimalBookmark], includingResourceValuesForKeys: nil, relativeTo: nil) }
+    }
+
+    static func resolveFolderBookmark(_ data: Data) -> URL? {
+        guard !data.isEmpty else { return nil }
+        var stale = false
+        return (try? URL(resolvingBookmarkData: data, options: [.withSecurityScope, .withoutUI], bookmarkDataIsStale: &stale))
+            ?? (try? URL(resolvingBookmarkData: data, options: [.withoutUI], bookmarkDataIsStale: &stale))
+    }
+
     static func requireWritable(_ file: URL, defaults: UserDefaults = .standard) throws {
         guard let path = defaults.string(forKey: readOnlyPreference), path.hasPrefix("/") else { return }
         let root = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path

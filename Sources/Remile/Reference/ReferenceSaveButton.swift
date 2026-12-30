@@ -5,11 +5,6 @@ struct ReferenceSaveButton: View {
     let source: URL
     let fingerprint: String?
     var passage: AssistantCitation?
-    var citationDestination: CitationDestination?
-    struct CitationDestination {
-        let title: String
-        let open: (ReferenceRecord) -> Void
-    }
 
     @StateObject private var state = State()
     @AppStorage("reference.collect.library") private var remembered = ReferenceLibrary.primaryID.uuidString
@@ -23,7 +18,6 @@ struct ReferenceSaveButton: View {
         @Published var passages: [ReferencePassage] = []
         @Published var message: String?
         @Published var passageFailed = false
-        var toCite: ReferenceRecord?
     }
 
     private var passageToSave: AssistantCitation? {
@@ -37,28 +31,29 @@ struct ReferenceSaveButton: View {
     private var complete: Bool { state.record != nil && passageToSave == nil }
 
     var body: some View {
-        Button(action: activate) {
+        Button { state.presented = true } label: {
             Label {
                 Text(actionTitle)
             } icon: {
-                if complete { SymbolIcon(systemName: "checkmark") }
+                if state.busy {
+                    RemileProgress().controlSize(.small)
+                        .frame(width: RemileControl.iconSlot, height: RemileControl.iconSlot)
+                }
+                else if complete { SymbolIcon(systemName: "checkmark") }
                 else { ActionArtwork(.saveReference) }
             }
         }
         .fixedSize().buttonStyle(RemileActionStyle(emphasis: passage == nil ? .standard : .primary))
-        .disabled(!state.lookedUp || state.busy || (complete && citationDestination == nil))
+        .disabled(!state.lookedUp || state.busy || complete)
         .remileHelp(actionTitle)
         .task(id: fingerprint) { await lookup() }
         .onChange(of: passage?.id) { state.message = nil; state.passageFailed = false }
-        .remileSheet(isPresented: $state.presented, onDismiss: citeSavedReference) {
+        .remileSheet(isPresented: $state.presented) {
             ReferenceSavePanel(filename: source.lastPathComponent, passage: passageToSave,
-                               project: citationDestination?.title, libraries: state.libraries,
+                               libraries: state.libraries,
                                library: $state.library, existingReference: state.record != nil,
                                busy: state.busy, message: state.message, cancel: { state.presented = false },
-                               save: { save(cite: false) },
-                               saveAndCite: citationDestination == nil ? nil : { save(cite: true) },
-                               citeWithoutPassage: state.passageFailed && state.record != nil && citationDestination != nil
-                               ? { save(cite: true, skipPassage: true) } : nil)
+                               save: save)
                 .interactiveDismissDisabled(state.busy)
                 .task {
                     guard state.record == nil else { return }
@@ -72,9 +67,9 @@ struct ReferenceSaveButton: View {
     }
 
     private var actionTitle: String {
-        if complete { return citationDestination == nil ? "Saved" : "Cite reference…" }
-        if state.record != nil { return citationDestination == nil ? "Save passage…" : "Save passage and cite…" }
-        return citationDestination == nil ? "Save reference…" : "Save and cite…"
+        if state.busy { return "Saving…" }
+        if complete { return "Saved" }
+        return state.record == nil ? "Save reference" : "Save passage"
     }
 
     private func lookup() async {
@@ -95,47 +90,38 @@ struct ReferenceSaveButton: View {
         state.lookedUp = true
     }
 
-    private func activate() {
-        if complete && citationDestination != nil { save(cite: true) }
-        else { state.presented = true }
-    }
-
-    private func citeSavedReference() {
-        guard let record = state.toCite else { return }
-        state.toCite = nil
-        citationDestination?.open(record)
-    }
-
-    private func save(cite: Bool, skipPassage: Bool = false) {
+    private func save() {
         guard !state.busy else { return }
         state.busy = true
+        state.presented = false
         state.message = nil
         state.passageFailed = false
-        let selectedPassage = skipPassage ? nil : passageToSave
+        let selectedPassage = passageToSave
         let existing = state.record
         let library = state.library
         let source = source
         let fingerprint = fingerprint
+        let repository = ReferenceRepository(root: StoragePaths.reference())
         Task {
             defer { state.busy = false }
             do {
                 let record = try await Task.detached(priority: .userInitiated) {
                     if let existing, let fingerprint {
-                        let active = try ReferenceEvidence.active(ReferenceRepository())
+                        let active = try ReferenceEvidence.active(repository)
                         guard let record = active.first(where: { $0.id == existing.id }),
                               record.attachments.contains(where: { $0.sha256 == fingerprint }) else {
                             throw ReferenceFailure("The saved reference changed. Choose where to save this PDF.")
                         }
                         return record
                     }
-                    return try await ReferenceCollect.saveWithMetadata(source, library: library)
+                    return try ReferenceCollect.saveAndQueueMetadata(source, library: library, repository: repository)
                 }.value
                 state.record = record
                 remembered = record.collectionID?.uuidString ?? record.library.uuidString
                 if let selectedPassage {
                     do {
                         let saved = try await Task.detached(priority: .utility) {
-                            try ReferenceCollect.savePassage(selectedPassage, source: source, record: record)
+                            try ReferenceCollect.savePassage(selectedPassage, source: source, record: record, repository: repository)
                         }.value
                         if !state.passages.contains(where: { $0.id == saved.id }) { state.passages.append(saved) }
                     } catch {
@@ -143,11 +129,6 @@ struct ReferenceSaveButton: View {
                         throw error
                     }
                 }
-                if cite {
-                    if state.presented { state.toCite = record }
-                    else { citationDestination?.open(record) }
-                }
-                state.presented = false
             } catch {
                 if existing != nil, !state.passageFailed {
                     state.record = nil

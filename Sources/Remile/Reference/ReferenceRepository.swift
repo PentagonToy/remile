@@ -397,12 +397,28 @@ struct ReferenceRepository: Sendable {
         }
         records.removeAll { discarded.contains($0.id) }
     }
+    func finishCitationLookups(_ ids: Set<UUID>) throws -> [ReferenceRecord] {
+        guard !ids.isEmpty else { return [] }
+        return try catalogueTransaction { catalogue in
+            var finished: [ReferenceRecord] = []
+            for index in catalogue.records.indices where ids.contains(catalogue.records[index].id)
+                && catalogue.records[index].citationKeyPending == true {
+                catalogue.records[index].citationKeyPending = nil
+                catalogue.records[index].revision = UUID()
+                finished.append(catalogue.records[index])
+            }
+            return finished
+        }
+    }
+
     @discardableResult func applyCleanup(_ changes: [ReferenceCleanup.Change], skipChanged: Bool = false) throws -> [ReferenceRecord] {
         try catalogueTransaction { catalogue in
             let libraries = catalogue.libraries ?? [.primary]
             let active = Set(libraries.lazy.filter { $0.trashed == nil }.map(\.id))
             let indices = Dictionary(uniqueKeysWithValues: catalogue.records.indices.map { (catalogue.records[$0].id, $0) })
-            var applied: [ReferenceRecord] = []
+            var applied: [Int] = []
+            var reserved: [UUID: Set<String>] = [:]
+            var mappings: [UUID: [String: String]] = [:]
             for change in changes {
                 guard let index = indices[change.id], catalogue.records[index].revision == change.before.revision,
                       catalogue.records[index].trashed == nil else {
@@ -415,18 +431,39 @@ struct ReferenceRepository: Sendable {
                     throw InactiveLibrary()
                 }
                 catalogue.records[index].fields = change.after.fields; catalogue.records[index].type = change.after.type
-                if change.after.fields["pii"] == nil, catalogue.records[index].remarkable?.generatedKey == change.before.key, catalogue.records[index].citationKeyLocked != true,
+                catalogue.records[index].reviewPDFImport = change.after.reviewPDFImport
+                catalogue.records[index].citationKeyPending = change.after.citationKeyPending
+                let rule = citationKeyRule
+                let desired: String?
+                let updatesRemarkableKey = change.after.fields["pii"] == nil
+                    && record.remarkable?.generatedKey == record.key && record.citationKeyLocked != true
+                if updatesRemarkableKey,
                     ReferenceKind.classify(catalogue.records[index]) != .note, !catalogue.records[index].contributors.isEmpty, !catalogue.records[index].year.isEmpty {
-                    let desired = (keyRule ?? .current).key(for: catalogue.records[index])
-                    let library = catalogue.records[index].library
-                    let key = uniqueKey(desired, in: catalogue.records.filter { $0.id != change.id && $0.library == library })
+                    desired = rule.key(for: catalogue.records[index])
+                } else {
+                    desired = change.after.key != record.key ? rule.provisionalReplacement(for: catalogue.records[index]) : nil
+                }
+                if let desired {
+                    let library = record.library
+                    if reserved[library] == nil {
+                        reserved[library] = Set(catalogue.records.lazy.filter { $0.library == library }.map { $0.citationKey.lowercased() })
+                    }
+                    reserved[library]?.remove(record.citationKey.lowercased())
+                    let key = reserveKey(desired, keys: &reserved[library, default: []])
+                    reserved[library]?.insert(record.citationKey.lowercased())
                     catalogue.records[index].key = key
-                    catalogue.records[index].remarkable?.generatedKey = key
+                    catalogue.records[index].citationKeyPending = nil
+                    if updatesRemarkableKey { catalogue.records[index].remarkable?.generatedKey = key }
+                    if key != record.citationKey { mappings[library, default: [:]][record.citationKey] = key }
                 }
                 catalogue.records[index].revision = UUID(); catalogue.records[index].modified = Date()
-                applied.append(catalogue.records[index])
+                applied.append(index)
             }
-            return applied
+            for (library, mapping) in mappings {
+                let related = catalogue.records.indices.filter { catalogue.records[$0].library == library && catalogue.records[$0].trashed == nil }
+                try rewriteRelations(&catalogue.records, indices: related, mapping: mapping)
+            }
+            return applied.map { catalogue.records[$0] }
         }
     }
     func refreshAttachment(_ id: UUID) throws {
@@ -484,6 +521,10 @@ struct ReferenceRepository: Sendable {
                 record.key = record.key.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !record.key.isEmpty, ReferenceBibTeX.validToken(record.key) else { throw ReferenceFailure("Enter a valid citation key.") }
                 guard !records.contains(where: { $0.id != record.id && $0.library == record.library && $0.citationKey.lowercased() == record.key.lowercased() }) else { throw ReferenceFailure("This citation key is already in use.") }
+                if record.key != records[index].key {
+                    record.citationKeyManuallySet = true
+                    record.citationKeyPending = nil
+                }
             } else { record.key = records[index].key }
             record.revision = UUID(); record.modified = Date()
             records[index] = record; return record
@@ -496,6 +537,7 @@ struct ReferenceRepository: Sendable {
             guard indices.count == expected.count, indices.allSatisfy({ records[$0].trashed == nil && records[$0].revision == expected[records[$0].id] }) else { throw ReferenceFailure("The references changed. Select them again before saving.") }
             for index in indices where (records[index].citationKeyLocked == true) != locked {
                 records[index].citationKeyLocked = locked; records[index].revision = UUID(); records[index].modified = Date()
+                if locked { records[index].citationKeyPending = nil }
             }
         }
     }
@@ -504,7 +546,7 @@ struct ReferenceRepository: Sendable {
         return try transaction { records in
             guard var copy = records.first(where: { $0.id == id && $0.trashed == nil }) else { throw ReferenceFailure("The reference is unavailable.") }
             copy.id = UUID(); copy.revision = UUID(); if let target { copy.libraryID = target.parentID ?? target.id; copy.collectionID = target.parentID == nil ? nil : target.id }; copy.key = uniqueKey((keyRule ?? .current).key(for: copy), in: records.filter { $0.library == copy.library })
-            copy.created = Date(); copy.modified = Date(); records.append(copy); return copy
+            copy.created = Date(); copy.modified = Date(); copy.reviewPDFImport = nil; records.append(copy); return copy
         }
     }
     func move(_ id: UUID, to collectionID: UUID?) throws {
@@ -541,7 +583,15 @@ struct ReferenceRepository: Sendable {
                     desired = RemarkableCitationKey.note(title: source.title, created: source.created ?? records[index].created)
                 } else { desired = rule.key(for: records[index]) }
                 let key = reserveKey(desired, keys: &reserved[library, default: []])
-                if key != records[index].key { mappings[library, default: [:]][records[index].key] = key; records[index].key = key; records[index].revision = UUID(); records[index].modified = Date(); changed += 1 }
+                if key != records[index].key {
+                    mappings[library, default: [:]][records[index].key] = key
+                    records[index].key = key
+                    if rule.provisionalReplacement(for: records[index]) == nil,
+                       !records[index].contributors.isEmpty, !records[index].year.isEmpty {
+                        records[index].citationKeyPending = nil
+                    }
+                    records[index].revision = UUID(); records[index].modified = Date(); changed += 1
+                }
             }
             for (library, mapping) in mappings { try rewriteRelations(&records, indices: records.indices.filter { records[$0].trashed == nil && records[$0].library == library }, mapping: mapping) }
             return changed
@@ -555,6 +605,7 @@ struct ReferenceRepository: Sendable {
 
     struct ImportResult: Sendable {
         var records: [ReferenceRecord] = []
+        var pdfMetadata: [UUID: ReferencePDFMetadata.Extraction] = [:]
         var added = 0
         var attached = 0
         var alreadyAttached = 0
@@ -568,7 +619,7 @@ struct ReferenceRepository: Sendable {
         }
     }
 
-    func importWithResult(_ urls: [URL], attachingTo target: UUID? = nil, expected: UUID? = nil, libraryID: UUID = ReferenceLibrary.primaryID, matchingExisting: Bool = false, rejectAmbiguous: Bool = false, recognisedPDFs: [URL: ReferenceRecognition.PreparedPDF] = [:], onProgress: (Int) -> Void = { _ in }) throws -> ImportResult {
+    func importWithResult(_ urls: [URL], attachingTo target: UUID? = nil, expected: UUID? = nil, libraryID: UUID = ReferenceLibrary.primaryID, matchingExisting: Bool = false, rejectAmbiguous: Bool = false, recognisedPDFs: [URL: ReferenceRecognition.PreparedPDF] = [:], deferCitationKeys: Bool = false, reviewPDFImports: Bool = false, onProgress: (Int) -> Void = { _ in }) throws -> ImportResult {
         guard !urls.isEmpty, urls.count <= 100, urls.allSatisfy(\.isFileURL) else { throw ReferenceFailure("Choose up to 100 PDF or BibTeX files.") }
         let destinationLibrary = try destination(libraryID)
         var created: [URL] = []
@@ -580,6 +631,8 @@ struct ReferenceRepository: Sendable {
                 }
                 var result = ImportResult(), total = 0
                 var filesByHash: [String: [ReferenceAttachment]]?
+                var renamedKeys: [String: String] = [:]
+                let rule = citationKeyRule
                 let library = destinationLibrary.parentID ?? destinationLibrary.id
                 let collection = destinationLibrary.parentID.map { _ in destinationLibrary.id }
                 var reservedKeys: Set<String> = target == nil
@@ -624,13 +677,17 @@ struct ReferenceRepository: Sendable {
                             let digest = SourceDigest.hex(try SourceDigest.cancellableSHA256(data))
                             let prepared = recognisedPDFs[url].flatMap { $0.digest == digest ? $0.draft : nil }
                             let draft: ReferenceRecord?
+                            var extraction: ReferencePDFMetadata.Extraction?
                             if canReuse, data.count <= ReferenceRecognition.maxReusablePDFBytes, let prepared {
                                 draft = prepared
                             } else {
                                 guard let pdf = PDFDocument(data: data), !pdf.isLocked, pdf.pageCount > 0 else {
                                     throw ReferenceFailure("Choose an unlocked, readable PDF.")
                                 }
-                                draft = target == nil ? prepared ?? ReferencePDFMetadata.extract(pdf, fallback: url.deletingPathExtension().lastPathComponent).draft : nil
+                                if target == nil, prepared == nil {
+                                    extraction = ReferencePDFMetadata.extract(pdf, fallback: url.deletingPathExtension().lastPathComponent)
+                                }
+                                draft = target == nil ? prepared ?? extraction?.draft : nil
                             }
                             if filesByHash == nil {
                                 filesByHash = Dictionary(grouping: records.flatMap(\.attachments) + (garbage ?? []), by: \.sha256)
@@ -663,21 +720,38 @@ struct ReferenceRepository: Sendable {
                                         (candidate.attachments.contains { $0.sha256 == attachment.sha256 } ||
                                          (!doi.isEmpty && ReferenceDuplicates.normaliseDOI(candidate.fields["doi"] ?? "") == doi))
                                 } : []
-                                if rejectAmbiguous, matches.count > 1 { throw ReferenceFailure("Several references match. Resolve them in Reference first.") }
+                                if rejectAmbiguous, !reviewPDFImports, matches.count > 1 { throw ReferenceFailure("Several references match. Resolve them in Reference first.") }
                                 if matchingExisting, matches.count == 1, let index = matches.first {
                                     attached = attach(attachment, to: &records[index])
                                     if ReferenceKind.classify(draft) != .manual {
                                         for (key, value) in fields where records[index].fields[key]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false { records[index].fields[key] = value }
                                     }
+                                    if let desired = rule.provisionalReplacement(for: records[index]) {
+                                        let key = reserveKey(desired, keys: &reservedKeys)
+                                        renamedKeys[records[index].citationKey] = key
+                                        records[index].key = key
+                                        records[index].citationKeyPending = nil
+                                    }
                                     records[index].revision = UUID(); records[index].modified = Date(); result.records.append(records[index])
+                                    if records[index].attachments.map(\.id) == [attachment.id] {
+                                        result.pdfMetadata[records[index].id] = extraction
+                                    }
                                 } else {
                                     var record = ReferenceRecord(type: draft.type, fields: fields)
                                     record.libraryID = library
                                     record.collectionID = collection
                                     record.attachments = [attachment]
-                                    record.key = reserveKey((keyRule ?? .current).key(for: record), keys: &reservedKeys)
+                                    record.reviewPDFImport = reviewPDFImports ? true : nil
+                                    record.key = reserveKey(rule.key(for: record), keys: &reservedKeys)
+                                    let keyParts = record.key.split(separator: "_", maxSplits: 2)
+                                    if deferCitationKeys, keyParts.count >= 2, keyParts[0] == "Reference" || keyParts[1] == "nd",
+                                       record.contributors.isEmpty || record.year.isEmpty || ReferencePDFMetadata.unreliableAuthor(record.authors, title: record.title),
+                                       ReferenceRecognition.importedEligible(record) {
+                                        record.citationKeyPending = true
+                                    }
                                     records.append(record)
                                     result.records.append(record)
+                                    result.pdfMetadata[record.id] = extraction
                                     result.added += 1
                                     attached = true
                                 }
@@ -695,6 +769,12 @@ struct ReferenceRepository: Sendable {
                     onProgress(offset + 1)
                 }
                 if let target, let record = records.first(where: { $0.id == target }) { result.records = [record] }
+                if !renamedKeys.isEmpty {
+                    let related = records.indices.filter { records[$0].library == library && records[$0].trashed == nil }
+                    try rewriteRelations(&records, indices: related, mapping: renamedKeys)
+                    let current = Dictionary(uniqueKeysWithValues: related.map { (records[$0].id, records[$0]) })
+                    result.records = result.records.map { current[$0.id] ?? $0 }
+                }
                 return result
             }
         } catch {
@@ -715,7 +795,7 @@ struct ReferenceRepository: Sendable {
                 }
                 record.libraryID = destination.parentID ?? destination.id; record.collectionID = destination.parentID == nil ? nil : destination.id
                 if let bytes = pdf {
-                    guard bytes.count <= 25 * 1024 * 1024, let document = PDFDocument(data: bytes), !document.isLocked, document.pageCount > 0 else { throw ReferenceFailure("Choose a readable PDF smaller than 25 MB.") }
+                    guard bytes.count <= ReferencePaperLookup.pdfLimit, let document = PDFDocument(data: bytes), !document.isLocked, document.pageCount > 0 else { throw ReferenceFailure("Choose a readable PDF smaller than 50 MB.") }
                     let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
                     if target != nil, let existing = record.attachments.first(where: { $0.sha256 == hash }), (try? Data(contentsOf: attachmentURL(existing), options: .mappedIfSafe)) == bytes { return record }
                     var attachment = ReferenceAttachment(name: String(record.displayTitle.prefix(100)) + ".pdf", sha256: hash, bytes: bytes.count)

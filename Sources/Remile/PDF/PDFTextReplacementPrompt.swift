@@ -51,7 +51,7 @@ struct PDFTextReplacementPrompt: View {
                     .keyboardShortcut(.cancelAction)
             }
         }
-        .padding(18).frame(width: min(390, max(1, width - 32)))
+        .padding(18).frame(width: RemileDialogSize.form.width(in: width))
         .font(theme.controlFont).foregroundStyle(theme.ink).tint(theme.accent)
         .buttonStyle(RemileActionStyle())
     }
@@ -59,7 +59,7 @@ struct PDFTextReplacementPrompt: View {
     private func form(_ prepared: PDFSession.PreparedTextEdit) -> some View {
         let action = work != nil ? "Applying…" : replacement.isEmpty ? "Remove Text" : "Replace"
         return RemilePrompt(title: "Replace Text", actionTitle: action,
-                            availableWidth: width, destructive: replacement.isEmpty, canConfirm: work == nil && replacement != context.text,
+                            availableWidth: width, size: .form, destructive: replacement.isEmpty, canConfirm: work == nil && replacement != context.text,
                             cancel: close, confirm: { apply(prepared) }) {
             TextField("Replacement text", text: $replacement)
                 .modifier(PreferenceFieldStyle(focused: focused))

@@ -26,6 +26,10 @@ final class RemileSheetTests: XCTestCase {
             let narrow = promptSize(width: 240)
             XCTAssertEqual(narrow.width, 208, accuracy: 1)
             XCTAssertEqual(narrow.height - regular.height, RemileControl.height + RemileControl.spacing, accuracy: 1)
+            let sheetPrompt = RemilePrompt(title: "Confirm", actionTitle: "Discard Changes", cancel: {}, confirm: {}) {
+                EmptyView()
+            }.environment(\.remileDialogViewport, CGSize(width: 240, height: 300))
+            XCTAssertEqual(NSHostingController(rootView: sheetPrompt).view.fittingSize.width, 208, accuracy: 1)
         }
     }
 
@@ -53,6 +57,49 @@ final class RemileSheetTests: XCTestCase {
                                             discard: "Discard Draft", cancel: "Keep Editing")
         XCTAssertEqual(choice, .cancel)
         XCTAssertNil(app.modalWindow)
+    }
+
+    @MainActor func testWorkspaceConfirmationCancelsThroughTheSharedPanel() {
+        let app = NSApplication.shared
+        let close = Timer(timeInterval: 0.1, repeats: false) { _ in
+            MainActor.assumeIsolated {
+                guard let panel = app.modalWindow else { XCTFail("Missing confirmation"); app.abortModal(); return }
+                XCTAssertFalse(panel.styleMask.contains(.titled))
+                XCTAssertEqual(panel.title, "Move to Trash?")
+                panel.performClose(nil)
+            }
+        }
+        let timeout = Timer(timeInterval: 2, repeats: false) { _ in
+            MainActor.assumeIsolated { XCTFail("Confirmation did not close"); app.abortModal() }
+        }
+        RunLoop.main.add(close, forMode: .modalPanel)
+        RunLoop.main.add(timeout, forMode: .modalPanel)
+        defer { close.invalidate(); timeout.invalidate() }
+
+        XCTAssertFalse(RemilePrompt.confirm("Move to Trash?", action: "Move to Trash",
+                                            message: "Also removed from Overleaf once synced.", destructive: true))
+        XCTAssertNil(app.modalWindow)
+    }
+
+    @MainActor func testAppKitPromptUsesADocumentSheetAndDismissesIndependently() async throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 420),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+
+        RemileDialogPanel.present(title: "Save equation template", in: window) { close in
+            RemilePrompt(title: "Save equation template", actionTitle: "Save", size: .form,
+                         cancel: close, confirm: close) {
+                TextField("Template name", text: .constant(""))
+            }
+        }
+        try await waitFor { window.attachedSheet != nil }
+        let sheet = try XCTUnwrap(window.attachedSheet)
+        XCTAssertFalse(sheet.styleMask.contains(.titled))
+        XCTAssertEqual(sheet.title, "Save equation template")
+        XCTAssertNil(NSApplication.shared.modalWindow)
+        sheet.performClose(nil)
+        try await waitFor { window.attachedSheet == nil }
     }
 
     @MainActor func testBorderlessSheetRestoresItsParentAfterNestedDismissal() async throws {

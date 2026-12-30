@@ -19,6 +19,14 @@ enum TeXCache {
         guard owned else { return }
         cleanup.async { try? FileManager.default.removeItem(at: url) }
     }
+    static func discardImmediately(_ url: URL) throws {
+        lock.lock(); let owned = active.contains(url); lock.unlock()
+        guard owned else { return }
+        if FileManager.default.fileExists(atPath: url.path) {
+            try FileManager.default.removeItem(at: url)
+        }
+        lock.lock(); active.remove(url); lock.unlock()
+    }
     static func prune(at root: URL = root, now: Date = Date(), budget: Int = budgetBytes) {
         let manager = FileManager.default
         var entries: [(url: URL, date: Date, bytes: Int)] = []

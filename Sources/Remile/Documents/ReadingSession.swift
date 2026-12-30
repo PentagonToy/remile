@@ -235,7 +235,7 @@ final class ReadingSession: ObservableObject {
         if case .pdf = document.content {
             pdfSaveFailure = .init(message: error.localizedDescription, offersCopy: offersCopy)
         } else {
-            NSAlert(error: error).runModal()
+            RemileNotice.run("Could not save document", message: error.localizedDescription)
         }
     }
 
@@ -282,7 +282,7 @@ final class ReadingSession: ObservableObject {
             let panel = NSSavePanel(); panel.nameFieldStringValue = "Untitled.md"; panel.allowedContentTypes = [.remileMarkdown]
             guard panel.runModal() == .OK, let destination = panel.url else { return false }
             do { let data = bytes; try data.write(to: destination, options: .atomic); original = data; self.url = destination; isUntitled = false; saveEditMarks(at: destination); NSDocumentController.shared.noteNewRecentDocumentURL(destination); return true }
-            catch { NSAlert(error: error).runModal(); return false }
+            catch { RemileNotice.run("Could not save document", message: error.localizedDescription); return false }
         }
         do {
             try writeCurrentDocument(to: url)
@@ -292,7 +292,8 @@ final class ReadingSession: ObservableObject {
             if case .pdf = document.content {
                 pdfChangedOutside = true; pdfSaveFailure = nil
             } else {
-                NSAlert(error: NSError(domain: "Remile", code: 1, userInfo: [NSLocalizedDescriptionKey: "This file changed in another app. Keep this window open and save a copy before replacing it."])).runModal()
+                RemileNotice.run("File changed in another app",
+                                 message: "Keep this window open and save a copy before replacing this file.")
             }
             return false
         } catch { reportSaveFailure(error, offersCopy: true); return false }
@@ -655,6 +656,8 @@ private struct WorkspaceVisibility: ViewModifier {
 
     func body(content: Content) -> some View {
         content.opacity(visible ? 1 : 0).allowsHitTesting(visible)
+            .disabled(!visible)
+            .accessibilityElement(children: .contain)
             .accessibilityHidden(!visible).environment(\.workspaceForeground, visible)
     }
 }

@@ -191,7 +191,7 @@ struct ConvertWorkspace: View {
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
             footer
-        }.frame(width: 940, height: 600)
+        }.remileDialogSize(.workbench, height: 600)
             .background(RemileStyle.background).modifier(ReaderAppearanceModifier())
             .dropDestination(for: URL.self) { urls, _ in
                 guard !model.busy && !model.saving else { return false }
@@ -256,7 +256,7 @@ struct ConvertWorkspace: View {
                     .lineLimit(1).truncationMode(.middle)
                 if let message = item.message { Text(message).font(RemileType.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                 if let output = item.output { ConversionPreview(url: output).id(output).frame(maxWidth: .infinity, maxHeight: .infinity) }
-                else { RemileEmptyState("This file needs attention", systemImage: "exclamationmark.triangle").frame(maxWidth: .infinity, maxHeight: .infinity) }
+                else { RemileEmptyState("This file needs attention").frame(maxWidth: .infinity, maxHeight: .infinity) }
             } else {
                 Text(model.busy ? "Preparing preview…" : "PDF preview")
                     .font(RemileType.callout).foregroundStyle(RemileStyle.secondaryInk)
@@ -266,27 +266,8 @@ struct ConvertWorkspace: View {
     }
 
     private var outputButtons: some View {
-        HStack(spacing: 0) {
-            ForEach(ConversionModel.Output.allCases, id: \.self) { output in
-                let selected = model.output == output
-                let help = output == .combined ? "Combine into one PDF" : "Create a PDF for each file"
-                Button { model.output = output } label: {
-                    SymbolIcon(systemName: output == .combined ? "doc" : "doc.on.doc")
-                        .foregroundStyle(selected ? RemileStyle.accent : RemileStyle.secondaryInk)
-                        .frame(width: RemileControl.toolHit, height: RemileControl.toolHit)
-                        .background(selected ? RemileStyle.accent.opacity(0.17) : .clear,
-                                    in: RoundedRectangle(cornerRadius: RemileRadius.control))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(output.rawValue)
-                .accessibilityAddTraits(selected ? .isSelected : [])
-                .remileHelp(help)
-            }
-        }
-        .background(RemileStyle.surface, in: RoundedRectangle(cornerRadius: RemileRadius.control))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("PDF output")
+        RemileSegmentedControl(title: "PDF output", selection: $model.output,
+                               options: ConversionModel.Output.allCases, label: \.rawValue)
     }
 
     private var footer: some View {
@@ -304,8 +285,7 @@ struct ConvertWorkspace: View {
                 }
             }
             if let message = model.message { Text(message).font(RemileType.caption).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
-            HStack(spacing: RemileControl.rowSpacing) {
-                Spacer()
+            RemileActionRow {
                 if model.saving { RemileProgress("Saving…").controlSize(.small) }
                 if model.busy { Button("Stop", action: model.cancel).disabled(model.stopping) }
                 else if model.wantsCombined, let combined = model.combined {
@@ -392,12 +372,12 @@ struct ConversionPreview: View {
                 Spacer()
                 Button { model.show(model.page + 1); pageChanged(model.page) } label: { SymbolIcon(systemName: "chevron.right") }.disabled(model.loading || model.page + 1 >= model.count).remileHelp("Next preview page")
             }
-            if model.loading { RemileProgress().frame(maxWidth: .infinity, maxHeight: .infinity) }
+            if model.loading { RemileProgress().accessibilityLabel("Loading preview").frame(maxWidth: .infinity, maxHeight: .infinity) }
             else if let image = model.image {
                 Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: .infinity)
                     .accessibilityLabel("Converted page \(model.page + 1)")
             } else {
-                RemileEmptyState("Preview unavailable", systemImage: "exclamationmark.triangle")
+                RemileEmptyState("Preview unavailable")
             }
         }.task { model.show(initialPage) }.onDisappear { model.stop() }
     }

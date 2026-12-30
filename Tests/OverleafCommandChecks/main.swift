@@ -24,11 +24,20 @@ struct OverleafConnection: Codable {
     }
     func root(_ project: OverleafConnection) -> URL { Self.projectRoot(project, directory: directory) }
 }
-@MainActor final class TestLiveWorkspace {
+@MainActor final class OverleafOnlineWorkspace {
+    var usesLiveSync = false
+    var connected = true
+    let reviewableAttachmentPaths = ["notes.txt"]
+    func reviewAttachment(_ path: String) async throws -> OverleafFileChanges.Review {
+        .init(path: path, entity: "fixture", local: Data("Local".utf8), overleaf: Data("Overleaf".utf8), queued: nil)
+    }
+    func resolveAttachments(_ decisions: [OverleafFileChanges.Resolution]) async -> OverleafFileChanges.ResolutionResult {
+        .init(applied: decisions.map(\.path))
+    }
     var automationStatus: [String: Any] = ["transport": "git", "mode": "online", "enabled": true, "connected": true, "confirmed": false, "pendingDocuments": 1]
 }
 @MainActor final class TestProject {
-    let liveWorkspace = TestLiveWorkspace()
+    let liveWorkspace = OverleafOnlineWorkspace()
     let identity = UUID()
     let root: URL
     var buffers: [String: String] = ["main.tex": "unsaved source"]
@@ -69,6 +78,7 @@ enum EditorBridge {
         var output: String?
         var opensWindow = false
         var sourceExcerpt: EditorSourceRead.Excerpt?
+        var overleafFileChoices: [OverleafFileChanges.Resolution]?
     }
 }
 
@@ -76,6 +86,15 @@ enum EditorBridge {
     static func read(_ url: URL, excerpt: EditorSourceRead.Excerpt?) async throws -> [String: Any] {
         preconditionFailure("An Overleaf fixture must not open a Writer document.")
     }
+}
+
+enum OverleafSourceFiles {
+    enum Failure: Error { case stale, invalid }
+    static let fileLimit = 200_000_000
+    static func validPath(_ path: String) -> Bool { path == "notes.txt" }
+}
+enum OverleafAttachmentPreviews {
+    static func textFile(_ path: String) -> Bool { path.hasSuffix(".txt") }
 }
 
 @MainActor enum OverleafReviewCommands {
@@ -100,10 +119,24 @@ Task { @MainActor in
             EditorBridge.Request(action: action, source: "overleaf:" + id, name: connection?.uuidString, file: file, target: target, opensWindow: show)
         }
         func call(_ request: EditorBridge.Request, homes: [HomeModel]? = nil) async -> [String: Any] { await OverleafCommands.handle(request, homes: homes ?? [home], current: home) }
+        let unavailable = await call(request("file-conflicts"))
+        precondition(unavailable["ok"] as? Bool == false)
         let closed = await call(request("show"))
         precondition(closed["live"] is NSNull)
         precondition(closed["online"] is NSNull)
         precondition(closed["ok"] as? Bool == true && closed["pdfCurrent"] is NSNull && home.opens == 0)
+        let testHome = HomeModel(library)
+        testHome.texProject = TestProject(root)
+        testHome.texProject?.liveWorkspace.usesLiveSync = true
+        let paths = await call(request("file-conflicts"), homes: [testHome])
+        precondition(paths["files"] as? [String] == ["notes.txt"])
+        let fileReview = await call(request("file-conflicts", file: "notes.txt"), homes: [testHome])
+        precondition(fileReview["localText"] as? String == "Local")
+        precondition(fileReview["overleafText"] as? String == "Overleaf")
+        var resolution = request("resolve-files")
+        resolution.overleafFileChoices = [.init(path: "notes.txt", revision: fileReview["revision"] as! String, keep: .overleaf)]
+        let resolved = await call(resolution, homes: [testHome])
+        precondition(resolved["applied"] as? [String] == ["notes.txt"])
         let disk = await call(request("read", file: "main.tex"))
         precondition(disk["source"] as? String == "saved source" && disk["origin"] as? String == "disk")
         precondition(disk["sha256"] as? String == SourceDigest.sha256("saved source"))

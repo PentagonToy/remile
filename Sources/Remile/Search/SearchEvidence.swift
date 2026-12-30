@@ -260,6 +260,7 @@ enum SearchEvidence {
 
     @MainActor static func find(_ claim: String, index: LibraryIndex, filter: LibrarySearchFilter, engine: AssistantEngine,
                                 cacheScope: String? = nil,
+                                finding: () -> Void = {},
                                 progress: (_ checked: Int, _ total: Int) -> Void = { _, _ in }) async throws -> Batch {
         try Task.checkCancellation()
         var key: Key?
@@ -274,6 +275,7 @@ enum SearchEvidence {
         }
         let plan = try await SearchExpansion.plan(query: claim, engine: engine)
         try Task.checkCancellation()
+        finding()
         let pool = try await Self.candidates(for: claim, queries: plan.queries, concepts: plan.concepts ?? [],
                                              index: index, filter: filter)
         var state = Batch(total: pool.count)
@@ -294,7 +296,7 @@ enum SearchEvidence {
             let reply = try await engine.respond(input(claim, candidates, screening: false),
                                                  AssistantPrompts.evidenceVerdicts, max(500, candidates.count * 210))
             try Task.checkCancellation()
-            let hits = try await SearchWorkerPool.shared.run { try verified(reply, candidates: candidates, topic: plan.intent == "topic") }
+            let hits = try await DocumentWorkerPool.shared.run { try verified(reply, candidates: candidates, topic: plan.intent == "topic") }
             try Task.checkCancellation()
             state.hits.append(contentsOf: hits)
             state.reviewed += candidates.count

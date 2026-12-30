@@ -45,6 +45,54 @@ final class OverleafCloudSyncTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "Local edit")
     }
 
+    @MainActor func testFirstPreviewWaitingForSyncCompilesWhenProjectReopens() async throws {
+        let source = "\\documentclass{article}\n\\begin{document}\nFirst preview.\n\\end{document}\n"
+        try XCTSkipUnless(TeXConfiguration.current.missingTools(buffers: ["main.tex": source]).isEmpty,
+                          "A local TeX installation is required.")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let projectID = String(repeating: "1", count: 24), documentID = String(repeating: "2", count: 24)
+        let connection = OverleafConnection(id: UUID(), projectID: projectID, name: "Fixture", account: "Test", branch: "main")
+        let root = OverleafLibrary.projectRoot(connection, directory: directory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try source.write(to: root.appendingPathComponent("main.tex"), atomically: true, encoding: .utf8)
+
+        let library = OverleafLibrary(directory: directory)
+        let project = try TeXProject(root, historyEnabled: false, waitForOverleaf: true)
+        let gate = AsyncStream<Void>.makeStream()
+        defer { gate.continuation.finish() }
+        let channel = TestChannel(projectID: projectID, documentID: documentID, text: source, accepts: true) {
+            var iterator = gate.stream.makeAsyncIterator()
+            _ = await iterator.next()
+        }
+        let workspace = OverleafOnlineWorkspace(makeLiveChannel: { _ in channel })
+        await workspace.start(project: project, library: library, connection: connection)
+        defer { UserDefaults.standard.removeObject(forKey: "overleaf.synced." + connection.id.uuidString) }
+        do {
+            try await waitUntil { !workspace.loadingLocalCopy && workspace.connecting }
+            workspace.setVisible(false)
+            gate.continuation.finish()
+            try await waitUntil { workspace.connected && !workspace.connecting }
+            XCTAssertFalse(project.compiling)
+            XCTAssertNil(project.pdf)
+
+            workspace.reopen()
+            XCTAssertTrue(project.compiling, "Reopening should start the deferred first compile.")
+            try await waitUntil { project.pdf != nil && !project.compiling }
+            XCTAssertTrue(project.outputCurrent)
+
+            workspace.setVisible(false)
+            workspace.reopen()
+            XCTAssertFalse(project.compiling)
+            XCTAssertTrue(project.outputCurrent)
+        } catch {
+            gate.continuation.finish()
+            await workspace.stop()
+            throw error
+        }
+        await workspace.stop()
+    }
+
     @MainActor func testNativeWorkspaceConfirmsAnEditWithoutGit() async throws {
         let manager = FileManager.default
         let directory = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -706,7 +754,7 @@ final class OverleafCloudSyncTests: XCTestCase {
         XCTAssertFalse(OverleafLiveDownload.canRetryTransfer(CancellationError()))
     }
 
-    @MainActor func testReopenedProjectRefreshesReplacedAttachmentAndKeepsLocalFiles() async throws {
+    @MainActor func testReopenedProjectHoldsReplacedAttachmentForReviewAndKeepsOtherFiles() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let working = root.appendingPathComponent("Working")
         try FileManager.default.createDirectory(at: working, withIntermediateDirectories: true)
@@ -745,6 +793,11 @@ final class OverleafCloudSyncTests: XCTestCase {
                                            }, notify: {})
         await secondSync.start()
         XCTAssertTrue(secondSync.safeToSwitch, secondSync.issue ?? "")
+        XCTAssertEqual(try Data(contentsOf: figure), edited)
+        XCTAssertEqual(secondSync.reviewableAttachmentPaths, ["figure.pdf"])
+        let review = try await secondSync.reviewAttachment("figure.pdf")
+        XCTAssertEqual(review.overleaf, replacement)
+        try await secondSync.resolveAttachment(review, useLocal: false)
         XCTAssertEqual(try Data(contentsOf: figure), replacement)
         XCTAssertEqual(try Data(contentsOf: localOnly), Data("local,data".utf8))
         XCTAssertEqual(secondProject.buffers["results.tex"], "New results\n")
@@ -794,20 +847,208 @@ final class OverleafCloudSyncTests: XCTestCase {
         XCTAssertEqual(downloads, 0)
         XCTAssertTrue(secondSync.hasLocalFileChanges)
         XCTAssertEqual(try Data(contentsOf: file), edited)
+        XCTAssertEqual(secondSync.localFileChangePaths, [path])
 
-        await second.addAttachment(fileID, named: path, notify: true)
+        await secondSync.reconnect()
         try await waitUntil { downloads == 1 && secondSync.safeToSwitch }
-        XCTAssertTrue(secondSync.hasLocalFileChanges)
+        XCTAssertEqual(secondSync.localFileChangePaths, [path])
         XCTAssertEqual(try Data(contentsOf: file), edited)
+        XCTAssertNil(secondSync.recoveredDraftsDirectory)
+
+        remoteBytes = edited
+        await secondSync.reconnect()
+        try await waitUntil { downloads == 2 && secondSync.safeToSwitch }
+        XCTAssertFalse(secondSync.hasLocalFileChanges, "An upload without a socket event should clear the warning on manual sync.")
+        XCTAssertEqual(try Data(contentsOf: file), edited)
+        XCTAssertNil(secondSync.recoveredDraftsDirectory)
+
+        try original.write(to: file)
+        await secondSync.checkLocalAttachments()
+        XCTAssertTrue(secondSync.hasLocalFileChanges)
+        await second.addAttachment(fileID, named: path, notify: true)
+        try await waitUntil { downloads == 3 && secondSync.safeToSwitch }
+        XCTAssertTrue(secondSync.hasLocalFileChanges)
+        XCTAssertEqual(try Data(contentsOf: file), original)
         XCTAssertNil(secondSync.recoveredDraftsDirectory)
 
         remoteBytes = replacement
         await second.addAttachment(fileID, named: path, notify: true)
-        try await waitUntil { downloads == 2 && secondSync.safeToSwitch }
+        try await waitUntil { downloads == 4 && secondSync.safeToSwitch }
+        XCTAssertTrue(secondSync.hasLocalFileChanges)
+        XCTAssertEqual(try Data(contentsOf: file), original)
+        XCTAssertNil(secondSync.recoveredDraftsDirectory)
+        let review = try await secondSync.reviewAttachment(path)
+        try await secondSync.resolveAttachment(review, useLocal: false)
         XCTAssertFalse(secondSync.hasLocalFileChanges)
         XCTAssertEqual(try Data(contentsOf: file), replacement)
-        try assertRecovery(secondSync, path: path, text: String(decoding: edited, as: UTF8.self))
+        try assertRecovery(secondSync, path: path, text: String(decoding: original, as: UTF8.self))
         await secondSync.stop()
+    }
+
+    func testAttachmentScanStreamsWholeFilesAndRefreshesChangedFingerprints() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            .resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let names = ["first.pdf", "second.pdf", "third.pdf", "empty.pdf"]
+        var bytes = Data(repeating: 0x41, count: 2 * 1024 * 1024 + 17)
+        for name in names {
+            try (name == "empty.pdf" ? Data() : bytes).write(to: root.appendingPathComponent(name))
+        }
+        let first = try await OverleafLiveAttachmentScan.scan(paths: names, root: root, cached: [:])
+        XCTAssertEqual(first.count, names.count)
+        XCTAssertEqual(first["empty.pdf"]?.digest, try OverleafLiveAttachmentScan.digest(Data()))
+        let original = try OverleafLiveAttachmentScan.digest(bytes)
+        XCTAssertEqual(first["first.pdf"]?.digest, original)
+
+        bytes[bytes.count - 1] = 0x42
+        try bytes.write(to: root.appendingPathComponent("first.pdf"), options: .atomic)
+        let updated = try await OverleafLiveAttachmentScan.scan(paths: names, root: root, cached: first)
+        XCTAssertEqual(updated["first.pdf"]?.digest, try OverleafLiveAttachmentScan.digest(bytes))
+        XCTAssertEqual(updated["third.pdf"]?.digest, original)
+    }
+
+    @MainActor func testQueuedAttachmentReplacementAndDeletionConfirmAfterReconnect() async throws {
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = scratch.appendingPathComponent("Working")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let path = "figure.pdf", file = root.appendingPathComponent(path)
+        let original = Data("%PDF original".utf8), replacement = Data("%PDF replacement".utf8)
+        let projectID = String(repeating: "1", count: 24), mainID = String(repeating: "2", count: 24)
+        let oldID = String(repeating: "3", count: 24), newID = String(repeating: "4", count: 24)
+        let connection = OverleafConnection(id: UUID(), projectID: projectID, name: "Fixture", account: "Test", branch: "main")
+        let library = OverleafLibrary(directory: scratch.appendingPathComponent("Library"))
+        try Data("Main\n".utf8).write(to: root.appendingPathComponent("main.tex"))
+        try replacement.write(to: file)
+        let before = try OverleafLiveAttachmentScan.digest(original)
+        let after = try OverleafLiveAttachmentScan.digest(replacement)
+        try OverleafFileChanges.set(.init(before: before, after: after), at: path, root: root)
+
+        let originalChannel = TestChannel(projectID: projectID, documentID: mainID, text: "Main\n", accepts: true)
+        let replacedChannel = TestChannel(projectID: projectID, documentID: mainID, text: "Main\n", accepts: true)
+        let deletedChannel = TestChannel(projectID: projectID, documentID: mainID, text: "Main\n", accepts: true)
+        await originalChannel.addAttachment(oldID, named: path)
+        await replacedChannel.addAttachment(newID, named: path)
+        let project = try TeXProject(root, historyEnabled: false)
+        var remoteBytes = original
+        var joins = [originalChannel, replacedChannel, deletedChannel]
+        var operations: [String] = []
+        let sync = OverleafCloudSync(project: project, library: library, connection: connection,
+            makeChannel: { joins.removeFirst() }, authenticate: { _ in },
+            loadAttachments: { paths, _ in
+                XCTAssertEqual(paths, [path])
+                return [path: remoteBytes]
+            },
+            writeAttachment: { _, id, folder, name, bytes in
+                XCTAssertEqual(folder, projectID)
+                XCTAssertEqual(name, path)
+                operations.append(id)
+                if id == oldID {
+                    XCTAssertEqual(bytes, replacement)
+                    remoteBytes = replacement
+                    throw URLError(.networkConnectionLost)
+                }
+                XCTAssertNil(bytes)
+            }, notify: {})
+        await sync.start()
+        XCTAssertEqual(try Data(contentsOf: file), replacement)
+        await sync.publishLocalFileChanges()
+        XCTAssertEqual(operations, [oldID])
+        XCTAssertNotNil(try OverleafFileChanges.read(root)[path])
+        await sync.reconnect()
+        XCTAssertEqual(operations, [oldID], "A lost reply must not send the replacement twice.")
+        XCTAssertTrue(try OverleafFileChanges.read(root).isEmpty)
+        XCTAssertFalse(sync.hasLocalFileChanges)
+
+        try OverleafFileChanges.set(.init(before: after, after: nil), at: path, root: root)
+        try FileManager.default.removeItem(at: file)
+        try await project.refreshFileTree()
+        sync.edited()
+        await sync.publishLocalFileChanges()
+        await sync.publishLocalFileChanges()
+        XCTAssertEqual(operations, [oldID, newID])
+        XCTAssertTrue(try OverleafFileChanges.read(root).isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertFalse(sync.hasLocalFileChanges)
+        await sync.stop()
+    }
+
+    @MainActor func testAttachmentChangedOnOverleafBeforeWriteIsHeld() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = "figure.pdf", file = root.appendingPathComponent(path)
+        let original = Data("%PDF original".utf8), replacement = Data("%PDF replacement".utf8)
+        let projectID = String(repeating: "1", count: 24), mainID = String(repeating: "2", count: 24)
+        let connection = OverleafConnection(id: UUID(), projectID: projectID, name: "Fixture", account: "Test", branch: "main")
+        let channel = TestChannel(projectID: projectID, documentID: mainID, text: "Main\n", accepts: true)
+        await channel.addAttachment(String(repeating: "3", count: 24), named: path)
+        let library = OverleafLibrary(directory: root.appendingPathComponent(".library"))
+        try Data("Main\n".utf8).write(to: root.appendingPathComponent("main.tex"))
+        try replacement.write(to: file)
+        try OverleafFileChanges.set(.init(before: OverleafLiveAttachmentScan.digest(original),
+                                          after: OverleafLiveAttachmentScan.digest(replacement)), at: path, root: root)
+        let project = try TeXProject(root, historyEnabled: false)
+        let sync = OverleafCloudSync(project: project, library: library, connection: connection,
+            makeChannel: { channel }, authenticate: { _ in },
+            loadAttachments: { _, _ in [path: Data("%PDF colleague".utf8)] },
+            writeAttachment: { _, _, _, _, _ in XCTFail("Preserve the collaborator's file.") }, notify: {})
+        await sync.start()
+        await sync.publishLocalFileChanges()
+        XCTAssertEqual(try Data(contentsOf: file), replacement)
+        XCTAssertNotNil(try OverleafFileChanges.read(root)[path])
+        XCTAssertTrue(sync.fileChangeIssue?.contains(path) == true)
+        await sync.stop()
+    }
+
+    @MainActor func testAttachmentReviewRejectsStaleChoiceAndKeepsEitherCopy() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = "figure.pdf", file = root.appendingPathComponent(path)
+        let local = Data("%PDF from Mac".utf8), incoming = Data("%PDF from Overleaf".utf8)
+        let projectID = String(repeating: "1", count: 24), mainID = String(repeating: "2", count: 24)
+        let connection = OverleafConnection(id: UUID(), projectID: projectID, name: "Fixture", account: "Test", branch: "main")
+        let channel = TestChannel(projectID: projectID, documentID: mainID, text: "Main\n", accepts: true)
+        await channel.addAttachment(String(repeating: "3", count: 24), named: path)
+        let library = OverleafLibrary(directory: root.appendingPathComponent(".library"))
+        try Data("Main\n".utf8).write(to: root.appendingPathComponent("main.tex"))
+        try local.write(to: file)
+        let project = try TeXProject(root, historyEnabled: false)
+        var remote = incoming
+        let sync = OverleafCloudSync(project: project, library: library, connection: connection,
+            makeChannel: { channel }, authenticate: { _ in },
+            loadAttachments: { _, _ in [path: remote] },
+            writeAttachment: { _, _, _, _, _ in XCTFail("Only the selected, queued copy may be sent by the sender.") }, notify: {})
+        await sync.start()
+        XCTAssertEqual(sync.reviewableAttachmentPaths, [path])
+        let first = try await sync.reviewAttachment(path)
+        XCTAssertEqual(first.local, local)
+        XCTAssertEqual(first.overleaf, incoming)
+
+        remote = Data("%PDF collaborator".utf8)
+        do {
+            try await sync.resolveAttachment(first, useLocal: true)
+            XCTFail("The server copy changed after review.")
+        } catch {
+            XCTAssertTrue(try OverleafFileChanges.read(root).isEmpty)
+        }
+
+        let reviewed = try await sync.reviewAttachment(path)
+        try await sync.resolveAttachment(reviewed, useLocal: true)
+        let queued = try XCTUnwrap(try OverleafFileChanges.read(root)[path])
+        XCTAssertEqual(queued.before, try OverleafLiveAttachmentScan.digest(remote))
+        XCTAssertEqual(queued.after, try OverleafLiveAttachmentScan.digest(local))
+        XCTAssertEqual(try Data(contentsOf: file), local)
+
+        let next = try await sync.reviewAttachment(path)
+        try await sync.resolveAttachment(next, useLocal: false)
+        XCTAssertEqual(try Data(contentsOf: file), remote)
+        XCTAssertTrue(try OverleafFileChanges.read(root).isEmpty)
+        XCTAssertTrue(sync.reviewableAttachmentPaths.isEmpty)
+        XCTAssertNotNil(sync.recoveredDraftsDirectory)
+        await sync.stop()
     }
 
     @MainActor func testWebUploadStartsSyncingAnExistingLocalSource() async throws {
@@ -907,16 +1148,18 @@ private actor TestChannel: OverleafLiveChannel {
     private let accepts: Bool
     private let textAfterConcurrentEdit: String?
     private let holdConfirmation: Bool
+    private let beforeConnect: @Sendable () async -> Void
     private var documents: [String: (name: String, snapshot: OverleafLive.Snapshot)] = [:]
     private var attachments: [String: String] = [:]
     private(set) var writes = 0
     private(set) var joins = 0
 
     init(projectID: String, documentID: String, text: String, version: Int = 1, accepts: Bool, textAfterConcurrentEdit: String? = nil,
-         holdConfirmation: Bool = false) {
+         holdConfirmation: Bool = false, beforeConnect: @escaping @Sendable () async -> Void = {}) {
         self.projectID = projectID; self.documentID = documentID; self.accepts = accepts
         self.textAfterConcurrentEdit = textAfterConcurrentEdit
         self.holdConfirmation = holdConfirmation
+        self.beforeConnect = beforeConnect
         documents[documentID] = ("main.tex", .init(version: version, text: text))
         let stream = AsyncStream<OverleafLiveSocket.Event>.makeStream()
         events = stream.stream; output = stream.continuation
@@ -925,8 +1168,9 @@ private actor TestChannel: OverleafLiveChannel {
         .object(["name": .string(name), "_id": .string(id)])
     }
 
-    func connect() -> OverleafLiveWire.JSON {
-        .object(["_id": .string(projectID), "rootFolder": .array([
+    func connect() async -> OverleafLiveWire.JSON {
+        await beforeConnect()
+        return .object(["_id": .string(projectID), "rootFolder": .array([
             .object(["docs": .array(documents.map { entity($0.key, $0.value.name) }),
                      "fileRefs": .array(attachments.map { entity($0.key, $0.value) })])
         ])])

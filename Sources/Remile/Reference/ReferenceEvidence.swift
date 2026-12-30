@@ -19,7 +19,7 @@ enum ReferenceEvidence {
     static func page(recordID: UUID, attachmentID: UUID, page: Int, repository: ReferenceRepository = ReferenceRepository()) throws -> [String: Any] {
         let loaded = try attachment(recordID: recordID, attachmentID: attachmentID, repository: repository)
         guard let pdf = PDFDocument(data: loaded.data), !pdf.isLocked, pdf.allowsCopying, page > 0, page <= pdf.pageCount, let source = pdf.page(at: page - 1)?.string else { throw ReferenceFailure("Choose a readable PDF page. Scanned or restricted PDFs may have no extractable text.") }
-        return ["ok": true, "schema": 1, "id": recordID.uuidString, "revision": loaded.record.revision.uuidString, "attachment": attachmentID.uuidString, "sha256": loaded.attachment.sha256, "key": loaded.record.citationKey, "page": page, "pages": pdf.pageCount, "location": "PDF page " + String(page), "text": String(source.prefix(12000)), "truncated": source.count > 12000]
+        return ["ok": true, "schema": 1, "id": recordID.uuidString, "revision": loaded.record.revision.uuidString, "attachment": attachmentID.uuidString, "sha256": loaded.attachment.sha256, "key": loaded.record.availableCitationKey, "page": page, "pages": pdf.pageCount, "location": "PDF page " + String(page), "text": String(source.prefix(12000)), "truncated": source.count > 12000]
     }
     static func active(_ repository: ReferenceRepository) throws -> [ReferenceRecord] {
         let snapshot = try repository.snapshot(), hidden = Set(snapshot.libraries.filter { $0.trashed != nil }.map(\.id))

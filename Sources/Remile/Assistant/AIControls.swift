@@ -30,10 +30,9 @@ struct GPTMark: View {
 struct CopilotMark: View {
     static let size: CGFloat = 18
     static let image: NSImage = {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let urls = [Bundle.main.resourceURL?.appendingPathComponent("Brand/copilot-bot.svg"),
-                    root.appendingPathComponent("others/symbols/providers/copilot-bot.svg")]
-        return urls.compactMap { $0 }.compactMap { NSImage(contentsOf: $0) }.first ?? NSImage()
+        SymbolIcon.nativeImage(artwork: .copilot, pointSize: size / 1.15)
+            ?? SymbolIcon.nativeImage(systemName: "location.north.circle", description: "GitHub Copilot", pointSize: size)
+            ?? NSImage()
     }()
 
     var body: some View {

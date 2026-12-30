@@ -1,8 +1,118 @@
 import XCTest
 import PDFKit
+import SwiftUI
 @testable import Remile
 
 final class ReferenceMaintenanceTests: XCTestCase {
+    @MainActor func testMetadataEditKeepsTheReferenceListViewport() async throws {
+        _ = NSApplication.shared
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let repository = ReferenceRepository(root: folder)
+        let records = try repository.add((0..<80).map { index in
+            ReferenceRecord(fields: ["title": "List fixture \(100 + index)", "year": "2021"])
+        })
+        let model = ReferenceModel(repository: repository)
+        model.load()
+        for _ in 0..<100 where model.busy { try await Task.sleep(for: .milliseconds(10)) }
+        let record = records[40]
+        model.select(record.id, extending: false, range: false)
+        let host = NSHostingView(rootView: ReferenceWorkspace(model: model, goHome: {}))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1360, height: 680),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        try await Task.sleep(for: .milliseconds(50))
+
+        func scrollViews(in view: NSView) -> [NSScrollView] {
+            ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(scrollViews)
+        }
+        let table = try XCTUnwrap(scrollViews(in: host).first {
+            ($0.documentView?.frame.height ?? 0) > $0.contentSize.height + 1000
+        })
+        let before = table.contentView.bounds.origin.y
+        XCTAssertGreaterThan(before, 200)
+        var edit = record
+        edit.fields["year"] = "2024"
+        model.save(edit, existing: true, selectAfterSave: false)
+        for _ in 0..<100 where model.busy { try await Task.sleep(for: .milliseconds(10)) }
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(model.selection?.id, record.id)
+        XCTAssertEqual(model.selection?.year, "2024")
+        XCTAssertEqual(table.contentView.bounds.origin.y, before, accuracy: 3)
+    }
+
+    @MainActor func testMetadataSaveKeepsTheReferenceSelection() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let repository = ReferenceRepository(root: folder)
+        let records = try repository.add([
+            ReferenceRecord(fields: ["title": "First paper", "year": "2021"]),
+            ReferenceRecord(fields: ["title": "Second paper", "year": "2020"])
+        ])
+        let model = ReferenceModel(repository: repository)
+        model.load()
+        for _ in 0..<100 where model.busy { try await Task.sleep(for: .milliseconds(10)) }
+        let initial = try XCTUnwrap(model.selected)
+        model.select(initial, extending: true, range: false)
+        XCTAssertNil(model.selected)
+
+        var edited = records[1]
+        edited.fields["year"] = "2024"
+        model.save(edited, existing: true, selectAfterSave: false)
+        for _ in 0..<100 where model.busy { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(model.items.first(where: { $0.id == edited.id })?.year, "2024")
+        XCTAssertNil(model.selected)
+        XCTAssertTrue(model.selectedIDs.isEmpty)
+
+        edited = try XCTUnwrap(model.items.first(where: { $0.id == edited.id }))
+        model.select(edited.id, extending: false, range: false)
+        edited.fields["year"] = "2001"
+        model.save(edited, existing: true, selectAfterSave: false)
+        for _ in 0..<100 where model.busy { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(model.selection?.id, edited.id)
+        XCTAssertEqual(model.selection?.year, "2001")
+    }
+
+    func testMetadataReviewRefreshesOnlyProvisionalKeysAndUpdatesRelations() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let rule = ReferenceKeyRule.surnameYearTwoWords
+        let repository = ReferenceRepository(root: folder, keyRule: rule)
+        let fields = ["title": "Computational methods", "author": "Ferziger, Joel H.", "year": "2020", "doi": "10.1007/book"]
+        let complete = ReferenceRecord(type: "book", fields: fields)
+        let usedKey = try XCTUnwrap(repository.add([complete]).first)
+        let added = try repository.add((0..<3).map { _ in ReferenceRecord(fields: ["title": "Old PDF"]) })
+        var old = added[0]
+        old.fields = fields
+        old.type = "book"
+        old = try repository.update(old, expected: old.revision)
+        try repository.setKeyLock([added[1]], locked: true)
+        var custom = added[2]
+        custom.key = "Reference_nd_Custom"
+        custom = try repository.update(custom, expected: custom.revision, renameKey: true)
+        let child = try XCTUnwrap(repository.add([
+            ReferenceRecord(fields: ["title": "Chapter", "crossref": old.key])
+        ]).first)
+
+        let change = try XCTUnwrap(ReferenceCleanup.onlineChange(old, local: old, fetched: complete,
+                                                                 reviewExisting: true, keyRule: rule))
+        XCTAssertEqual(change.fields, ["@key"])
+        XCTAssertEqual(change.after.key, "Ferziger_2020_Computational_methods")
+        let saved = try XCTUnwrap(repository.applyCleanup([change]).first)
+        XCTAssertEqual(saved.key, usedKey.key + "_2")
+        XCTAssertEqual(try repository.records().first { $0.id == child.id }?.fields["crossref"], saved.key)
+        let lockAndCustom = try repository.records().filter { [added[1].id, custom.id].contains($0.id) }
+        for var record in lockAndCustom {
+            record.fields = fields
+            XCTAssertNil(rule.provisionalReplacement(for: record))
+        }
+    }
+
     @MainActor func testTrashMenuOffersPermanentDeletion() throws {
         let workspace = ReferenceWorkspace(model: ReferenceModel(repository: repository), goHome: {})
         var record = ReferenceRecord(fields: ["title": "Discarded reference"])
@@ -306,6 +416,24 @@ final class ReferenceMaintenanceTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
         XCTAssertEqual(try repository.records().map(\.id), [record.id])
     }
+    func testCLIImportReviewKeepsADecisionAcrossCatalogueReads() throws {
+        let baseline = try pdfRecord()
+        let pdf = repository.attachmentURL(try XCTUnwrap(baseline.attachments.first))
+        let imported = try ReferenceCLI.response(
+            ["import", "--library", ReferenceLibrary.primaryID.uuidString, "--source-file", pdf.path], repository: repository)
+        let id = try XCTUnwrap((imported["references"] as? [[String: String]])?.first?["id"])
+        let review = try ReferenceCLI.response(["import-review"], repository: repository)
+        let item = try XCTUnwrap((review["references"] as? [[String: Any]])?.first)
+        XCTAssertEqual(item["id"] as? String, id)
+        XCTAssertEqual(item["duplicateIDs"] as? [String], [baseline.id.uuidString])
+        let revision = try XCTUnwrap(item["revision"] as? String)
+        XCTAssertThrowsError(try ReferenceCLI.response(
+            ["keep-import", "--id", id, "--expected-revision", UUID().uuidString], repository: repository))
+        _ = try ReferenceCLI.response(["keep-import", "--id", id, "--expected-revision", revision], repository: repository)
+        XCTAssertEqual(try ReferenceCLI.response(["import-review"], repository: repository)["total"] as? Int, 0)
+        XCTAssertEqual(try repository.records().count, 2)
+    }
+
     func testCLIImportReturnsStoredRevisionAfterAutomaticPDFLinking() throws {
         let source = try pdfRecord()
         let bib = folder.appendingPathComponent("metadata.bib")

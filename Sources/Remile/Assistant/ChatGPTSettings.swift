@@ -56,7 +56,7 @@ struct ChatGPTSettings: View {
                 content
             }
             .font(RemileType.control).buttonStyle(RemileActionStyle()).smoothScrolling()
-            .frame(width: 510, height: 600).background(RemileStyle.background).presentationBackground(RemileStyle.background)
+            .remileDialogSize(.management, height: 560).background(RemileStyle.background).presentationBackground(RemileStyle.background)
             .modifier(NetworkAccessScope())
         } else { content }
     }

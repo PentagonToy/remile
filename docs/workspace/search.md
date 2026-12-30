@@ -60,9 +60,9 @@ Select a result to read the full excerpt and check it on the PDF page or in the 
 
 **Supports the claim** means the passage covers the whole claim. **Supports part of the claim** means a condition or part of the statement still needs evidence. **Context only** explains the topic. **Contradicts the claim** points to an opposing finding under comparable conditions. Check the original study and its conditions before citing. remile checks that the quoted text occurs in the source, but the model can misinterpret it.
 
-### Save and cite a result
+### Save a reference
 
-Choose **Save reference** from a PDF result. When a matching passage is selected, remile saves its page location with the reference. If a LaTeX source file is open, **Save and cite…** opens the editor with that reference selected. Choose **Insert citation** to add it at the cursor and update the selected bibliography. If the same PDF is already saved, choose **Save passage…** for a new excerpt or **Cite reference…** to reuse the saved reference.
+Choose **Save reference** beside a PDF result and select a library. If a passage is selected, remile saves it with its page location. For a PDF already in Reference, choose **Save passage** to add a new excerpt. To cite the reference later, type `\cite{` in LaTeX or open **References** in the editor.
 
 ## Buttons at a glance
 

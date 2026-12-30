@@ -57,7 +57,7 @@ struct TeXSetupGuide: View {
             }
             if !lookup.running { ForEach(commands, id: \.self) { TeXGuidanceCommand(command: $0) } }
             ExternalLink("TeX installation help", destination: URL(string: "https://www.tug.org/mactex/morepackages.html")!).font(.callout)
-        }.padding(20).frame(width: 490, alignment: .leading).background(RemileStyle.background)
+        }.frame(maxWidth: .infinity, alignment: .leading).background(RemileStyle.background)
             .task(id: (issue?.files.joined(separator: "|") ?? "") + directory + String(lookup.attempt)) {
                 guard resolution == nil, let files = issue?.files, !files.isEmpty else { return }
                 await lookup.load(files, directory: directory)
@@ -94,6 +94,7 @@ struct TeXCompileGuidance: View {
         let content = VStack(alignment: .leading, spacing: 0) {
             if hasSetupIssue {
                 TeXSetupGuide(missing: missing, issue: report.issue, resolution: resolution, openSettings: openSettings)
+                    .padding(20)
             }
             if hasBuildOutput || !hasSetupIssue {
                 VStack(alignment: .leading, spacing: 12) {
@@ -113,19 +114,17 @@ struct TeXCompileGuidance: View {
             }
         }.fixedSize(horizontal: false, vertical: true)
         VStack(alignment: .leading, spacing: 0) {
+            ScrollView {
+                content.background(GeometryReader { geometry in
+                    Color.clear.preference(key: TeXGuidanceHeight.self, value: geometry.size.height)
+                })
+            }.frame(height: min(420, max(80, layout.height)))
+                .onPreferenceChange(TeXGuidanceHeight.self) { if abs(layout.height - $0) > 1 { layout.height = $0 } }
             if hasBuildOutput {
-                ScrollView {
-                    content.background(GeometryReader { geometry in
-                        Color.clear.preference(key: TeXGuidanceHeight.self, value: geometry.size.height)
-                    })
-                }.frame(height: min(480, max(80, layout.height)))
-                    .onPreferenceChange(TeXGuidanceHeight.self) { if abs(layout.height - $0) > 1 { layout.height = $0 } }
                 HStack { Spacer(); Button("View diagnostics", action: showDiagnostics) }
                     .padding(.horizontal, 20).padding(.bottom, 16)
-            } else {
-                content
             }
-        }.frame(width: 490, alignment: .leading).foregroundStyle(RemileStyle.ink).background(RemileStyle.background)
+        }.frame(width: RemileControl.guidancePopoverWidth, alignment: .leading).foregroundStyle(RemileStyle.ink).background(RemileStyle.background)
     }
 }
 
@@ -158,6 +157,6 @@ struct TeXEnvironmentResult: View {
             } else {
                 HStack { RemileProgress().controlSize(.small); Text("Checking LaTeX environment…") }
             }
-        }.padding(18).frame(width: 530, alignment: .leading).background(RemileStyle.background)
+        }.padding(20).frame(width: RemileControl.guidancePopoverWidth, alignment: .leading).background(RemileStyle.background)
     }
 }

@@ -9,6 +9,8 @@ enum RemileControl {
     static let iconSlot: CGFloat = 20
     static let workspaceBarHeight: CGFloat = 40
     static let tabVerticalInset: CGFloat = 4
+    static let compactPopoverWidth: CGFloat = 320
+    static let guidancePopoverWidth: CGFloat = 480
 
     // Reserve the same width when either the theme or the selected state changes.
     static func labelWidth(_ title: String) -> CGFloat {
@@ -375,6 +377,7 @@ struct RemileMenuChoices<Selection: Hashable>: View {
     var nativeImage: ((Selection) -> NSImage?)? = nil
     var hasSubmenu: ((Selection) -> Bool)? = nil
     var back: (() -> Void)? = nil
+    var maximumVisibleRows = 10
     @State private var active: Int?
     @State private var search = ""
     @State private var lastKey = Date.distantPast
@@ -387,6 +390,8 @@ struct RemileMenuChoices<Selection: Hashable>: View {
             swatch?(option) != nil || symbol?(option) != nil || nativeImage?(option) != nil
         }
         let showsCheckmarks = !showsIcons || options.contains { isChecked?($0) ?? ($0 == selection) }
+        let visibleRows = min(options.count, maximumVisibleRows)
+        let overflows = options.count > visibleRows
         return ScrollViewReader { scroll in
             ScrollView {
                 VStack(spacing: 0) {
@@ -434,7 +439,7 @@ struct RemileMenuChoices<Selection: Hashable>: View {
                             .id(index)
                     }
                 }
-            }.scrollIndicators(options.count > 10 ? .automatic : .hidden)
+            }.scrollIndicators(overflows ? .visible : .hidden)
             .onAppear {
                 active = selection.flatMap { canChoose($0) ? options.firstIndex(of: $0) : nil }
                     ?? options.firstIndex(where: canChoose)
@@ -463,8 +468,8 @@ struct RemileMenuChoices<Selection: Hashable>: View {
         .onKeyPress(action: typeAhead)
         .font(theme.controlFont)
         .foregroundStyle(RemileStyle.ink)
-        .frame(width: listWidth(extraIconColumn: showsIcons && showsCheckmarks),
-               height: CGFloat(min(options.count, 10)) * RemileControl.height)
+        .frame(width: listWidth(extraIconColumn: showsIcons && showsCheckmarks, overflows: overflows),
+               height: CGFloat(visibleRows) * RemileControl.height)
         .background(theme.field)
         .overlay {
             if theme == .retro {
@@ -488,14 +493,14 @@ struct RemileMenuChoices<Selection: Hashable>: View {
         }
     }
 
-    private func listWidth(extraIconColumn: Bool) -> CGFloat {
+    private func listWidth(extraIconColumn: Bool, overflows: Bool) -> CGFloat {
         let font = theme == .retro
             ? NSFont.monospacedSystemFont(ofSize: theme.controlPointSize, weight: .regular)
             : NSFont.systemFont(ofSize: theme.controlPointSize)
         let gap = RemileControl.spacing
         let iconWidth = extraIconColumn ? RemileSymbol.detailSize + gap : 0
         let fixedWidth = rowInset * 2 + RemileSymbol.detailSize + gap * 2 + iconWidth
-        let scrollerWidth = options.count > 10 ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
+        let scrollerWidth = overflows ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
         let widest = options.map { option -> CGFloat in
             let titleWidth = (label(option) as NSString).size(withAttributes: [.font: font]).width
             let keyWidth = shortcut?(option).map { (Self.keyLabel($0) as NSString).size(withAttributes: [.font: font]).width + gap } ?? 0
@@ -689,45 +694,40 @@ struct DocumentActionIcon: View {
     let action: Action
     var body: some View {
         SymbolIcon(systemName: action == .save ? "square.and.arrow.down" : "square.and.arrow.up",
-                   pointSize: action == .save ? RemileSymbol.saveSize : RemileSymbol.exportSize,
-                   opticalOffset: action == .save ? RemileSymbol.saveOffset : RemileSymbol.exportOffset)
+                   pointSize: RemileSymbol.documentActionSize,
+                   opticalOffset: RemileSymbol.documentActionOffset)
             .foregroundStyle(RemileStyle.ink)
     }
 }
 
 
 enum RemileSymbol {
+    static let homeScale: CGFloat = 1.1
+    static let navigationScale: CGFloat = 1.1
+    static let navigationSurfSize: CGFloat = 18
+    static let customAssetScale: CGFloat = 1.25
     static let size: CGFloat = 16
     static let detailSize: CGFloat = 13
     static let menuSize: CGFloat = 14
-    static let emptySlot: CGFloat = 44
-    static let emptySize: CGFloat = 32
-    static let saveSize: CGFloat = 15
-    static let exportSize: CGFloat = 17
+    static let documentActionSize: CGFloat = 16
     static let appleIntelligenceSize: CGFloat = 20
-    static let saveOffset: CGFloat = -1.5
-    static let exportOffset: CGFloat = -1
-    static let drawingPencilOffset: CGFloat = -1
-    static let highlighterOffset: CGFloat = -0.5
+    static let documentActionOffset: CGFloat = -1
 }
 
 struct RemileEmptyState: View {
     let title: String
-    let systemImage: String
     var detail: String?
+    @Environment(\.workspaceVisualTheme) private var theme
 
-    init(_ title: String, systemImage: String, detail: String? = nil) {
+    init(_ title: String, detail: String? = nil) {
         self.title = title
-        self.systemImage = systemImage
         self.detail = detail
     }
 
     var body: some View {
         VStack(spacing: RemileControl.spacing) {
-            SymbolIcon(systemName: systemImage, slot: RemileSymbol.emptySlot, pointSize: RemileSymbol.emptySize)
-                .foregroundStyle(RemileStyle.secondaryInk).accessibilityHidden(true)
-            Text(title).font(RemileType.heading).accessibilityAddTraits(.isHeader)
-            if let detail { Text(detail).font(RemileType.callout).foregroundStyle(RemileStyle.secondaryInk) }
+            Text(title).font(theme.panelHeadingFont).foregroundStyle(theme.ink).accessibilityAddTraits(.isHeader)
+            if let detail { Text(detail).font(theme.controlFont).foregroundStyle(theme.secondaryInk) }
         }
         .multilineTextAlignment(.center)
         .padding(16)
@@ -737,8 +737,7 @@ struct RemileEmptyState: View {
 struct ActionArtwork: View {
     enum Kind: String {
         case saveReference = "book-plus"
-        case writingTools = "pencil-sparkles"
-        case shelter = "shelter-rocket"
+        case shelter
         case vaultStone = "vault-stone"
         case equation = "equation-sigma"
     }
@@ -747,39 +746,13 @@ struct ActionArtwork: View {
     private let slot: CGFloat
     init(_ kind: Kind, slot: CGFloat = RemileControl.iconSlot) { self.kind = kind; self.slot = slot }
 
-    private static let book = load(.saveReference)
-    private static let pencil = load(.writingTools)
-    private static let rocket = load(.shelter)
-    private static let stone = load(.vaultStone)
-    private static let equation = load(.equation)
-
-    private static func load(_ kind: Kind) -> NSImage? {
-        let name = kind.rawValue + ".svg"
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let urls = [Bundle.main.resourceURL?.appendingPathComponent("Brand/" + name),
-                    root.appendingPathComponent("others/symbols/actions/" + name)]
-        return urls.compactMap { $0 }.compactMap { NSImage(contentsOf: $0) }.first
-    }
-
     var body: some View {
-        let image = switch kind {
-        case .saveReference: Self.book
-        case .writingTools: Self.pencil
-        case .shelter: Self.rocket
-        case .vaultStone: Self.stone
-        case .equation: Self.equation
-        }
         Group {
-            if let image {
-                Image(nsImage: image).renderingMode(.template)
-            } else {
-                switch kind {
-                case .saveReference: SymbolIcon(systemName: "text.book.closed")
-                case .writingTools: SymbolIcon(systemName: "wand.and.stars")
-                case .shelter: SymbolIcon(systemName: "airplane")
-                case .vaultStone: SymbolIcon(systemName: "folder")
-                case .equation: SymbolIcon(systemName: "sum")
-                }
+            switch kind {
+            case .saveReference: SymbolIcon(systemName: "text.book.closed", slot: slot, artwork: .bookPlus)
+            case .shelter: SymbolIcon(systemName: "airplane", slot: slot, artwork: .shelter)
+            case .vaultStone: SymbolIcon(systemName: "folder", slot: slot, artwork: .vaultStone)
+            case .equation: SymbolIcon(systemName: "sum", slot: slot, artwork: .equation)
             }
         }
         .frame(width: slot, height: slot)
@@ -787,32 +760,356 @@ struct ActionArtwork: View {
     }
 }
 
-/// All app-owned SF Symbols share a centred slot and rendering configuration.
+/// Original artwork and native fallbacks share a centred slot and rendering configuration.
 struct SymbolIcon: View {
+    enum Artwork { case shelter, pdf, markdown, latex, latexProject, word, copilot, pdfConvert, pdfCompress, filesCombine, zotero, bookPlus, vaultStone, equation, conference, remarkableScribble }
+    private struct CustomSymbol {
+        let image: NSImage
+        let isSymbolAsset: Bool
+    }
     let systemName: String
     var slot: CGFloat = RemileControl.iconSlot
     var pointSize: CGFloat = RemileSymbol.size
     var opticalOffset: CGFloat = 0
+    var artwork: Artwork? = nil
+
+    private static let leftPanel = customImage("sidebar-left")
+    private static let rightPanel = customImage("sidebar-right")
+    private static let undo = customImage("undo")
+    private static let redo = customImage("redo")
+    private static let search = customImage("search")
+    private static let close = customImage("close")
+    private static let add = customImage("add")
+    private static let remove = customImage("remove")
+    private static let folder = customImage("folder")
+    private static let document = customImage("document")
+    private static let trash = customImage("trash")
+    private static let link = customImage("link")
+    private static let more = customImage("more")
+    private static let refresh = customImage("refresh")
+    private static let home = customImage("home")
+    private static let surf = customImage("surf")
+    private static let reference = customImage("reference")
+    private static let comment = customImage("comment")
+    private static let edit = customImage("edit")
+    private static let copy = customImage("copy")
+    private static let external = customImage("external")
+    private static let bookPlus = customImage("book-plus", source: "others/symbols/actions/book-plus.svg")
+    private static let vaultStone = customImage("vault-stone", source: "others/symbols/actions/vault-stone.svg")
+    private static let equation = customImage("equation-sigma", source: "others/symbols/actions/equation-sigma.svg")
+    private static let conference = customImage("reference-conference", source: "others/symbols/reference/reference-conference.svg")
+    private static let sourceBackground = customImage("source-background")
+    private static let themeLight = customImage("theme-light")
+    private static let themeDark = customImage("theme-dark")
+    private static let overleaf = customImage("overleaf")
+    private static let extensions = customImage("extensions")
+    private static let shelter = customImage("shelter")
+    private static let pdf = customImage("file-pdf")
+    private static let markdown = customImage("file-markdown")
+    private static let latex = customImage("file-latex")
+    private static let latexProject = customImage("project-latex")
+    private static let word = customImage("file-word")
+    private static let pdfConvert = customImage("pdf-convert")
+    private static let pdfCompress = customImage("pdf-compress")
+    private static let filesCombine = customImage("files-combine")
+    private static let copilot = customImage("copilot")
+    private static let zotero = customImage("zotero")
+    private static let remarkableScribble = customImage("remarkable-scribble")
+    private static let settings = customImage("settings")
+    private static let filter = customImage("filter")
+    private static let filterActive = customImage("filter-active")
+    private static let previous = customImage("previous")
+    private static let next = customImage("next")
+    private static let back = customImage("back")
+    private static let forward = customImage("forward")
+    private static let chevronUp = customImage("chevron-up")
+    private static let chevronDown = customImage("chevron-down")
+    private static let check = customImage("check")
+    private static let save = customImage("save")
+    private static let export = customImage("export")
+    private static let stop = customImage("stop")
+    private static let alignLeft = customImage("align-left")
+    private static let alignCentre = customImage("align-centre")
+    private static let alignRight = customImage("align-right")
+    private static let alignJustify = customImage("align-justify")
+    private static let rectangle = customImage("rectangle")
+    private static let twoColumns = customImage("two-columns")
+    private static let image = customImage("image")
+    private static let table = customImage("table")
+    private static let shapes = customImage("shapes")
+    private static let statusSuccess = customImage("status-success")
+    private static let statusError = customImage("status-error")
+    private static let statusWarning = customImage("status-warning")
+    private static let statusInfo = customImage("status-info")
+    private static let fileAdd = customImage("file-add")
+    private static let fileSearch = customImage("file-search")
+    private static let folderAdd = customImage("folder-add")
+    private static let attachment = customImage("attachment")
+    private static let book = customImage("book")
+    private static let checkbox = customImage("checkbox")
+    private static let checkboxSelected = customImage("checkbox-selected")
+    private static let checkboxMixed = customImage("checkbox-mixed")
+    private static let tag = customImage("tag")
+    private static let viewGrid = customImage("view-grid")
+    private static let viewList = customImage("view-list")
+    private static let cloudSync = customImage("cloud-sync")
+    private static let cloudSynced = customImage("cloud-synced")
+    private static let cloudAttention = customImage("cloud-attention")
+    private static let cloudOffline = customImage("cloud-offline")
+    private static let webpage = customImage("webpage")
+    private static let thesis = customImage("thesis")
+    private static let newspaper = customImage("newspaper")
+    private static let collection = customImage("collection")
+    private static let codeBraces = customImage("code-braces")
+    private static let replace = customImage("replace")
+    private static let sort = customImage("sort")
+    private static let pencil = customImage("pencil")
+    private static let library = customImage("library")
+    private static let handwrittenNote = customImage("handwritten-note")
+    private static let assist = customImage("assist")
+    private static let evidence = customImage("evidence")
+    private static let highlighter = customImage("highlighter")
+    private static let rotateLeft = customImage("rotate-left")
+    private static let rotateRight = customImage("rotate-right")
+    private static let lockClosed = customImage("lock-closed")
+    private static let lockOpen = customImage("lock-open")
+    private static let duplicate = customImage("duplicate")
+    private static let outline = customImage("outline")
+    private static let adjustments = customImage("adjustments")
+    private static let helpCircle = customImage("help-circle")
+    private static let clearCircle = customImage("clear-circle")
+    private static let passageQuote = customImage("passage-quote")
+    private static let quoteComment = customImage("quote-comment")
+    private static let pencilTip = customImage("pencil-tip")
+    private static let expand = customImage("expand")
+    private static let minusCircle = customImage("minus-circle")
+    private static let errorOctagon = customImage("error-octagon")
+    private static let target = customImage("target")
+    private static let key = customImage("key")
+    private static let circleOutline = customImage("circle-outline")
+    private static let circleSolid = customImage("circle-solid")
+    private static let circleSelected = customImage("circle-selected")
+    private static let bold = customImage("bold")
+    private static let italic = customImage("italic")
+    private static let arrowUp = customImage("arrow-up")
+    private static let formatText = customImage("format-text")
+    private static let scanText = customImage("scan-text")
+    private static let proofread = customImage("proofread")
+    private static let portableTablet = customImage("portable-tablet")
+    private static let portableComputer = customImage("portable-computer")
+    private static let cloudDownload = customImage("cloud-download")
+    private static let cloudSolid = customImage("cloud-solid")
+    private static let driveMinus = customImage("drive-minus")
+    private static let playSolid = customImage("play-solid")
+    private static let terminal = customImage("terminal")
+    private static let textCursor = customImage("text-cursor")
+    private static let commentActive = customImage("comment-active")
+
+    private static func customImage(_ name: String, source: String? = nil) -> CustomSymbol? {
+        if let image = Bundle.main.image(forResource: NSImage.Name(name)) {
+            return CustomSymbol(image: image, isSymbolAsset: true)
+        }
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let urls = [Bundle.main.resourceURL?.appendingPathComponent("RemileIcons/\(name).svg"),
+                    Bundle.main.resourceURL?.appendingPathComponent("Brand/\(name).svg"),
+                    root.appendingPathComponent(source ?? "design/icons/\(name).svg")]
+        guard let image = urls.compactMap({ $0 }).compactMap({ NSImage(contentsOf: $0) }).first else { return nil }
+        return CustomSymbol(image: image, isSymbolAsset: false)
+    }
+
+    private static func image(for artwork: Artwork) -> CustomSymbol? {
+        switch artwork {
+        case .shelter: Self.shelter
+        case .pdf: Self.pdf
+        case .markdown: Self.markdown
+        case .latex: Self.latex
+        case .latexProject: Self.latexProject
+        case .word: Self.word
+        case .pdfConvert: Self.pdfConvert
+        case .pdfCompress: Self.pdfCompress
+        case .filesCombine: Self.filesCombine
+        case .copilot: Self.copilot
+        case .zotero: Self.zotero
+        case .remarkableScribble: Self.remarkableScribble
+        case .bookPlus: Self.bookPlus
+        case .vaultStone: Self.vaultStone
+        case .equation: Self.equation
+        case .conference: Self.conference
+        }
+    }
+
+    private static func image(forSystemName systemName: String) -> CustomSymbol? {
+        switch systemName {
+        case "sidebar.left": Self.leftPanel
+        case "sidebar.right": Self.rightPanel
+        case "arrow.uturn.backward": Self.undo
+        case "arrow.uturn.forward": Self.redo
+        case "magnifyingglass": Self.search
+        case "xmark": Self.close
+        case "plus": Self.add
+        case "minus": Self.remove
+        case "folder": Self.folder
+        case "doc.text": Self.document
+        case "trash": Self.trash
+        case "link": Self.link
+        case "ellipsis": Self.more
+        case "arrow.clockwise": Self.refresh
+        case "house": Self.home
+        case "water.waves": Self.surf
+        case "books.vertical": Self.reference
+        case "bubble.left.and.bubble.right": Self.comment
+        case "square.and.pencil": Self.edit
+        case "doc.on.doc": Self.copy
+        case "arrow.up.forward": Self.external
+        case "circle.lefthalf.filled": Self.sourceBackground
+        case "sun.max": Self.themeLight
+        case "moon": Self.themeDark
+        case "leaf": Self.overleaf
+        case "puzzlepiece.extension": Self.extensions
+        case "gearshape": Self.settings
+        case "line.3.horizontal.decrease": Self.filter
+        case "line.3.horizontal.decrease.circle": Self.filterActive
+        case "chevron.left": Self.previous
+        case "chevron.right": Self.next
+        case "arrow.left": Self.back
+        case "arrow.right": Self.forward
+        case "chevron.up": Self.chevronUp
+        case "chevron.down": Self.chevronDown
+        case "checkmark": Self.check
+        case "square.and.arrow.down": Self.save
+        case "square.and.arrow.up": Self.export
+        case "stop.fill": Self.stop
+        case "text.alignleft": Self.alignLeft
+        case "text.aligncenter": Self.alignCentre
+        case "text.alignright": Self.alignRight
+        case "text.justify": Self.alignJustify
+        case "rectangle": Self.rectangle
+        case "rectangle.split.2x1": Self.twoColumns
+        case "photo": Self.image
+        case "tablecells": Self.table
+        case "square.on.circle": Self.shapes
+        case "checkmark.circle": Self.statusSuccess
+        case "exclamationmark.circle": Self.statusError
+        case "exclamationmark.triangle": Self.statusWarning
+        case "info.circle": Self.statusInfo
+        case "doc.badge.plus": Self.fileAdd
+        case "doc.text.magnifyingglass": Self.fileSearch
+        case "folder.badge.plus": Self.folderAdd
+        case "paperclip": Self.attachment
+        case "book.closed": Self.book
+        case "doc.richtext": Self.pdf
+        case "doc.on.clipboard": Self.copy
+        case "square": Self.checkbox
+        case "checkmark.square": Self.checkboxSelected
+        case "minus.square": Self.checkboxMixed
+        case "tag": Self.tag
+        case "square.grid.2x2": Self.viewGrid
+        case "list.bullet": Self.viewList
+        case "icloud": Self.cloudSync
+        case "checkmark.icloud": Self.cloudSynced
+        case "exclamationmark.icloud": Self.cloudAttention
+        case "icloud.slash": Self.cloudOffline
+        case "globe": Self.webpage
+        case "graduationcap": Self.thesis
+        case "newspaper": Self.newspaper
+        case "square.stack.3d.up": Self.collection
+        case "curlybraces": Self.codeBraces
+        case "arrow.left.arrow.right": Self.replace
+        case "arrow.up.arrow.down": Self.sort
+        case "pencil.line": Self.pencil
+        case "doc": Self.document
+        case "doc.plaintext": Self.document
+        case "text.book.closed": Self.book
+        case "text.bubble": Self.comment
+        case "square.stack": Self.collection
+        case "cloud": Self.cloudSync
+        case "tray.full": Self.library
+        case "scribble.variable": Self.handwrittenNote
+        case "sparkles": Self.assist
+        case "sparkle.magnifyingglass": Self.evidence
+        case "highlighter": Self.highlighter
+        case "rotate.left": Self.rotateLeft
+        case "rotate.right": Self.rotateRight
+        case "lock.fill": Self.lockClosed
+        case "lock.open.fill": Self.lockOpen
+        case "plus.square.on.square": Self.duplicate
+        case "list.bullet.indent": Self.outline
+        case "slider.horizontal.3": Self.adjustments
+        case "questionmark.circle": Self.helpCircle
+        case "xmark.circle.fill": Self.clearCircle
+        case "text.quote": Self.passageQuote
+        case "quote.bubble": Self.quoteComment
+        case "pencil.tip": Self.pencilTip
+        case "arrow.up.left.and.arrow.down.right": Self.expand
+        case "minus.circle": Self.minusCircle
+        case "xmark.octagon": Self.errorOctagon
+        case "scope": Self.target
+        case "key": Self.key
+        case "circle": Self.circleOutline
+        case "circle.fill": Self.circleSolid
+        case "largecircle.fill.circle": Self.circleSelected
+        case "bold": Self.bold
+        case "italic": Self.italic
+        case "arrow.up": Self.arrowUp
+        case "textformat": Self.formatText
+        case "text.viewfinder": Self.scanText
+        case "text.badge.checkmark": Self.proofread
+        case "ipad": Self.portableTablet
+        case "laptopcomputer": Self.portableComputer
+        case "icloud.and.arrow.down": Self.cloudDownload
+        case "cloud.fill": Self.cloudSolid
+        case "externaldrive.badge.minus": Self.driveMinus
+        case "play.fill": Self.playSolid
+        case "terminal": Self.terminal
+        case "key.fill": Self.key
+        case "text.cursor": Self.textCursor
+        case "text.bubble.fill": Self.commentActive
+        default: nil
+        }
+    }
 
     var body: some View {
+        let custom = artwork.flatMap { Self.image(for: $0) } ?? Self.image(forSystemName: systemName)
         let adjustment: CGSize = switch systemName {
         case "chevron.left": CGSize(width: 1, height: 0)
         case "chevron.right": CGSize(width: -0.5, height: 0)
-        case "rotate.left": CGSize(width: -1.5, height: -1)
-        case "rotate.right": CGSize(width: 1.5, height: -1)
-        case "doc.badge.arrow.up", "doc.badge.plus", "externaldrive.badge.minus": CGSize(width: 1.5, height: 0)
-        case "folder.badge.plus": CGSize(width: -1.5, height: 0)
+        case "doc.badge.arrow.up", "externaldrive.badge.minus": CGSize(width: 1.5, height: 0)
         case "cloud", "cloud.fill": CGSize(width: 0, height: -0.5)
         default: .zero
         }
-        Image(systemName: systemName)
-            .font(.system(size: pointSize, weight: .regular))
-            .imageScale(.medium).symbolRenderingMode(.monochrome)
-            .offset(x: adjustment.width, y: opticalOffset + adjustment.height)
-            .frame(width: slot, height: slot, alignment: .center)
+        Group {
+            if let custom, custom.isSymbolAsset {
+                Image(nsImage: custom.image.withSymbolConfiguration(.init(pointSize: pointSize * RemileSymbol.customAssetScale, weight: .regular, scale: .medium)) ?? custom.image)
+                    .renderingMode(.template).imageScale(.medium)
+                    .offset(y: opticalOffset)
+            } else if let custom {
+                Image(nsImage: custom.image).renderingMode(.template).resizable().scaledToFit()
+                    .frame(width: min(slot, pointSize * 1.15), height: min(slot, pointSize * 1.15))
+                    .offset(y: opticalOffset)
+            } else {
+                Image(systemName: systemName)
+                    .font(.system(size: pointSize, weight: .regular))
+                    .imageScale(.medium).symbolRenderingMode(.monochrome)
+                    .offset(x: adjustment.width, y: opticalOffset + adjustment.height)
+            }
+        }.frame(width: slot, height: slot, alignment: .center)
     }
-    static func nativeImage(systemName: String, description: String?, pointSize: CGFloat = RemileSymbol.size) -> NSImage? {
-        NSImage(systemSymbolName: systemName, accessibilityDescription: description)?
+    static func nativeImage(artwork: Artwork, pointSize: CGFloat = RemileSymbol.size) -> NSImage? {
+        nativeTemplate(image(for: artwork), pointSize: pointSize)
+    }
+    private static func nativeTemplate(_ source: CustomSymbol?, pointSize: CGFloat) -> NSImage? {
+        guard let source, let image = source.image.copy() as? NSImage else { return nil }
+        if source.isSymbolAsset {
+            return image.withSymbolConfiguration(.init(pointSize: pointSize * RemileSymbol.customAssetScale, weight: .regular, scale: .medium))
+        }
+        image.size = NSSize(width: pointSize * 1.15, height: pointSize * 1.15)
+        image.isTemplate = true
+        return image
+    }
+    static func nativeImage(systemName: String, description: String?, pointSize: CGFloat = RemileSymbol.size,
+                            useCustom: Bool = true) -> NSImage? {
+        if useCustom, let image = nativeTemplate(image(forSystemName: systemName), pointSize: pointSize) { return image }
+        return NSImage(systemSymbolName: systemName, accessibilityDescription: description)?
             .withSymbolConfiguration(.init(pointSize: pointSize, weight: .regular, scale: .medium))
     }
 }
@@ -821,8 +1118,13 @@ struct SymbolIcon: View {
 struct SymbolLabel: View {
     let title: String
     let systemImage: String
-    init(_ title: String, systemImage: String) { self.title = title; self.systemImage = systemImage }
-    var body: some View { Label { Text(title) } icon: { SymbolIcon(systemName: systemImage) } }
+    let artwork: SymbolIcon.Artwork?
+    init(_ title: String, systemImage: String, artwork: SymbolIcon.Artwork? = nil) {
+        self.title = title
+        self.systemImage = systemImage
+        self.artwork = artwork
+    }
+    var body: some View { Label { Text(title) } icon: { SymbolIcon(systemName: systemImage, artwork: artwork) } }
 }
 
 struct SymbolLabelStyle: LabelStyle {

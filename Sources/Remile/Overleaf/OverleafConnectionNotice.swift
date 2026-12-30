@@ -19,7 +19,7 @@ struct OverleafConnectionNotice: View {
                 Button("Connect", action: agree).keyboardShortcut(.defaultAction)
             }
         }.fixedSize(horizontal: false, vertical: true).padding(RemileControl.rowSpacing * 2)
-            .frame(width: 440).background(RemileStyle.background).tint(RemileStyle.accent)
+            .remileDialogSize(.decision).background(RemileStyle.background).tint(RemileStyle.accent)
     }
 }
 
@@ -51,7 +51,7 @@ struct OverleafLiveSyncNotice: View {
             }.padding(18)
         }
         .foregroundStyle(RemileStyle.ink)
-        .frame(width: 440).fixedSize(horizontal: false, vertical: true)
+        .remileDialogSize(.decision).fixedSize(horizontal: false, vertical: true)
         .background(theme.pane)
         .task { cancelFocused = true }
     }

@@ -15,8 +15,8 @@ enum RetroCoastArtwork {
         var aspectRatio: CGFloat { size.width / size.height }
     }
 
-    // Composition coordinates match half of the original Home SVG's cropped viewBox.
     static let homeLantern = CGPoint(x: 208.5, y: 38.5)
+    static let sidebarLantern = CGPoint(x: 120, y: 13)
     private static let daylight = Frames(dark: false)
     private static let moonlight = Frames(dark: true)
     static let light: CGImage? = {
@@ -127,6 +127,7 @@ private struct PixelCoastDrawing {
                  (127, 105, 30), (164, 94, 18), (177, 108, 26), (230, 99, 33), (245, 104, 24)])
         reflection(x: 130, y: 82, rows: 28, width: dark ? 53 : 71)
         reflection(x: 214, y: 98, rows: 13, width: 25)
+        paperBoat(x: 97, waterline: 91, scale: 0.8)
 
         // The tower sits on a ledge, with a darker cliff face above the surf.
         polygon(shadow, [(143, 92), (153, 89), (160, 85), (169, 84), (180, 80), (186, 76),
@@ -181,6 +182,7 @@ private struct PixelCoastDrawing {
         ripples([(44, 71, 20), (67, 73, 16), (90, 68, 30), (6, 81, 23), (37, 83, 21),
                  (86, 85, 20), (111, 87, 26), (31, 90, 19), (61, 92, 20), (99, 94, 32)])
         reflection(x: 37, y: 62, rows: 26, width: dark ? 24 : 34)
+        paperBoat(x: 62, waterline: 84, scale: 1)
 
         polygon(rock, [(92, 61), (103, 56), (113, 54), (120, 54), (129, 51), (140, 47),
                        (140, 61), (127, 62)])
@@ -204,7 +206,7 @@ private struct PixelCoastDrawing {
                        (88, 79), (100, 78), (112, 76), (124, 75), (136, 73)] {
             fill(x, y, 1, 3, shadow)
         }
-        for (x, y) in [(92, 68), (117, 64)] {
+        for (x, y) in [(15, 63), (45, 59), (92, 68), (117, 64)] {
             fill(x, y, 3, 7, shadow)
             fill(x - 1, y, 5, 1, foam)
             fill(x - 2, y + 7, 8, 1, rock)
@@ -225,19 +227,37 @@ private struct PixelCoastDrawing {
         if dark {
             moon(73, 3, size: 0.48)
             stars([(62, 5), (81, 4), (90, 7), (101, 10), (107, 5), (118, 9), (127, 4), (136, 7)])
-            beam(x: 127, y: 16, reach: 116)
+            beam(x: 120, y: 13, reach: 60)
         } else {
             sun(75, 6, radius: 3)
         }
-        polygon(horizon, [(0, 24), (19, 24), (30, 25), (49, 25), (76, 26), (104, 26),
-                          (130, 23), (144, 22), (144, 28), (0, 28)])
-        gradient(CGRect(x: 0, y: 27, width: 144, height: 7), from: waves, to: sea)
-        waterTexture(width: 144, top: 27, bottom: 34, count: 22)
-        reflection(x: 75, y: 27, rows: 7, width: 24)
-        ripples([(11, 32, 13), (31, 33, 19), (52, 29, 24), (79, 30, 26), (59, 32, 37), (105, 33, 37)])
-        polygon(rock, [(119, 27), (125, 25), (134, 24), (144, 22), (144, 29), (119, 28)])
-        polygon(stone, [(119, 27), (126, 25), (134, 24), (130, 27), (123, 28)])
-        lighthouse(at: CGPoint(x: 127, y: 16), scale: 0.34)
+        polygon(horizon, [(0, 18), (22, 19), (45, 21), (73, 22), (101, 21),
+                          (125, 18), (144, 17), (144, 23), (0, 23)])
+        gradient(CGRect(x: 0, y: 21, width: 144, height: 13), from: waves, to: sea)
+        waterTexture(width: 144, top: 21, bottom: 34, count: 28)
+        reflection(x: 75, y: 22, rows: 11, width: 24)
+        ripples([(11, 29, 13), (31, 32, 19), (52, 25, 24), (79, 27, 26), (59, 31, 37), (105, 33, 37)])
+        polygon(rock, [(84, 34), (93, 32), (101, 30), (111, 29), (127, 28),
+                       (136, 26), (144, 22), (144, 29), (136, 30), (126, 32), (111, 33)])
+        polygon(stone, [(84, 34), (99, 31), (111, 29), (127, 28), (138, 25),
+                        (144, 22), (144, 25), (135, 28), (125, 30), (110, 31), (97, 33)])
+        paperBoat(x: 92, waterline: 26, scale: 0.43)
+        lighthouse(at: RetroCoastArtwork.sidebarLantern, scale: 0.43)
+    }
+
+    private func paperBoat(x: Int, waterline: Int, scale: CGFloat) {
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.translateBy(x: CGFloat(x), y: CGFloat(waterline))
+        context.scaleBy(x: scale, y: scale)
+        fill(-8, 0, 15, 1, shadow)
+        fill(-12, 2, 8, 1, foam)
+        fill(-2, 3, 5, 1, plaster)
+        fill(5, 2, 5, 1, foam)
+        polygon(ivory, [(-6, -2), (-1, -10), (6, -2)])
+        polygon(brass, [(-1, -10), (6, -2), (0, -2)])
+        polygon(plaster, [(-12, -6), (0, -3), (12, -6), (6, 0), (-6, 0)])
+        polygon(ivory, [(-12, -6), (6, 0), (-6, 0)])
     }
 
     private func lighthouse(at lamp: CGPoint, scale: CGFloat) {
@@ -271,8 +291,11 @@ private struct PixelCoastDrawing {
         fill(-8, 4, 16, 1, stone)
         fill(-6, -4, 13, 8, shadow)
         for pane in [-5, -2, 1, 4] {
-            fill(pane, -3, 2, 7, dark ? brass : haze)
+            fill(pane, -3, 2, 7, dark ? brass : waves)
             fill(pane, -1, 2, 3, dark ? 0xFFF0BC : foam)
+        }
+        if scale < 0.5 {
+            fill(0, -3, 1, 7, shadow)
         }
         polygon(shadow, [(-9, -4), (-6, -6), (-1, -11), (1, -11), (6, -6), (9, -4)])
         polygon(rock, [(-8, -5), (-2, -10), (0, -11), (-2, -5)])

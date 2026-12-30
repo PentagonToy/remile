@@ -9,7 +9,7 @@ struct WorkspaceShortcutSettings: View {
 
     var body: some View {
         PreferencePage {
-            PreferenceSection("Workspace shortcuts") {
+            PreferenceSection("Workspaces") {
                 ForEach(WorkspaceDestination.allCases) { destination in
                     let shortcut = shortcuts[destination]
                     LabeledContent(destination.title) {
@@ -55,7 +55,7 @@ private struct WorkspaceShortcutRecorder: View {
                 Button("Save") { save() }.disabled(recorded == nil).keyboardShortcut(.defaultAction)
             }
         }
-        .padding(22).frame(width: 390).background(RemileStyle.background)
+        .padding(22).remileDialogSize(.confirmation).background(RemileStyle.background)
         .background(ShortcutKeyCapture(perform: record))
         .buttonStyle(RemileActionStyle())
     }

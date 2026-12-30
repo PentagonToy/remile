@@ -10,29 +10,33 @@ struct HomePanorama<Actions: View>: View {
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        let horizontal = width >= 600
-        let inset: CGFloat = horizontal && !shallow ? 20 : 16
-        let columnWidth = min(410, (width - 2 * inset) * 0.44)
-        let artworkWidth = max(0, width - 2 * inset - (horizontal ? columnWidth + 20 : 0))
-        let artworkHeight = min(shallow ? 148 : 224, artworkWidth * 0.4)
-        let wideArtwork = shallow && artworkWidth > artworkHeight * 3
+        let horizontal = showsArtwork && width >= 600
+        let inset: CGFloat = horizontal && !shallow && width >= 740 ? 24 : 16
+        let columnWidth = min(410 + 2 * inset, width * 0.5)
+        let artworkWidth = width - columnWidth
         let outline = RoundedRectangle(cornerRadius: theme.cardRadius)
         Group {
-            if showsArtwork && horizontal {
-                HStack(spacing: 20) {
-                    entry.frame(width: columnWidth, alignment: .leading)
-                    panorama(wide: wideArtwork).frame(width: artworkWidth, height: artworkHeight)
+            if horizontal {
+                HStack(spacing: 0) {
+                    entry.padding(inset).frame(width: columnWidth, alignment: .leading)
+                    // The coast fills the page to its edge, including when actions wrap.
+                    Color.clear.frame(minHeight: min(shallow ? 156 : 232, artworkWidth * 0.4))
+                        .overlay { panorama(wide: shallow && artworkWidth > 530) }
+                        .overlay(alignment: .leading) { seam(vertical: true) }
                 }
             } else {
-                VStack(alignment: .leading, spacing: 16) {
-                    entry
-                    if showsArtwork { panorama(wide: false).frame(width: artworkWidth, height: artworkHeight) }
+                VStack(alignment: .leading, spacing: 0) {
+                    entry.padding(inset)
+                    if showsArtwork {
+                        panorama(wide: true)
+                            .frame(height: width / RetroCoastArtwork.Frame.sidebar.aspectRatio)
+                            .overlay(alignment: .top) { seam(vertical: false) }
+                    }
                 }
             }
         }
-        .padding(inset)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(theme.surface, in: outline)
+        .background(theme.surface).clipShape(outline)
         .overlay {
             if theme == .retro {
                 outline.strokeBorder(theme.ink.opacity(contrast == .increased ? 0.65 : 0.29))
@@ -42,11 +46,15 @@ struct HomePanorama<Actions: View>: View {
         .popFrame(theme == .pop, radius: theme.cardRadius, depth: 5)
     }
 
+    private func seam(vertical: Bool) -> some View {
+        WorkspaceRule(vertical: vertical, emphasized: theme == .pop)
+    }
+
     private var entry: some View {
         VStack(alignment: .leading, spacing: shallow ? 12 : 18) {
             ViewThatFits(in: .horizontal) {
-                headline(size: shallow ? 30 : 38).fixedSize()
-                headline(size: shallow ? 26 : 33).fixedSize()
+                headline(size: shallow || width < 600 ? 30 : 38).fixedSize()
+                headline(size: shallow || width < 600 ? 26 : 33).fixedSize()
                 headline(size: 23).fixedSize()
                 headline(size: 23).lineLimit(2).minimumScaleFactor(0.72)
             }
@@ -57,75 +65,44 @@ struct HomePanorama<Actions: View>: View {
         }
     }
 
-    private func headline(size: CGFloat) -> some View {
-        ZStack(alignment: .leading) {
-            headline(size: size, in: theme)
-            headline(size: size, in: theme == .retro ? .pop : .retro).hidden()
-        }
-    }
-
-    private func headline(size: CGFloat, in theme: WorkspaceVisualTheme) -> Text {
-        let type = Font.system(size: size, weight: theme == .pop ? .semibold : .medium, design: .serif)
+    private func headline(size: CGFloat) -> Text {
+        let type = Font.system(size: size, weight: .semibold, design: .serif)
         let period = RemileBrand.period(in: theme)
-        if theme == .pop {
-            let phrase = Text("a few words").italic().foregroundColor(RemilePop.headline)
-            return Text("Across time,\n\(phrase) find you here\(period)").font(type).tracking(-0.4)
-        }
-        let wording = RemileBrand.tagline.dropLast().replacingOccurrences(of: ", ", with: ",\n")
-        return Text("\(wording)\(period)").font(type).tracking(-0.4)
+        let phrase = Text("a few words").italic().foregroundColor(theme == .pop ? RemilePop.headline : theme.accent)
+        return Text("Across time,\n\(phrase) find you here\(period)").font(type).tracking(-0.4)
     }
 
     private func panorama(wide: Bool) -> some View {
-        let outline = RoundedRectangle(cornerRadius: theme.controlRadius)
         let scene = wide ? "cobalt-sidebar" : "cobalt-home"
-        return Group {
-            if theme == .pop, let image = RemileArtwork.image(scene, dark: scheme == .dark) {
-                GeometryReader { geometry in
-                    Image(nsImage: image).resizable().scaledToFill()
-                        .overlay { CobaltBeaconLight(scene: wide ? .sidebar : .home) }
-                        .frame(width: geometry.size.width, height: geometry.size.height, alignment: .trailing)
-                }
-            } else if wide {
-                GeometryReader { geometry in
-                    RetroCoastPicture(frame: .sidebar)
-                        .aspectRatio(RetroCoastArtwork.Frame.sidebar.aspectRatio, contentMode: .fill)
-                        .frame(width: geometry.size.width, height: geometry.size.height, alignment: .trailing)
-                }
-            } else {
-                retroPanorama
-            }
-        }
-        .clipShape(outline)
-        .overlay {
-            if theme == .retro {
-                outline.strokeBorder(theme.ink.opacity(contrast == .increased ? 0.62 : 0.24))
-                    .allowsHitTesting(false)
-            }
-        }
-        .popFrame(theme == .pop, radius: theme.controlRadius, depth: 2)
-        .accessibilityHidden(true).allowsHitTesting(false)
-    }
-
-    private var retroPanorama: some View {
-        GeometryReader { geometry in
-            let viewport = RetroCoastArtwork.Frame.panorama.size
+        let viewport = wide ? RetroCoastArtwork.Frame.sidebar.size : RetroCoastArtwork.Frame.panorama.size
+        let lamp = wide ? RetroCoastArtwork.sidebarLantern : RetroCoastArtwork.homeLantern
+        return GeometryReader { geometry in
             let size = geometry.size
             let scale = max(size.width / viewport.width, size.height / viewport.height)
-            let imageHeight = viewport.height * scale
-            let lamp = CGPoint(x: size.width - (viewport.width - RetroCoastArtwork.homeLantern.x) * scale,
-                               y: (size.height - imageHeight) / 2 + RetroCoastArtwork.homeLantern.y * scale)
-            let reach = min(195 * scale, lamp.x)
-            ZStack(alignment: .trailing) {
-                RetroCoastPicture(frame: .panorama)
-                    .frame(width: viewport.width * scale, height: imageHeight)
-                    .frame(width: size.width, height: size.height, alignment: .trailing)
-                if scheme == .dark && reach > 0 {
+            let width = viewport.width * scale
+            let height = viewport.height * scale
+            // Hold the lantern in place until cropping would cut into the paper boat.
+            let crop = min((width - size.width) * lamp.x / viewport.width, (wide ? 80 : 78) * scale)
+            let centre = CGPoint(x: width / 2 - crop, y: size.height / 2)
+            if theme == .pop, let image = RemileArtwork.image(scene, dark: scheme == .dark) {
+                Image(nsImage: image).resizable()
+                    .frame(width: width, height: height)
+                    .overlay { CobaltBeaconLight(scene: wide ? .sidebar : .home) }
+                    .position(centre)
+            } else {
+                RetroCoastPicture(frame: wide ? .sidebar : .panorama)
+                    .frame(width: width, height: height)
+                    .position(centre)
+                if scheme == .dark && !wide {
+                    let lightX = lamp.x * scale - crop
+                    let reach = min(195 * scale, lightX)
                     RetroCoastBeam()
                         .frame(width: reach, height: 34 * scale)
-                        .position(x: lamp.x - reach / 2, y: lamp.y)
+                        .position(x: lightX - reach / 2, y: (size.height - height) / 2 + lamp.y * scale)
                 }
-            }.frame(width: size.width, height: size.height)
+            }
         }
+        .clipped().accessibilityHidden(true).allowsHitTesting(false)
     }
 }
 
@@ -135,9 +112,9 @@ struct CobaltBeaconLight: View {
 
         var anchor: UnitPoint {
             switch self {
-            case .home: UnitPoint(x: 727.1 / 960, y: 139 / 384)
+            case .home: UnitPoint(x: 696.3 / 960, y: 132 / 384)
             case .sidebar: UnitPoint(x: 409.25 / 500, y: 43 / 116)
-            case .harbour: UnitPoint(x: 307.66 / 420, y: 143 / 374)
+            case .harbour: UnitPoint(x: 338.7 / 420, y: 129 / 420)
             }
         }
     }
@@ -147,8 +124,9 @@ struct CobaltBeaconLight: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        if let layer = RemileArtwork.image("cobalt-\(scene.rawValue)-beam", dark: scheme == .dark) {
+        if scheme == .dark, let layer = RemileArtwork.image("cobalt-\(scene.rawValue)-beam", dark: true) {
             let beam = Image(nsImage: layer).resizable()
+                .scaleEffect(x: scene == .sidebar ? 0.6 : 1, y: 1, anchor: scene.anchor)
             Group {
                 if animates {
                     DecorativeTimeline { date in

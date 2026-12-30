@@ -20,6 +20,7 @@ struct ReaderSplit<Pane: View, Content: View>: View {
     var maximum: CGFloat = 440
     var minimumContent: CGFloat = 380
     var preferPaneWhenNarrow = false
+    var narrowPanePresented: Binding<Bool>? = nil
     var label = "Sidebar"
     var revealToken = ""
     var paneSurface: Color? = nil
@@ -59,7 +60,9 @@ struct ReaderSplit<Pane: View, Content: View>: View {
             let width = Self.constrained(state.width ?? preferred, available: geometry.size.width, minimum: minimum, maximum: maximum, content: minimumContent)
             let narrow = geometry.size.width < minimum + minimumContent + Self.handleWidth
             let gutter: CGFloat = isPresented ? Self.handleWidth : 0
-            let effective: CGFloat = !isPresented ? 0 : state.collapsed < 0 ? 0 : state.collapsed > 0 ? max(0, geometry.size.width - Self.handleWidth) : narrow ? (preferPaneWhenNarrow ? max(0, geometry.size.width - Self.handleWidth) : 0) : width
+            let effective: CGFloat = if !isPresented { 0 }
+            else if narrow, let narrowPanePresented { narrowPanePresented.wrappedValue ? max(0, geometry.size.width - Self.handleWidth) : 0 }
+            else { state.collapsed < 0 ? 0 : state.collapsed > 0 ? max(0, geometry.size.width - Self.handleWidth) : narrow ? (preferPaneWhenNarrow ? max(0, geometry.size.width - Self.handleWidth) : 0) : width }
             let remaining = max(0, geometry.size.width - gutter - effective)
             let overlap = overlaysBoundary && !narrow && state.collapsed == 0 ? gutter / 2 : 0
             let handle = grip(width: width, available: geometry.size.width, drawsBackground: overlap == 0)
@@ -111,9 +114,10 @@ struct ReaderSplit<Pane: View, Content: View>: View {
     private func grip(width: CGFloat, available: CGFloat, drawsBackground: Bool) -> some View {
         let narrow = available < minimum + minimumContent + Self.handleWidth
         let canResize = state.collapsed == 0 && !narrow
-        let paneVisible = state.collapsed > 0 || (state.collapsed == 0 && preferPaneWhenNarrow)
+        let defaultPaneVisible = state.collapsed > 0 || (state.collapsed == 0 && preferPaneWhenNarrow)
+        let paneVisible = narrow ? (narrowPanePresented?.wrappedValue ?? defaultPaneVisible) : defaultPaneVisible
         let active = canResize && (hoveringDivider || state.origin != nil)
-        let toolbarHeight = max(dividerToolbars.pane, dividerToolbars.content)
+        let toolbarHeight = min(dividerToolbars.pane, dividerToolbars.content)
         let edgeStart = toolbarHeight > 0 ? toolbarHeight + 1 / max(1, displayScale) : 0
         // Extend towards the next pane without covering the leading scrollbar or widening the gutter.
         let reach: CGFloat = 6
@@ -132,7 +136,8 @@ struct ReaderSplit<Pane: View, Content: View>: View {
             if !canResize {
                 let action = narrow ? (paneVisible ? "Show main pane" : "Show " + label) : "Restore split view"
                 Button {
-                    state.collapsed = Self.toggledCollapse(state.collapsed, narrow: narrow, preferPane: preferPaneWhenNarrow)
+                    if narrow, let narrowPanePresented { narrowPanePresented.wrappedValue.toggle() }
+                    else { state.collapsed = Self.toggledCollapse(state.collapsed, narrow: narrow, preferPane: preferPaneWhenNarrow) }
                 } label: {
                     SymbolIcon(systemName: paneVisible == (side == .trailing) ? "chevron.right" : "chevron.left")
                         .frame(width: 14, height: 40)
@@ -178,7 +183,18 @@ struct ReaderSplit<Pane: View, Content: View>: View {
                                 dividerHalf(paneSurface, toolbarHeight: dividerToolbars.pane, focused: dividerToolbarFocus.pane)
                             }
                         }
-                    } else if !canResize && paneVisible { paneSurface }
+                    } else if !canResize {
+                        // Continue the visible toolbar across the collapsed pane's handle.
+                        let height = paneVisible ? dividerToolbars.pane : dividerToolbars.content
+                        VStack(spacing: 0) {
+                            if height > 0 {
+                                WorkspaceFocusBar(focused: paneVisible ? dividerToolbarFocus.pane : dividerToolbarFocus.content)
+                                    .frame(height: height)
+                                WorkspaceRule()
+                            }
+                            (paneVisible ? paneSurface : contentSurface) ?? .clear
+                        }
+                    }
                 }.allowsHitTesting(false)
             }
     }

@@ -212,6 +212,14 @@ Task { @MainActor in
         check(!fm.fileExists(atPath: allocated.path), "The utility queue removes discarded build files")
         let keep = cacheRoot.appendingPathComponent("user-file"); try Data([1]).write(to: keep)
         TeXCache.discard(keep); check(fm.fileExists(atPath: keep.path), "Cache disposal cannot remove an unowned path")
+        let submission = TeXCache.allocate("Submission", under: cacheRoot)
+        try fm.createDirectory(at: submission, withIntermediateDirectories: true)
+        try Data([1]).write(to: submission.appendingPathComponent("source"))
+        let beforeSubmission = TeXCache.activeCount
+        try TeXCache.discardImmediately(submission)
+        check(!fm.fileExists(atPath: submission.path) && TeXCache.activeCount == beforeSubmission - 1, "Submission files are removed before the check finishes")
+        try TeXCache.discardImmediately(keep)
+        check(fm.fileExists(atPath: keep.path), "Immediate disposal cannot remove an unowned path")
         let width = 6000, height = 3000
         let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
         context.setFillColor(NSColor.gray.cgColor); context.fill(CGRect(x: 0, y: 0, width: width, height: height))

@@ -35,6 +35,21 @@ struct CopilotCompletionContext {
         self.lineEnding = lineEnding
     }
 
+    // The server can suppress prose completions in the middle of a line. Move
+    // following prose to a separate line in the request only. Keep the original
+    // text and UTF-16 offsets for validation, including any closing punctuation.
+    var requestSource: String {
+        guard !allowsCode, cursor < source.utf16.count,
+              let index = Range(NSRange(location: cursor, length: 0), in: source)?.lowerBound,
+              !source[index].isNewline else { return source }
+        let tail = source[index...]
+        let line = tail.prefix(while: { !$0.isNewline })
+        if line.allSatisfy({ ")]”’.,;:!?".contains($0) || $0.isWhitespace }) {
+            return String(source[..<index] + tail.dropFirst(line.count))
+        }
+        return source[..<index] + "\n" + tail
+    }
+
     private static let setupCommand = #"^[ \t]*\\(?:documentclass|LoadClass|usepackage|RequirePackage|(?:new|renew|provide)(?:command|environment|theorem)|newacro(?:plural)?|acrodef(?:plural)?|Declare[A-Za-z]+|(?:e|g|x)?def|let|(?:new|set|addto)length|(?:new|set|addto)counter|hypersetup|geometry|usetikzlibrary|tikzset|pgfplotsset|bibliographystyle)\*?(?![A-Za-z@])"#
     private static let setupLine = try! NSRegularExpression(pattern: setupCommand)
     private static let openSetupArgument = try! NSRegularExpression(
@@ -104,9 +119,10 @@ struct CopilotCompletionContext {
         let before = source[..<left.upperBound], after = source[right.lowerBound...]
         if allowsCode {
             let code = removingRepeatedClosingBraces(addition, before: before, after: after)
-            guard !code.allSatisfy(\.isWhitespace),
+            guard code.utf16.count <= 65_536, !code.allSatisfy(\.isWhitespace),
                   code.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) || $0 == "\n" || $0 == "\t" }),
                   code.unicodeScalars.allSatisfy({ $0.value != 0xfffc }) else { return nil }
+            if TeXMathEditing.isInMath(document, caret: cursor), !Self.isMathCompatible(code, after: String(before)) { return nil }
             let text = code.replacingOccurrences(of: "\n", with: lineEnding)
             return (text, matched.count + code.utf16.count, addition != code || !preserved.isEmpty, true)
         }
@@ -114,7 +130,36 @@ struct CopilotCompletionContext {
             before: String(before.suffix(InlineWordCompletion.contextBefore)),
             after: String(after.prefix(InlineWordCompletion.contextAfter)), latex: latex)
         else { return nil }
-        return (text, matched.count + text.utf16.count, addition != text || !preserved.isEmpty, false)
+        var suggestion = text
+        if let next = after.first, next.isLetter {
+            // Only split a joined word when the server explicitly supplies the separator.
+            let followingWord = after.prefix(while: InlineWordCompletion.isWordCharacter)
+            guard addition.hasPrefix(text + " "),
+                  let separated = prefix.separatingInsertion(text, from: after) else { return nil }
+            let predictedNext = addition.dropFirst(text.count + 1).prefix(while: InlineWordCompletion.isWordCharacter)
+            guard predictedNext.isEmpty || predictedNext.lowercased() == followingWord.lowercased() else { return nil }
+            suggestion = separated
+        }
+        return (suggestion, matched.count + suggestion.utf16.count, addition != suggestion || !preserved.isEmpty, false)
+    }
+
+    private static func isMathCompatible(_ suggestion: String, after leading: String) -> Bool {
+        // Check the context at each match: a completion can close maths or enter \text{}.
+        let candidate = (leading + suggestion) as NSString
+        let start = (leading as NSString).length
+        let patterns = [#"\\(?:item|emph|ac|acs|acl|acp|section|paragraph)\b"#,
+                        #"\b[A-Za-z]{3,}\s+[A-Za-z]{2,}\s+[A-Za-z]{2,}\b"#]
+        let range = NSRange(location: 0, length: (suggestion as NSString).length)
+        for pattern in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
+            for match in regex.matches(in: suggestion, range: range) {
+                let position = start + match.range.location
+                if TeXMathEditing.isInMath(candidate, caret: position) && !TeXMathEditing.allowsProse(in: candidate, caret: position) {
+                    return false
+                }
+            }
+        }
+        return true
     }
 
     private static let braces = try! NSRegularExpression(pattern: #"\\[^\n]|%[^\n]*|[{}]"#)
@@ -448,17 +493,18 @@ struct CopilotFeatures: OptionSet, Sendable {
             guard Self.isEnabled(in: defaults), Self.networkAvailable, status == .ready, rpc === client else { return nil }
             let language = latex ? "latex" : "markdown"
             let uri = documentIdentifier(file, latex: latex)
+            let requestSource = context.requestSource
             version += 1
             if documentURI != uri {
                 if let documentURI { client.notify("textDocument/didClose", ["textDocument": ["uri": documentURI]]) }
                 client.notify("textDocument/didOpen", ["textDocument": [
-                    "uri": uri, "languageId": language, "version": version, "text": context.source
+                    "uri": uri, "languageId": language, "version": version, "text": requestSource
                 ]])
                 client.notify("textDocument/didFocus", ["textDocument": ["uri": uri]])
                 documentURI = uri
             } else {
                 client.notify("textDocument/didChange", ["textDocument": ["uri": uri, "version": version],
-                    "contentChanges": [["text": context.source]]])
+                    "contentChanges": [["text": requestSource]]])
             }
             let current = version
             let response = try await client.request("textDocument/inlineCompletion", [

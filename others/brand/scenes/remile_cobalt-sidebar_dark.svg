@@ -134,6 +134,13 @@
 <path d="M444 111 L467 104 L494 101 L518 94 L518 99 L494 104 L474 108 L460 112Z" fill="#1e2949"/>
 <path d="M331 109 L353 104 L369 104 L360 107 L345 110Z" fill="#bb789c"/>
 <path d="M278 115 Q287 117 301 116 M319 119 L332 118 M368 119 L379 117 M422 117 L435 115 M469 112 L487 109" fill="none" stroke="#b7e5df" stroke-width="0.75" stroke-linecap="round" opacity=".8"/>
+<g transform="translate(319 89) scale(1.49)" stroke="#151937" stroke-width=".75" stroke-linejoin="round">
+  <path d="M-16 1h8m12 0h8M-5 3h7" fill="none" stroke="#b7e5df" stroke-linecap="round"/>
+  <path d="M-6-2l5-8 7 8Z" fill="#fff2c9"/>
+  <path d="M-1-10L0-2 6-2Z" fill="#f3bf59" stroke="none"/>
+  <path d="M-12-6L0-3 12-6 6 0H-6Z" fill="#e99eb5"/>
+  <path d="M-12-6L6 0H-6Z" fill="#fff2c9"/>
+</g>
 <g transform="translate(418 43) scale(0.58)">
 <polygon points="21,76 52,68 85,77 85,95 20,95" fill="#fff0c1" stroke="#151937" stroke-width="2" stroke-linejoin="round"/>
 <polygon points="18,77 51,63 86,76 89,80 18,80" fill="#e786ae" stroke="#151937" stroke-width="2" stroke-linejoin="round"/>
@@ -147,8 +154,8 @@
 <polygon points="-18,9 17,9 13,15 -15,15" fill="#29345e" stroke="#151937" stroke-width="2" stroke-linejoin="round"/>
 <polygon points="-14,-11 13,-11 13,9 -14,9" fill="#ffe27a" stroke="#151937" stroke-width="2.2" stroke-linejoin="round"/>
 <path d="M -7.25 -11 V 9 M -0.5 -11 V 9 M 6.25 -11 V 9" fill="none" stroke="#151937" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" opacity="1"/>
-<polygon points="-19,-11 -11,-17 -2,-24 13,-15 19,-11" fill="#e786ae" stroke="#151937" stroke-width="2.3" stroke-linejoin="round"/>
-<path d="M -2 -23 V -29 M -8 -2 V 5" fill="none" stroke="#151937" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" opacity="1"/>
+<polygon points="-19,-11 -0.5,-24 18,-11" fill="#e786ae" stroke="#151937" stroke-width="2.3" stroke-linejoin="round"/>
+<path d="M -0.5 -24 V -29" fill="none" stroke="#151937" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" opacity="1"/>
 <path d="M -22 96 H 22" fill="none" stroke="#151937" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" opacity="1"/>
 </g>
 </svg>

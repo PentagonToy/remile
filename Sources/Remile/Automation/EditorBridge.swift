@@ -41,6 +41,7 @@ enum EditorBridge {
         var sourceExcerpt: EditorSourceRead.Excerpt?
         var inputPath: String?
         var paths: [String]?
+        var overleafFileChoices: [OverleafFileChanges.Resolution]?
         var addressesProjectPath: Bool {
             inputPath != nil && ["files", "create-file", "mkdir", "add-files", "move", "trash"].contains(operation)
         }

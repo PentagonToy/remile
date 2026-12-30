@@ -147,7 +147,7 @@ Task { @MainActor in
             beaconWindow.appearance = NSAppearance(named: dark ? .darkAqua : .aqua); beaconWindow.contentView = beacon; beaconWindow.orderFront(nil)
             try await Task.sleep(for: .milliseconds(100)); raster(beacon, name: dark ? "beacon-dark" : "beacon-light"); beaconWindow.orderOut(nil)
         }
-        print("PASS: Search settings and lighthouse rendered in both appearances")
+        print("PASS: Search settings and waiting state rendered in both appearances")
         print("PASS: Rendered all three AI settings modes with no account requests or saved preference changes")
         exit(0)
     } catch { print("FAIL: \(error)"); exit(1) }

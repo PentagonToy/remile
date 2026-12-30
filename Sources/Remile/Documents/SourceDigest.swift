@@ -28,6 +28,23 @@ enum SourceDigest {
         return hash.finalize()
     }
 
+    static func cancellableSHA256(_ file: FileHandle, byteCount: Int) throws -> SHA256.Digest? {
+        var hash = SHA256()
+        var remaining = byteCount
+        while remaining > 0 {
+            try Task.checkCancellation()
+            let count = try autoreleasepool {
+                guard let bytes = try file.read(upToCount: min(remaining, 1024 * 1024)), !bytes.isEmpty else { return 0 }
+                hash.update(data: bytes)
+                return bytes.count
+            }
+            guard count > 0 else { return nil }
+            remaining -= count
+        }
+        try Task.checkCancellation()
+        return hash.finalize()
+    }
+
     static func hex(_ hash: SHA256.Digest) -> String {
         var bytes: [UInt8] = []; bytes.reserveCapacity(64)
         for byte in hash { bytes.append(digits[Int(byte >> 4)]); bytes.append(digits[Int(byte & 15)]) }

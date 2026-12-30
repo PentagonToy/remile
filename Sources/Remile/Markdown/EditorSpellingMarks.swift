@@ -107,6 +107,39 @@ final class EditorSpellingMarks: NSObject, NSLayoutManagerDelegate {
 }
 
 final class EditorSpellingLayout: NSLayoutManager {
+    struct InlineCompletionTail {
+        let glyphs: NSRange
+        let advance: CGFloat
+        let sourceLength: Int
+    }
+
+    var inlineCompletionTail: InlineCompletionTail?
+    private var validInlineCompletionTail: InlineCompletionTail? {
+        guard let tail = inlineCompletionTail, tail.sourceLength == textStorage?.length else { return nil }
+        return tail
+    }
+
+    func inlineCompletionOffset(for glyph: Int) -> CGFloat {
+        guard let tail = validInlineCompletionTail, NSLocationInRange(glyph, tail.glyphs) else { return 0 }
+        return tail.advance
+    }
+
+    private func sourcePoint(for point: NSPoint, in container: NSTextContainer) -> NSPoint {
+        guard let tail = validInlineCompletionTail else { return point }
+        let bounds = boundingRect(forGlyphRange: tail.glyphs, in: container)
+        guard point.y >= bounds.minY, point.y <= bounds.maxY,
+              point.x >= bounds.minX, point.x <= bounds.maxX + tail.advance else { return point }
+        return NSPoint(x: max(bounds.minX, point.x - tail.advance), y: point.y)
+    }
+    override func glyphIndex(for point: NSPoint, in container: NSTextContainer,
+                             fractionOfDistanceThroughGlyph partialFraction: UnsafeMutablePointer<CGFloat>?) -> Int {
+        super.glyphIndex(for: sourcePoint(for: point, in: container), in: container, fractionOfDistanceThroughGlyph: partialFraction)
+    }
+    override func characterIndex(for point: NSPoint, in container: NSTextContainer,
+                                 fractionOfDistanceBetweenInsertionPoints partialFraction: UnsafeMutablePointer<CGFloat>?) -> Int {
+        super.characterIndex(for: sourcePoint(for: point, in: container), in: container, fractionOfDistanceBetweenInsertionPoints: partialFraction)
+    }
+
     weak var shelterFormatting: ShelterLiveFormatting?
     var markdownRules: [Int] = []
 
@@ -156,7 +189,22 @@ final class EditorSpellingLayout: NSLayoutManager {
     }
 
     override func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
-        super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
+        if let tail = validInlineCompletionTail {
+            let end = NSMaxRange(glyphsToShow)
+            let leadingEnd = min(end, tail.glyphs.location)
+            if glyphsToShow.location < leadingEnd {
+                super.drawGlyphs(forGlyphRange: NSRange(location: glyphsToShow.location,
+                    length: leadingEnd - glyphsToShow.location), at: origin)
+            }
+            let trailingStart = max(glyphsToShow.location, NSMaxRange(tail.glyphs))
+            if trailingStart < end {
+                super.drawGlyphs(forGlyphRange: NSRange(location: trailingStart, length: end - trailingStart), at: origin)
+            }
+            // The preview can move the suffix into a dirty rect which has no glyphs of its own.
+            super.drawGlyphs(forGlyphRange: tail.glyphs, at: NSPoint(x: origin.x + tail.advance, y: origin.y))
+        } else {
+            super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
+        }
         guard Thread.isMainThread, let shelterFormatting else { return }
         MainActor.assumeIsolated { drawShelterEquations(shelterFormatting, glyphs: glyphsToShow, origin: origin) }
     }

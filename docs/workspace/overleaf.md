@@ -10,13 +10,19 @@ Open your Overleaf projects in the remile editor. remile keeps a copy on your Ma
 
 Overleaf Git access requires Premium for you or the project owner. **Open in Browser** opens the project on Overleaf’s website. To connect a copy that already has local files, choose **Connect Git** from its sync menu. remile checks that the files match before connecting the copy. Install TeX locally to compile projects in remile.
 
+## Manage accounts
+
+Open the account menu and choose **Manage accounts…**. Select an account in the sidebar or, in a narrow window, from the menu at the top. You can rename it, set its plan or save a Git token. Removing an account deletes its local projects, history and unpublished edits from this Mac. The projects on Overleaf stay online.
+
 ## Experimental live sync
 
 Turn on **Overleaf live sync** in **Extensions** and confirm the notice. remile uses your existing Overleaf sign-in to sync edits to existing text files. Turn it off in **Extensions** to return to Git sync. Git requires an eligible project and a connected Git token.
 
 If a local edit exceeds the 2 MB limit for live source, use **Open held file** in the sync menu. With several held files, choose one under **Files held locally**. Other files continue to sync. When a held file fits the limit again, remile reconciles it with the latest Overleaf revision.
 
-Add, upload, move and remove project files in Overleaf. remile applies those changes while you edit existing text files. The sync menu shows **Local file changes** for files that exist only on this Mac or whose contents differ from the last confirmed Overleaf copy. Upload them in Overleaf or sync them through Git. If a remote change would replace local work, remile saves a recovery copy on this Mac. Use **Review** to accept or reject single changes after the source has synced. [Overleaf terms](https://www.overleaf.com/legal#acceptable-use-policy)
+Use **Replace file…** or **Move to Trash** in the project file tree to replace or remove an existing attachment such as a PDF. remile keeps a recovery copy and sends the change when you are online. It checks the Overleaf copy before sending and holds your change if someone has already edited the file. Overleaf can still accept another edit between this check and the write. Find saved versions under **Open recovered drafts** in the sync menu.
+
+Use Overleaf or Git sync to add and move files, or to make other file tree changes. Choose **Sync now** to check files that still differ. When an attachment needs review, choose which copy to keep. Use **Review** to accept or reject single changes after the source has synced. [Overleaf terms](https://www.overleaf.com/legal#acceptable-use-policy)
 
 ## Free up disk space
 

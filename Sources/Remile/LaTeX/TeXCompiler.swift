@@ -1,4 +1,5 @@
 import Foundation
+import PDFKit
 
 struct TeXConfiguration: Sendable {
     enum Engine: String, CaseIterable { case automatic = "Automatic", pdf = "pdfLaTeX", xe = "XeLaTeX", lua = "LuaLaTeX" }
@@ -67,6 +68,8 @@ final class TeXCompileJob: @unchecked Sendable {
         var usedSuppliedBibliography = false
         var labelFindings: [TeXDiagnostic] = []
         var compiledSources: Set<String> = []
+        var firstPassLog: String? = nil
+        var firstPassPDFText: String? = nil
     }
     private let lock = NSLock()
     private var process: Process?
@@ -77,11 +80,13 @@ final class TeXCompileJob: @unchecked Sendable {
     func checkCancellation() throws {
         if lock.withLock({ cancelled }) { throw CancellationError() }
     }
-    func run(root: URL, main: String, buffers: [String: String], configuration: TeXConfiguration, output: URL, scratch: Bool = false, submissionCheck: Bool = false, checkProject: Bool = false, usageReview: Bool = false, collectCompiledSources: Bool = false) throws -> Result {
+    func run(root: URL, main: String, buffers: [String: String], configuration: TeXConfiguration, output: URL, scratch: Bool = false, submissionCheck: Bool = false, checkProject: Bool = false, usageReview: Bool = false, collectCompiledSources: Bool = false, captureFirstPassText: Bool = false, prepared: () -> Void = {}) throws -> Result {
         if !checkProject, !configuration.missingTools(buffers: buffers, submissionCheck: submissionCheck).isEmpty {
             throw CocoaError(.executableNotLoadable)
         }
         let manager = FileManager.default
+        var temporaryTools: URL?
+        defer { if let temporaryTools { try? manager.removeItem(at: temporaryTools) } }
         try manager.createDirectory(at: output, withIntermediateDirectories: true)
         let source = output.appendingPathComponent("Source"), build = output.appendingPathComponent("Build")
         let snapshotMode: TeXSourceSnapshot.Mode
@@ -90,6 +95,7 @@ final class TeXCompileJob: @unchecked Sendable {
         else { snapshotMode = usageReview ? .usageReview : .regular }
         try TeXSourceSnapshot.write(root: root, buffers: buffers, to: source, mode: snapshotMode)
         try manager.createDirectory(at: build, withIntermediateDirectories: true)
+        prepared()
         let executable = URL(fileURLWithPath: configuration.directory).appendingPathComponent("latexmk")
         let engine = configuration.resolvedEngine(buffers: buffers, submissionCheck: submissionCheck)
         let flag = engine == .xe ? "-xelatex" : engine == .lua ? "-lualatex" : "-pdf"
@@ -126,12 +132,20 @@ final class TeXCompileJob: @unchecked Sendable {
                 guard status == 0, manager.fileExists(atPath: target) else { throw TeXFileSystem.Failure(errorDescription: "Could not prepare the EPS graphic “\(image.lastPathComponent)”. See the build log.") }
             }
         }
+        var firstPassLog: String?
+        var firstPassPDFText: String?
         func latexOnly() throws -> Int32 {
             let tool = URL(fileURLWithPath: configuration.directory).appendingPathComponent(engineName)
             var status: Int32 = 0
             for pass in 1...3 {
                 try handle.write(contentsOf: Data("Submission check: LaTeX pass \(pass)/3\n".utf8))
                 status = try execute(tool, arguments: ["-interaction=nonstopmode", "-halt-on-error", "-file-line-error", "-no-shell-escape", "-recorder", "-synctex=1", "-output-directory=\(build.path)", "./" + main], directory: source, environment: environment, log: handle, logURL: logURL, deadline: deadline)
+                if pass == 1, status == 0 {
+                    firstPassLog = try? String(contentsOf: build.appendingPathComponent(name + ".log"), encoding: .utf8)
+                    if captureFirstPassText, let data = try? Data(contentsOf: pdfURL) {
+                        firstPassPDFText = PDFDocument(data: data)?.string
+                    }
+                }
                 if status != 0 { break }
             }
             return status
@@ -193,7 +207,8 @@ final class TeXCompileJob: @unchecked Sendable {
             return Result(pdf: pdf, log: String((text + summary + "\n").suffix(150000)), output: pdfURL, success: pdf != nil,
                           submissionIssue: pdf != nil ? nil : issue ?? .incomplete, usedSuppliedBibliography: suppliedBibliography,
                           labelFindings: Self.labelFindings(duplicateKeys, files: compiledSources, snapshot: source),
-                          compiledSources: collectCompiledSources ? compiledSources : [])
+                          compiledSources: collectCompiledSources ? compiledSources : [], firstPassLog: firstPassLog,
+                          firstPassPDFText: firstPassPDFText)
         }
         if submissionCheck {
             environment["TEXINPUTS"] = source.path + "//:"
@@ -226,9 +241,11 @@ final class TeXCompileJob: @unchecked Sendable {
                     #else
                     let architecture = "x86_64"
                     #endif
-                    let tools = output.appendingPathComponent("Tools")
+                    let tools = output.appendingPathComponent("Tools").appendingPathComponent(UUID().uuidString)
                     try manager.createDirectory(at: tools, withIntermediateDirectories: true)
-                    let status = try execute(URL(fileURLWithPath: "/usr/bin/lipo"), arguments: [biber.path, "-thin", architecture, "-o", tools.appendingPathComponent("biber").path], directory: source, environment: environment, log: handle, logURL: logURL, deadline: deadline)
+                    temporaryTools = tools
+                    let slice = tools.appendingPathComponent("biber")
+                    let status = try execute(URL(fileURLWithPath: "/usr/bin/lipo"), arguments: [biber.path, "-thin", architecture, "-o", slice.path], directory: source, environment: environment, log: handle, logURL: logURL, deadline: deadline)
                     if status == 0 {
                         environment["PATH"] = tools.path + ":" + environment["PATH"]!
                         try handle.write(contentsOf: Data("Biber: using a build-local \(architecture) copy. Installed TeX tools unchanged.\n".utf8))

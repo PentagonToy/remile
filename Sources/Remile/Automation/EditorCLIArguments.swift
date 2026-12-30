@@ -23,7 +23,7 @@ enum EditorCLIArguments {
                                  "--to", "--name"], flags: ["--show", "--dry-run"], paths: 1...1),
         "extensions": Rule(values: ["--id", "--state", "--vault", "--format"],
                            flags: ["--show", "--acknowledge-live-sync"], paths: 1...1),
-        "overleaf": Rule(values: excerptOptions.union(["--id", "--connection", "--file", "--query", "--target", "--format", "--output"]), flags: ["--show"], paths: 1...1),
+        "overleaf": Rule(values: excerptOptions.union(["--id", "--connection", "--file", "--query", "--target", "--format", "--output", "--source-file"]), flags: ["--show"], paths: 1...1),
         "help": Rule(), "--help": Rule(), "version": Rule(), "--version": Rule(),
         "documents": Rule(), "doctor": Rule(), "status": Rule(), "diagnostics": Rule(), "save": Rule(values: ["--output"]), "history": Rule(),
         "read": Rule(values: excerptOptions.union(["--id", "--connection", "--file", "--format", "--pages", "--main"]), paths: 0...1), "select": Rule(values: ["--file"]),
@@ -54,11 +54,13 @@ enum EditorCLIArguments {
         "comments": Rule(values: ["--format", "--output"], paths: 0...1),
         "combine": Rule(values: ["--output"], paths: 2...Int.max),
         "compress": Rule(values: ["--output", "--quality"], flags: ["--grayscale"], paths: 1...1),
-        "reference": Rule(values: ["--id", "--output", "--limit", "--offset", "--query", "--context", "--library", "--libraries", "--source-file", "--expected-revision", "--attachment", "--kind", "--page", "--start", "--length", "--expected-sha256", "--sort", "--order"], flags: ["--trash"], paths: 1...1),
+        "reference": Rule(values: ["--id", "--output", "--limit", "--offset", "--query", "--context", "--library", "--libraries", "--source-file", "--expected-revision", "--into", "--expected-base-revision", "--attachment", "--kind", "--page", "--start", "--length", "--expected-sha256", "--sort", "--order"], flags: ["--trash"], paths: 1...1),
+        "surf": Rule(values: ["--query", "--folder"], paths: 1...1),
         "library-search": Rule(values: ["--offset", "--limit"], flags: ["--no-boost"], paths: 1...Int.max)
     ]
 
     private static let actionOptions: [String: [String: Set<String>]] = [
+        "surf": ["search": ["--query"], "download": ["--query", "--folder"]],
         "shelter": [
             "list": ["--folder", "--query", "--limit", "--offset"],
             "read": excerptOptions.union(["--file"]),
@@ -79,7 +81,9 @@ enum EditorCLIArguments {
             "show": ["--id", "--connection", "--target"],
             "open": ["--id", "--connection", "--target", "--show"],
             "read": excerptOptions.union(["--id", "--connection", "--target", "--file"]),
-            "review": ["--id", "--connection", "--target", "--format", "--output"]
+            "review": ["--id", "--connection", "--target", "--format", "--output"],
+            "file-conflicts": ["--id", "--connection", "--target", "--file"],
+            "resolve-files": ["--id", "--connection", "--target", "--source-file"]
         ],
         "reference": [
             "libraries": [],
@@ -94,6 +98,9 @@ enum EditorCLIArguments {
             "export": ["--id", "--output", "--library"],
             "import": ["--library", "--source-file"],
             "collect": ["--library", "--source-file"],
+            "import-review": ["--library", "--limit", "--offset"],
+            "keep-import": ["--id", "--expected-revision"],
+            "merge-import": ["--id", "--expected-revision", "--into", "--expected-base-revision"],
             "update": ["--id", "--expected-revision", "--source-file"],
             "attach": ["--id", "--expected-revision", "--source-file"],
             "recognise": ["--id", "--expected-revision"],
@@ -169,7 +176,10 @@ enum EditorCLIArguments {
             } else {
                 positionals.append(argument)
                 // Existing handlers use the first argument as their document path.
-                if command != "library-search", positionals.count == 1, index != 0 { throw Failure("Place the input path before options.") }
+                if command != "library-search", positionals.count == 1,
+                   options[..<index].contains(where: { $0 != "--json" }) {
+                    throw Failure("Place the input path before options.")
+                }
             }
             index += 1
         }
@@ -322,6 +332,16 @@ enum EditorCLIArguments {
             if let value = values["--rulers"], !["on", "off"].contains(value) { throw Failure("Use --rulers on or off.") }
             if values["--zoom"] != nil && seen.contains("--fit") { throw Failure("Choose --zoom or --fit.") }
         }
+        if command == "surf" {
+            guard let action = positionals.first, let allowed = actionOptions[command]?[action],
+                  seen.isSubset(of: allowed), let query = values["--query"],
+                  !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, query.count <= 500 else {
+                throw Failure("Use remile surf --help to choose an action and provide a query of up to 500 characters.")
+            }
+            if action == "download", values["--folder"]?.hasPrefix("/") != true {
+                throw Failure("Provide an absolute destination folder with --folder.")
+            }
+        }
         if command == "shelter" || command == "extensions" {
             guard let action = positionals.first, let allowed = actionOptions[command]?[action], seen.isSubset(of: allowed) else {
                 throw Failure("Use remile \(command) --help to choose an action and its options.")
@@ -366,7 +386,13 @@ enum EditorCLIArguments {
             }
             guard seen.isSubset(of: allowed) else { throw Failure("This option is not supported by the Overleaf action.") }
             if positionals.first != "list", values["--id"].flatMap(OverleafProjectID.parse) == nil { throw Failure("Provide --id overleaf:PROJECT_ID from Copy project ID.") }
-            if positionals.first == "read", values["--file"] == nil { throw Failure("Provide a project-relative --file.") }
+            if action == "read", values["--file"] == nil { throw Failure("Provide a project-relative --file.") }
+            if action == "file-conflicts", let file = values["--file"], !OverleafSourceFiles.validPath(file) {
+                throw Failure("Provide a project-relative --file.")
+            }
+            if action == "resolve-files", values["--source-file"]?.hasPrefix("/") != true {
+                throw Failure("Provide an absolute --source-file for the reviewed choices.")
+            }
             if positionals.first == "review" {
                 if let format = values["--format"], !["json", "markdown", "bundle"].contains(format) { throw Failure("Use json, markdown or bundle for review export.") }
                 if let output = values["--output"], !output.hasPrefix("/") { throw Failure("Use an absolute output path.") }
@@ -396,7 +422,11 @@ enum EditorCLIArguments {
             case "show": guard values["--id"] != nil else { throw Failure("Provide --id for reference show.") }
             case "import", "collect": guard values["--library"] != nil && values["--source-file"] != nil else { throw Failure("Import requires --library and --source-file.") }
             case "update", "attach": guard values["--id"] != nil && values["--expected-revision"] != nil && values["--source-file"] != nil else { throw Failure("Provide --id, --expected-revision and --source-file.") }
-            case "recognise", "trash", "restore", "regenerate-key": guard values["--id"] != nil && values["--expected-revision"] != nil else { throw Failure("Provide --id and --expected-revision.") }
+            case "merge-import":
+                guard allowed.allSatisfy({ values[$0].flatMap(UUID.init(uuidString:)) != nil }) else {
+                    throw Failure("Provide both reference IDs and their revisions.")
+                }
+            case "keep-import", "recognise", "trash", "restore", "regenerate-key": guard values["--id"] != nil && values["--expected-revision"] != nil else { throw Failure("Provide --id and --expected-revision.") }
             case "detach": guard values["--id"] != nil && values["--expected-revision"] != nil && values["--attachment"] != nil else { throw Failure("Provide --id, --expected-revision and --attachment.") }
             default: break
             }
@@ -404,7 +434,10 @@ enum EditorCLIArguments {
             if let context = values["--context"], context.utf16.count > 1200 { throw Failure("Use a citation context of up to 1200 characters.") }
             if let id = values["--id"], UUID(uuidString: id) == nil { throw Failure("Use a valid reference ID.") }
             if let id = values["--library"], UUID(uuidString: id) == nil { throw Failure("Use a valid library ID.") }
-            if let limit = values["--limit"], Int(limit).map({ (1...200).contains($0) }) != true { throw Failure("Use --limit between 1 and 200.") }
+            let maximumLimit = action == "suggest" ? 50 : 200
+            if let limit = values["--limit"], Int(limit).map({ (1...maximumLimit).contains($0) }) != true {
+                throw Failure("Use --limit between 1 and \(maximumLimit).")
+            }
             if let offset = values["--offset"], Int(offset).map({ $0 >= 0 }) != true { throw Failure("Use a non-negative --offset.") }
         }
         for key in ["--target", "--expected-revision", "--attachment"] {

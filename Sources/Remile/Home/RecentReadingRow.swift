@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct RecentReadingRow: View {
+    static let textInset = RemileControl.rowSpacing + RemileControl.iconSlot + RemileControl.spacing
     let url: URL
     var openedAt: Date? = nil
     var displayName: String? = nil
@@ -29,14 +30,14 @@ struct RecentReadingRow: View {
     }
 
     var body: some View {
-        HStack(spacing: 11) {
-            HomeDocumentIcon(kind: kind).foregroundStyle(theme.accent)
+        HStack(spacing: RemileControl.spacing) {
+            HomeDocumentIcon(kind: kind).scaleEffect(RemileSymbol.homeScale).foregroundStyle(theme.accent)
             let layout = compact
                 ? AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
                 : AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
             layout {
                 Text(displayName ?? url.lastPathComponent)
-                    .font(RemileType.control.weight(.medium)).foregroundStyle(theme.ink)
+                    .font(RemileType.entryTitle).foregroundStyle(theme.ink)
                     .lineLimit(1).truncationMode(.middle).layoutPriority(1)
                 Text(subtitle)
                     .font(RemileType.small).foregroundStyle(theme.secondaryInk).lineLimit(1).truncationMode(.middle)
@@ -47,7 +48,7 @@ struct RecentReadingRow: View {
                     .foregroundStyle(theme.secondaryInk).lineLimit(1)
             }
         }
-        .padding(.horizontal, 13).padding(.vertical, compact ? 4 : 7)
+        .padding(.horizontal, RemileControl.rowSpacing).padding(.vertical, compact ? 4 : 7)
         .frame(minHeight: compact ? 33 : 46)
         .contentShape(Rectangle()).accessibilityElement(children: .combine)
         .remileHelp(url.path)

@@ -38,7 +38,8 @@ final class ExtensionPanelTests: XCTestCase {
                 ExtensionsWorkspace(references: references, showReference: {}, initialPanel: .remarkable, cloud: cloud),
                 defaults: defaults, size: size, name: "remarkable-loading-\(Int(size.width))")
             let indicator = try progressInk(in: loading, size: size)
-            let detailCentre = (size.width + 200 + 2 * RemileControl.rowSpacing + 1) / 2
+            let hasSidebar = RemileDialogSize.splitBrowser.width(in: size.width) >= RemileDialogSize.splitBrowser.rawValue
+            let detailCentre = hasSidebar ? (size.width + 200 + 2 * RemileControl.rowSpacing + 1) / 2 : size.width / 2
             XCTAssertEqual(indicator.midX, detailCentre, accuracy: 6, "Centre the spinner in the detail pane")
             XCTAssertGreaterThan(indicator.midY, size.height * 0.38, "Keep loading away from the top of the pane")
             XCTAssertLessThan(indicator.midY, size.height * 0.60, "Keep loading near the centre of the pane")

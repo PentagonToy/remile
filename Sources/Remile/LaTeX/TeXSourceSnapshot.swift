@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 /// Snapshot copying is shared by compilation and source export. Original files are never changed.
 enum TeXSourceSnapshot {
@@ -32,13 +33,39 @@ enum TeXSourceSnapshot {
         return ["aux", "bcf", "blg", "toc", "out", "lof", "lot", "fls", "fdb_latexmk", "log"].contains(ext)
             || url.lastPathComponent.hasSuffix(".run.xml") || url.lastPathComponent.hasSuffix(".synctex.gz")
     }
-    static func export(root: URL, buffers: [String: String], to output: URL) throws {
+    /// Compare the actual copied files, including non-text assets, without retaining a second project in memory.
+    static func manifest(at root: URL) throws -> [String: String] {
+        func checksum(_ url: URL) throws -> String {
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            var digest = SHA256()
+            while let chunk = try handle.read(upToCount: 1024 * 1024), !chunk.isEmpty { digest.update(data: chunk) }
+            return digest.finalize().map { String(format: "%02x", $0) }.joined()
+        }
+        guard let items = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey]) else {
+            throw CocoaError(.fileReadUnknown)
+        }
+        var files: [String: String] = [:]
+        for case let url as URL in items {
+            let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard values.isSymbolicLink != true else { throw CocoaError(.fileReadUnsupportedScheme) }
+            guard values.isRegularFile == true else { continue }
+            files[String(url.path.dropFirst(root.path.count + 1))] = try checksum(url)
+        }
+        return files
+    }
+
+    static func export(root: URL, buffers: [String: String], to output: URL, mode: Mode = .regular,
+                       expectedFiles: [String: String]? = nil) throws {
         let manager = FileManager.default
         guard !manager.fileExists(atPath: output.path), !output.resolvingSymlinksInPath().path.hasPrefix(root.resolvingSymlinksInPath().path + "/") else { throw CocoaError(.fileWriteFileExists) }
         let folder = manager.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("local.remile.app/Exports/" + UUID().uuidString)
         defer { try? manager.removeItem(at: folder) }
         let snapshot = folder.appendingPathComponent(root.lastPathComponent)
-        try write(root: root, buffers: buffers, to: snapshot)
+        try write(root: root, buffers: buffers, to: snapshot, mode: mode)
+        if let expectedFiles, try manifest(at: snapshot) != expectedFiles {
+            throw TeXFileSystem.Failure(errorDescription: "Project files changed since the submission check. Run the check again before exporting.")
+        }
         let process = Process(); process.executableURL = URL(fileURLWithPath: "/usr/bin/ditto"); process.arguments = ["-c", "-k", "--norsrc", "--noextattr", "--noqtn", "--keepParent", snapshot.path, output.path]; process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
         try process.run(); process.waitUntilExit()
         guard process.terminationStatus == 0 else { throw CocoaError(.fileWriteUnknown) }

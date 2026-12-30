@@ -102,7 +102,7 @@ struct PDFProtectionButton: View {
             if let restriction = target.restriction {
                 RemileNotice(title: "PDF editing is restricted", message: restriction) { request = nil }
             } else {
-                RemilePrompt(title: "Unlock PDF editing?", actionTitle: "Unlock Editing", availableWidth: 422,
+                RemilePrompt(title: "Unlock PDF editing?", actionTitle: "Unlock Editing",
                              destructive: true, cancel: { request = nil }, confirm: {
                     request = nil
                     unlock(target.document)

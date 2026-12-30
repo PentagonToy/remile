@@ -3,6 +3,7 @@ import SwiftUI
 /// The command row belongs to the current workspace, below the destination tabs.
 struct WorkspaceCommandBar<Content: View>: View {
     @Environment(\.workspaceVisualTheme) private var theme
+    var emphasized = true
     @ViewBuilder let content: () -> Content
 
     var body: some View {
@@ -12,7 +13,7 @@ struct WorkspaceCommandBar<Content: View>: View {
                 .buttonStyle(RemileToolStyle())
                 .padding(.horizontal, 14)
                 .padding(.vertical, 7)
-            WorkspaceRule(emphasized: true)
+            WorkspaceRule(emphasized: emphasized)
         }
         .background(theme.toolbar)
     }
@@ -22,6 +23,7 @@ struct WorkspaceQueryField<Field: View>: View {
     let hasQuery: Bool
     var isFocused: Bool
     var minimumWidth: CGFloat = 140
+    var minimumHeight: CGFloat = 34
     var compact = false
     let clear: () -> Void
     @ViewBuilder let field: () -> Field
@@ -46,7 +48,7 @@ struct WorkspaceQueryField<Field: View>: View {
         .font(theme.controlFont)
         .padding(.leading, compact ? 5 : 9)
         .padding(.trailing, hasQuery ? 2 : compact ? 5 : 9)
-        .frame(minWidth: minimumWidth, minHeight: 34)
+        .frame(minWidth: minimumWidth, minHeight: minimumHeight)
         .background(theme.field, in: RoundedRectangle(cornerRadius: theme.controlRadius))
         .overlay {
             let outline = theme == .pop ? RemilePop.edge : theme.ink.opacity(contrast == .increased ? 0.60 : 0.45)

@@ -15,6 +15,12 @@ struct ReferenceRecord: Codable, Identifiable, Equatable, Sendable {
     var revision: UUID = UUID()
     var key: String = ""
     var citationKeyLocked: Bool?
+    var citationKeyManuallySet: Bool?
+    var reviewPDFImport: Bool?
+    var citationKeyPending: Bool?
+    var availableCitationKey: String {
+        citationKeyPending == true ? "" : citationKey
+    }
     var type: String = "article"
     var fields: [String: String] = [:]
     var attachments: [ReferenceAttachment] = []
@@ -52,7 +58,11 @@ struct ReferenceRecord: Codable, Identifiable, Equatable, Sendable {
 
 struct ReferenceFailure: LocalizedError {
     let errorDescription: String?
-    init(_ message: String) { errorDescription = message }
+    let retryable: Bool
+    init(_ message: String, retryable: Bool = false) {
+        errorDescription = message
+        self.retryable = retryable
+    }
 }
 
 struct RemarkableReference: Codable, Equatable, Sendable {

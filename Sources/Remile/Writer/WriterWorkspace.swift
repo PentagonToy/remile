@@ -6,10 +6,10 @@ struct WriterWorkspace: View {
     let goHome: () -> Void
     @StateObject private var state = Presentation()
     @State private var documentFocused = false
+    @State private var compactLayout = false
     @Environment(\.workspaceForeground) private var workspaceForeground
     @Environment(\.workspaceVisualTheme) private var theme
     @AppStorage("editor.spellcheck") private var spelling = true
-    @RemileMotionDisabled private var reduceMotion
     private enum ToolPage: String, CaseIterable { case format = "Format", page = "Page" }
     private enum ShapeChoice: String, CaseIterable {
         case line = "Line", rectangle = "Rectangle"
@@ -32,6 +32,7 @@ struct WriterWorkspace: View {
         @Published var formula = false
         @Published var latex = ""
         @Published var tools = true
+        @Published var compactTools = false
         @Published var colours = false
         @Published var toolPage = ToolPage.format
         @Published var shapes = false
@@ -43,22 +44,35 @@ struct WriterWorkspace: View {
             toolbar
             WorkspaceRule()
             GeometryReader { geometry in
-                ReaderSplit(isPresented: state.tools, animatesResizing: false, initial: min(320, max(250, geometry.size.width * 0.22)), minimum: 250, maximum: 340, minimumContent: 380, label: "writer tools", paneSurface: RemileStyle.sidebar, contentSurface: RemileStyle.background,
-                            dividerToolbars: (DocumentTabMetrics.height, DocumentTabMetrics.height),
-                            dividerToolbarFocus: (false, workspaceForeground && documentFocused), overlaysBoundary: true, pane: {
-                    tools.opacity(state.tools ? 1 : 0)
-                        .animation(reduceMotion ? nil : RemileMotion.panel, value: state.tools)
-                }, content: { document })
+                let compact = geometry.size.width < 654
+                ReaderSplit(side: .trailing, isPresented: compact || state.tools, animatesResizing: false, initial: min(320, max(250, geometry.size.width * 0.22)), minimum: 250, maximum: 340, minimumContent: 380, narrowPanePresented: $state.compactTools, label: "writer tools", paneSurface: RemileStyle.sidebar, contentSurface: RemileStyle.background,
+                            dividerToolbars: (DocumentTabMetrics.height, 0), overlaysBoundary: true, pane: {
+                    tools
+                }, content: { WriterSurface(model: model).allowsHitTesting(!model.loading) })
+                .onChange(of: compact, initial: true) { _, value in compactLayout = value }
             }
             WorkspaceRule()
-            HStack {
-                Text("\(model.pages) \(model.pages == 1 ? "page" : "pages")"); Spacer()
-                if model.loading { RemileProgress().controlSize(.mini); Text("Opening…") }
-                if model.rendering { RemileProgress().controlSize(.mini); Text("Setting the equation…") }
-                if let error = model.error { Text(error).foregroundStyle(RemileStyle.warning).fixedSize(horizontal: false, vertical: true); Button { model.error = nil } label: { SymbolIcon(systemName: "xmark") }.buttonStyle(.plain).accessibilityLabel("Dismiss message") }
+            HStack(spacing: RemileControl.spacing) {
+                if let error = model.error {
+                    Text(error).foregroundStyle(RemileStyle.warning).fixedSize(horizontal: false, vertical: true)
+                    Button { model.error = nil } label: { SymbolIcon(systemName: "xmark") }
+                        .buttonStyle(RemileCompactToolStyle())
+                        .accessibilityLabel("Dismiss message").remileHelp("Dismiss message")
+                    Spacer(minLength: 0)
+                } else if model.loading || model.rendering {
+                    RemileProgress().controlSize(.mini).accessibilityHidden(true)
+                    Text(model.loading ? "Opening…" : "Setting the equation…")
+                    Spacer(minLength: 0)
+                } else {
+                    Text("\(model.pages) \(model.pages == 1 ? "page" : "pages")")
+                        .monospacedDigit().foregroundStyle(theme.secondaryInk).lineLimit(1)
+                    Spacer(minLength: 0)
+                    zoomControls
+                    WorkspaceRule(vertical: true).frame(height: 17)
+                }
                 CopilotCompletionButton()
                 ReaderThemeButton()
-            }.font(theme.controlFont).padding(.horizontal, 12).frame(minHeight: 32).background(theme.toolbar)
+            }.font(theme.controlFont).padding(.horizontal, 12).frame(minHeight: 36).background(theme.toolbar)
         }.font(RemileType.control).background(RemileStyle.background).tint(RemileStyle.accent)
             .background(WindowResponderObserver { responder in
                 let focused = model.canvas.map { canvas in responder === canvas || responder?.isDescendant(of: canvas) == true } ?? false
@@ -79,14 +93,16 @@ struct WriterWorkspace: View {
     private var toolbar: some View {
             HStack(spacing: RemileControl.spacing) {
                 WorkspaceBackButton(title: "Back to Home", action: goHome)
-                Button { state.tools.toggle() } label: { SymbolIcon(systemName: "sidebar.left") }
-                    .buttonStyle(RemileToolStyle()).foregroundStyle(state.tools ? RemileStyle.accent : RemileStyle.ink)
+                Button {
+                    if compactLayout { state.compactTools.toggle() } else { state.tools.toggle() }
+                } label: { SymbolIcon(systemName: "sidebar.right") }
+                    .buttonStyle(RemileToolStyle()).foregroundStyle((compactLayout ? state.compactTools : state.tools) ? RemileStyle.accent : RemileStyle.ink)
                     .remileHelp("Show or hide formatting tools").accessibilityLabel("Formatting tools")
-                    .accessibilityAddTraits(state.tools ? .isSelected : [])
-                Text(model.title).font(RemileType.heading).lineLimit(1)
+                    .accessibilityAddTraits((compactLayout ? state.compactTools : state.tools) ? .isSelected : [])
+                Text(model.title).font(RemileType.documentTitle).lineLimit(1).truncationMode(.middle).remileHelp(model.title)
                     .accessibilityAddTraits(.isHeader)
                 if model.dirty { Text("Edited").font(RemileType.small).foregroundStyle(RemileStyle.secondaryInk) }
-                WorkspaceRule(vertical: true).frame(height: 17)
+                Spacer(minLength: 4)
                 HStack(spacing: RemileControl.spacing) {
                     Button { model.undo.undo(); model.revisionChanged() } label: { SymbolIcon(systemName: "arrow.uturn.backward") }
                         .disabled(!model.undo.canUndo).accessibilityLabel("Undo").remileHelp("Undo")
@@ -94,13 +110,14 @@ struct WriterWorkspace: View {
                         .disabled(!model.undo.canRedo).accessibilityLabel("Redo").remileHelp("Redo")
                 }.buttonStyle(RemileToolStyle()).foregroundStyle(RemileStyle.ink).padding(.leading, 4)
 
-                Spacer(minLength: 4)
+                WorkspaceRule(vertical: true).frame(height: 17)
                 Button { model.open() } label: { SymbolIcon(systemName: "folder") }.buttonStyle(RemileToolStyle()).foregroundStyle(RemileStyle.ink).remileHelp("Open a DOCX document").accessibilityLabel("Open document")
                 Button { model.save() } label: { DocumentActionIcon(action: .save) }.buttonStyle(RemileToolStyle()).foregroundStyle(RemileStyle.ink).accessibilityLabel("Save").remileHelp("Save changes · ⌘S")
                     .contextMenu { Button("Save As…") { model.saveAs() } }
                 Button { model.exportCopy() } label: { DocumentActionIcon(action: .export) }.buttonStyle(RemileToolStyle()).foregroundStyle(RemileStyle.ink).accessibilityLabel("Export").remileHelp("Create a separate PDF or DOCX copy.")
             }.font(RemileType.control).padding(.horizontal, DocumentTabMetrics.inset)
-                .frame(height: DocumentTabMetrics.height).background(theme.toolbar)
+                .frame(height: DocumentTabMetrics.height)
+                .background { WorkspaceFocusBar(focused: workspaceForeground && documentFocused) }
     }
     private func formatting<Value>(_ key: ReferenceWritableKeyPath<WriterModel, Value>) -> Binding<Value> {
         Binding(get: { model[keyPath: key] }, set: { model[keyPath: key] = $0; model.format() })
@@ -115,15 +132,15 @@ struct WriterWorkspace: View {
                 VStack(alignment: .leading, spacing: 16) {
                     if state.toolPage == .page {
                         WriterPageControls(model: model)
-                        section("Editor")
+                        WriterInspectorHeading(title: "Editor")
                         Toggle("Check spelling", isOn: $spelling)
                         EditorDictionaryRow()
                     } else {
                         formatTools
-                        insertTools.padding(.top, 8)
+                        insertTools
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, 14).padding(.trailing, 28).padding(.vertical, 14)
+                    .padding(.horizontal, 14).padding(.vertical, 14)
             }.scrollBounceBehavior(.basedOnSize)
         }.font(theme.controlFont).controlSize(.regular).foregroundStyle(RemileStyle.ink).background(theme.pane)
     }
@@ -138,18 +155,17 @@ struct WriterWorkspace: View {
     }
     @ViewBuilder private var formatTools: some View {
         HStack {
-            Text(selectionTitle).font(RemileType.caption.weight(.semibold))
-            Spacer()
+            WriterInspectorHeading(title: selectionTitle)
             if model.selectedObject != nil {
                 Button(role: .destructive) { model.deleteShape() } label: { SymbolIcon(systemName: "trash") }
-                    .buttonStyle(.plain).accessibilityLabel("Delete object").remileHelp("Delete object")
+                    .buttonStyle(RemileCompactToolStyle())
+                    .foregroundStyle(RemileStyle.deletion)
+                    .accessibilityLabel("Delete object").remileHelp("Delete object")
             }
         }
         if let object = model.selectedObject {
             if object.kind == .image {
-                SymbolLabel("Move freely on the page.", systemImage: "arrow.up.and.down.and.arrow.left.and.right")
-                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Text("Drag a corner to resize.").font(RemileType.caption).foregroundStyle(.secondary)
+                Text("Drag a corner to resize.").font(RemileType.caption).foregroundStyle(theme.secondaryInk)
             } else {
                 if object.kind == .table {
                     VStack(spacing: 12) {
@@ -158,10 +174,10 @@ struct WriterWorkspace: View {
                     }
                 }
                 if object.kind != .line {
-                    section("Text")
+                    WriterInspectorHeading(title: "Text")
                     typography
                     colourTools
-                    section("Paragraph")
+                    WriterInspectorHeading(title: "Paragraph")
                     paragraphTools
                 }
                 VStack(alignment: .leading, spacing: 12) {
@@ -181,7 +197,12 @@ struct WriterWorkspace: View {
                 }
             }
             objectLayout
-        } else { typography; colourTools; section("Paragraph"); paragraphTools }
+        } else {
+            typography
+            colourTools
+            WriterInspectorHeading(title: "Paragraph")
+            paragraphTools
+        }
     }
     private var objectLayout: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -206,7 +227,7 @@ struct WriterWorkspace: View {
                     Stepper("Font size", value: formatting(\.size), in: 6...72).labelsHidden().fixedSize()
                 }.padding(.horizontal, 6).frame(height: 28).background(theme.field, in: RoundedRectangle(cornerRadius: theme.controlRadius))
             }
-            HStack(spacing: 4) {
+            toolStrip {
                 traitButton("Bold", icon: "bold", active: model.bold) { model.bold.toggle(); model.format() }
                 traitButton("Italic", icon: "italic", active: model.italic) { model.italic.toggle(); model.format() }
             }
@@ -214,24 +235,22 @@ struct WriterWorkspace: View {
     }
     private var paragraphTools: some View {
         VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 4) {
-                    alignButton(.left, icon: "text.alignleft", title: "Align left")
-                    alignButton(.center, icon: "text.aligncenter", title: "Centre")
-                    alignButton(.right, icon: "text.alignright", title: "Align right")
-                    alignButton(.justified, icon: "text.justify", title: "Justify")
-                }
+            toolStrip {
+                alignButton(.left, icon: "text.alignleft", title: "Align left")
+                alignButton(.center, icon: "text.aligncenter", title: "Centre")
+                alignButton(.right, icon: "text.alignright", title: "Align right")
+                alignButton(.justified, icon: "text.justify", title: "Justify")
             }
             if model.selectedObject == nil {
-                HStack(spacing: 12) {
-                    SymbolIcon(systemName: "arrow.up.and.down.text.horizontal").frame(width: 20).accessibilityLabel("Line spacing").remileHelp("Line spacing")
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Line spacing")
                     optionPicker(WriterOptions.spacing, selected: String(format: "%g", model.leading), label: "Line spacing") { value in
                         guard let spacing = Double(value) else { return }
                         model.leading = spacing; model.format()
                     }
                 }
-                HStack(spacing: 12) {
-                    SymbolIcon(systemName: "list.bullet").frame(width: 20).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("List style")
                     optionPicker(WriterOptions.lists, selected: model.list.rawValue, label: "List style") { value in
                         if let style = WriterList(rawValue: value) { model.applyList(style) }
                     }
@@ -268,14 +287,14 @@ struct WriterWorkspace: View {
                 }.allowsHitTesting(false).accessibilityHidden(true)
             }.accessibilityLabel(label).accessibilityValue(current?.title ?? selected).remileHelp(label)
     }
-    private func traitButton(_ title: String, icon: String, active: Bool, action: @escaping () -> Void) -> some View {
-        traitButton(title, active: active, action: action) { SymbolIcon(systemName: icon) }
+    private func toolStrip<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing: 2, content: content).padding(2)
+            .background(theme.field, in: RoundedRectangle(cornerRadius: theme.controlRadius))
     }
-    private func traitButton<Icon: View>(_ title: String, active: Bool, action: @escaping () -> Void,
-                                        @ViewBuilder icon: () -> Icon) -> some View {
+    private func traitButton(_ title: String, icon: String, active: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            icon().frame(maxWidth: .infinity).frame(height: 28)
-                .background(active ? RemileStyle.accent.opacity(0.20) : theme.field, in: RoundedRectangle(cornerRadius: theme.controlRadius))
+            SymbolIcon(systemName: icon).frame(maxWidth: .infinity).frame(height: 28)
+                .background(active ? RemileStyle.accent.opacity(0.20) : Color.clear, in: RoundedRectangle(cornerRadius: theme.controlRadius))
                 .foregroundStyle(active ? RemileStyle.accent : RemileStyle.ink)
                 .contentShape(Rectangle())
         }.buttonStyle(RemileCompactToolStyle()).accessibilityLabel(title).accessibilityAddTraits(active ? .isSelected : []).remileHelp(title)
@@ -302,26 +321,51 @@ struct WriterWorkspace: View {
             HStack { Text("Colour"); Spacer(); RoundedRectangle(cornerRadius: theme.controlRadius).fill(Color(nsColor: WriterPalette.colour(model.colour))).frame(width: 18, height: 18).overlay(RoundedRectangle(cornerRadius: theme.controlRadius).stroke(.secondary.opacity(0.4), lineWidth: 0.5)) }
         }
     }
-    private func section(_ title: String) -> some View {
-        Text(title).font(RemileType.caption.weight(.semibold)).padding(.top, 8)
-    }
     private var insertTools: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Insert").font(RemileType.caption.weight(.semibold))
-            HStack(spacing: RemileControl.spacing) {
-                shapesButton
-                traitButton("Insert equation", active: state.formula, action: { state.formula = true }) {
-                    ActionArtwork(.equation)
-                }.disabled(model.rendering)
-                traitButton("Image", icon: "photo", active: false) { model.chooseImage() }
-                traitButton("Table", icon: "tablecells", active: false) { model.add(.table) }
+            WriterInspectorHeading(title: "Insert")
+            VStack(spacing: RemileControl.spacing) {
+                HStack(spacing: RemileControl.spacing) {
+                    shapesButton
+                    insertButton("Equation", active: state.formula, action: { state.formula = true }) {
+                        ActionArtwork(.equation)
+                    }.disabled(model.rendering)
+                }
+                HStack(spacing: RemileControl.spacing) {
+                    insertButton("Image", active: false, action: { model.chooseImage() }) {
+                        SymbolIcon(systemName: "photo")
+                    }
+                    insertButton("Table", active: false, action: { model.add(.table) }) {
+                        SymbolIcon(systemName: "tablecells")
+                    }
+                }
             }
         }
     }
+
+    private func insertButton<Icon: View>(_ title: String, active: Bool, action: @escaping () -> Void,
+                                          @ViewBuilder icon: () -> Icon) -> some View {
+        Button(action: action) {
+            HStack(spacing: RemileControl.spacing) {
+                icon()
+                Text(title).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, RemileControl.spacing)
+            .frame(maxWidth: .infinity, minHeight: RemileControl.toolHit, alignment: .leading)
+            .background(active ? RemileStyle.accent.opacity(0.20) : theme.field,
+                        in: RoundedRectangle(cornerRadius: theme.controlRadius))
+            .foregroundStyle(active ? RemileStyle.accent : RemileStyle.ink)
+            .contentShape(Rectangle())
+        }.buttonStyle(RemileCompactToolStyle()).accessibilityLabel("Insert \(title.lowercased())")
+            .accessibilityAddTraits(active ? .isSelected : []).remileHelp("Insert \(title.lowercased())")
+    }
+
     @ViewBuilder private var shapesButton: some View {
-        let button = traitButton("Shapes", icon: "square.on.circle", active: state.shapes) { state.shapes.toggle() }
-        if theme == .retro {
-            button.background {
+        insertButton("Shapes", active: state.shapes, action: { state.shapes.toggle() }) {
+            SymbolIcon(systemName: "square.on.circle")
+        }
+            .background {
                 RemileDropdownPanel(isPresented: $state.shapes) {
                     RemileMenuChoices(title: "Shapes", selection: nil, options: ShapeChoice.allCases,
                                        label: \.rawValue, hint: nil, choose: { shape in
@@ -330,32 +374,16 @@ struct WriterWorkspace: View {
                     }, dismiss: { state.shapes = false })
                 }.allowsHitTesting(false).accessibilityHidden(true)
             }
-        } else {
-            button.remilePopover(isPresented: $state.shapes, dismissOnTriggerClick: true) {
-                VStack(alignment: .leading, spacing: 4) {
-                    shapeChoice("Line", icon: "line.diagonal") { model.add(.line) }
-                    shapeChoice("Rectangle", icon: "rectangle") { model.add(.rectangle) }
-                }.padding(10).frame(width: 170)
-            }
-        }
     }
-    private func shapeChoice(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
-        Button { state.shapes = false; action() } label: { SymbolLabel(title, systemImage: icon).frame(maxWidth: .infinity, alignment: .leading) }.buttonStyle(RemileToolStyle())
-    }
-    private var document: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Spacer()
-                Button { model.setZoom(model.zoom - 0.1) } label: { SymbolIcon(systemName: "minus") }.disabled(model.zoom <= 0.25).accessibilityLabel("Zoom out")
-                zoomPicker
-                Button { model.setZoom(model.zoom + 0.1) } label: { SymbolIcon(systemName: "plus") }.disabled(model.zoom >= 2).accessibilityLabel("Zoom in")
-                Button("Fit") { model.fitPage() }.remileHelp("Fit page to available space")
-            }.buttonStyle(RemileCompactToolStyle()).font(RemileType.small).padding(.horizontal, DocumentTabMetrics.inset)
-                .frame(maxWidth: .infinity).frame(height: DocumentTabMetrics.height)
-                .background { WorkspaceFocusBar(focused: workspaceForeground && documentFocused) }
-            WorkspaceRule()
-            WriterSurface(model: model).allowsHitTesting(!model.loading)
-        }
+    private var zoomControls: some View {
+        HStack(spacing: 4) {
+            Button { model.setZoom(model.zoom - 0.1) } label: { SymbolIcon(systemName: "minus") }
+                .disabled(model.zoom <= 0.25).accessibilityLabel("Zoom out").remileHelp("Zoom out")
+            zoomPicker
+            Button { model.setZoom(model.zoom + 0.1) } label: { SymbolIcon(systemName: "plus") }
+                .disabled(model.zoom >= 2).accessibilityLabel("Zoom in").remileHelp("Zoom in")
+            Button("Fit") { model.fitPage() }.fixedSize().remileHelp("Fit page to available space")
+        }.buttonStyle(RemileCompactToolStyle()).font(theme.controlFont)
     }
     private var zoomPicker: some View {
         let choice = ZoomChoice.scale(model.zoom)

@@ -143,7 +143,7 @@ struct ReferenceCitationIndex: Sendable {
     let entries: [Entry]
     let frequencies: [String: Int]
     init(_ records: [ReferenceRecord] = [], byTitle: Bool = false) {
-        entries = records.filter { ReferenceBibTeX.validToken($0.citationKey) }.sorted {
+        entries = records.filter { ReferenceBibTeX.validToken($0.availableCitationKey) }.sorted {
             (byTitle ? $0.displayTitle : $0.citationKey).localizedStandardCompare(byTitle ? $1.displayTitle : $1.citationKey) == .orderedAscending
         }.map { record in
             var record = record; record.originalCitation = ""

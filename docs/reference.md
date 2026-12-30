@@ -11,7 +11,7 @@ Open Reference from Home. Use Add or drop PDF and BibTeX files into Harbour. Imp
   <img class="remile-art-dark" src="../others/brand/scenes/remile_harbour-focus_dark.svg" width="230" height="230" alt="The Harbour artwork, with a lighthouse beyond a stone breakwater and quay at night">
 </figure>
 
-Harbour sits above Settings in the Reference sidebar. When a file enters the drop area, the dashed outline turns solid. Collapse Harbour when you want more room for your libraries.
+Harbour sits above Settings in the Reference sidebar. When a file enters the drop area, the outline highlights. Collapse Harbour when you want more room for your libraries.
 
 Create libraries and collections from the sidebar context menu. Drop a PDF onto a record when you want to attach it to that reference.
 

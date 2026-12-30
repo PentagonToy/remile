@@ -24,7 +24,7 @@ struct OverleafLibraryWorkspace: View {
     private final class Presentation: ObservableObject {
         @Published var query = ""
         var catalogueVisible = false
-        @Published var selectedTag = "folders"
+        @Published var selectedTag = "all"
         @Published var accountTags: [UUID: [OverleafWebClient.Tag]] = [:]
         @Published var managingAccounts = false
         @Published var tokenProject: Card?
@@ -45,6 +45,7 @@ struct OverleafLibraryWorkspace: View {
         @Published var savingTagName = false
         @Published var clipboard: ProjectClipboard?
         @Published var projectOperation: String?
+        @Published var spaceNotice: String?
         @Published var lastTrashed: [Card] = []
     }
     @ObservedObject private var network = NetworkAccessState.shared
@@ -52,7 +53,7 @@ struct OverleafLibraryWorkspace: View {
     @AppStorage(OverleafLiveSyncPreference.key) private var experimentalLiveSync = false
     @AppStorage("overleaf.library.lastAccount") private var lastAccount = ""
     @AppStorage("overleaf.library.sort") private var sort = "Manual"
-    @AppStorage("overleaf.library.list") private var listLayout = false
+    @AppStorage("overleaf.library.list") private var listLayout = true
 
     private enum CataloguePrompt {
         case renameProject(Card)
@@ -309,13 +310,13 @@ struct OverleafLibraryWorkspace: View {
                     state.query = position.query
                     if let id = position.selection { state.selection.select(id, among: [id]) }
                 } else {
-                    selectFolder("folders")
+                    selectFolder("all")
                 }
             }
             .onChange(of: visible.map(\.id)) { _, ids in state.selection.keepVisible(ids) }
             .onChange(of: tags.map { $0.tag.id }) { _, ids in
                 if !["folders", "all", "untagged", "unknown"].contains(state.selectedTag), !ids.contains(state.selectedTag) {
-                    state.selectedTag = "folders"
+                    state.selectedTag = "all"
                 }
             }
             .onAppear {
@@ -334,10 +335,10 @@ struct OverleafLibraryWorkspace: View {
             .remileSheet(item: $state.connection) { account in
                 OverleafSignIn(profile: account.id, catalogue: true, onConnected: { state.refresh += 1 }) { state.connection = nil }
             }
-            .remileModal(presented: state.managingSpace) { size in
+            .remileModal(presented: state.managingSpace) { _ in
                 OverleafLocalCopies(library: library, initialSelection: state.initialSpaceSelection,
                                     isOpen: isOpen, didRemove: didRemove, close: { state.managingSpace = false })
-                    .frame(width: min(470, max(1, size.width - 32)), height: min(400, max(1, size.height - 32)))
+                    .remileDialogSize(.management, height: 400)
             }
             .remileModal(presented: state.prompt != nil) { size in cataloguePrompt(width: size.width) }
             .remileSheet(item: $state.tagPalette) { target in
@@ -364,12 +365,33 @@ struct OverleafLibraryWorkspace: View {
             }
     }
     private func manageSpace(_ project: OverleafConnection? = nil) {
-        state.initialSpaceSelection = project?.id
-        state.managingSpace = true
+        state.spaceNotice = nil
+        guard let project else {
+            state.initialSpaceSelection = nil
+            state.managingSpace = true
+            return
+        }
+        guard !library.busy, state.projectOperation == nil else { return }
+        state.projectOperation = "Freeing up space"
+        library.error = nil
+        Task {
+            defer { state.projectOperation = nil }
+            let failures = await library.freeSpace([project], isOpen: isOpen, didRemove: didRemove) { _ in }
+            guard let failure = failures[project.id] else {
+                state.spaceNotice = "\(project.name) is online-only. Its local copy is in Trash."
+                return
+            }
+            if failure == OverleafLibrary.unverifiedCopyMessage {
+                state.initialSpaceSelection = project.id
+                state.managingSpace = true
+            } else {
+                library.error = failure
+            }
+        }
     }
 
     private func header(folderTitle: String?, showingTags: Bool, compact: Bool) -> some View {
-        let heading = compact ? "Overleaf library" : folderTitle ?? (showingTags ? "Tags" : "Overleaf library")
+        let heading = compact ? "Overleaf library" : folderTitle ?? tagOverviewTitle(showingTags: showingTags)
         return HStack(spacing: RemileControl.spacing) {
             if showsWorkspaceBack || folderTitle != nil {
                 WorkspaceBackButton(title: folderTitle == nil ? "Return to workspace" : "Back to tags") {
@@ -377,7 +399,7 @@ struct OverleafLibraryWorkspace: View {
                     else { selectFolder("folders") }
                 }
             }
-            Text(heading).font(RemileType.heading)
+            Text(heading).font(theme.panelHeadingFont)
                 .lineLimit(1).accessibilityAddTraits(.isHeader)
                 .remileHelp(heading)
             Spacer(minLength: 8)
@@ -393,7 +415,7 @@ struct OverleafLibraryWorkspace: View {
                         }
                     }
             }
-            HStack(spacing: RemileControl.spacing / 2) {
+            if compact {
                 Button { state.refresh += 1 } label: { SymbolIcon(systemName: "arrow.clockwise") }
                     .disabled(!canConnect || state.loading || state.projectOperation != nil || library.accounts.isEmpty)
                     .accessibilityLabel("Refresh Overleaf projects").remileHelp("Refresh projects")
@@ -403,6 +425,16 @@ struct OverleafLibraryWorkspace: View {
                 Button { library.openLibrary(add: true) } label: { SymbolIcon(systemName: "plus") }
                     .disabled(library.busy)
                     .accessibilityLabel("Add Overleaf projects").remileHelp("Add Overleaf projects")
+            } else {
+                Button("Refresh") { state.refresh += 1 }
+                    .disabled(!canConnect || state.loading || state.projectOperation != nil || library.accounts.isEmpty)
+                    .buttonStyle(RemileActionStyle())
+                Button("Manage storage…") { manageSpace() }
+                    .disabled(library.busy || library.projects.isEmpty)
+                    .buttonStyle(RemileActionStyle())
+                Button("Add project…") { library.openLibrary(add: true) }
+                    .disabled(library.busy)
+                    .buttonStyle(RemileActionStyle(emphasis: .primary))
             }
         }.buttonStyle(RemileToolStyle())
     }
@@ -446,12 +478,27 @@ struct OverleafLibraryWorkspace: View {
                     .padding(.horizontal, 10).padding(.bottom, 10)
                     .accessibilityValue(account?.name ?? "")
                 tagButton("All projects", id: "all", count: projects.count, selected: tags.isEmpty && state.selectedTag == "folders")
-                if !tags.isEmpty {
-                    tagButton("Tags", id: "folders", count: tags.count).padding(.top, 10)
+                if !tags.isEmpty || account != nil {
+                    HStack(spacing: 0) {
+                        if !tags.isEmpty {
+                            tagButton("Tags", id: "folders", count: tags.count)
+                        } else {
+                            Text("Tags").padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        if let account {
+                            Button { state.tagPalette = TagPalette(profile: account.id) } label: {
+                                SymbolIcon(systemName: "plus")
+                            }
+                            .buttonStyle(RemileToolStyle())
+                            .disabled(!canEditMetadata(account.id))
+                            .accessibilityLabel("New tag")
+                            .remileHelp("New tag…")
+                        }
+                    }.padding(.top, 10)
                     ForEach(tags) { folder in
                         sidebarTag(folder, memberships: memberships)
                     }
-                    if untaggedCount > 0 || state.selectedTag == "untagged" {
+                    if !tags.isEmpty && (untaggedCount > 0 || state.selectedTag == "untagged") {
                         tagButton("Untagged", id: "untagged", count: untaggedCount)
                     }
                 }
@@ -519,9 +566,9 @@ struct OverleafLibraryWorkspace: View {
         return Button { selectFolder(id) } label: {
             HStack(spacing: RemileControl.spacing) {
                 if let color {
-                    SymbolIcon(systemName: "tag", slot: 16, pointSize: 13).foregroundStyle(color).accessibilityHidden(true)
+                    Circle().fill(color).frame(width: 8, height: 8).accessibilityHidden(true)
                 }
-                Text(name).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                Text(name).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 4)
                 Text(dropAction.map { dropCount > 1 ? "\($0) \(dropCount)" : $0 } ?? "\(count)").font(RemileType.small)
                     .foregroundStyle(isTargeted || isSelected ? RemileStyle.ink : RemileStyle.secondaryInk)
@@ -565,6 +612,12 @@ struct OverleafLibraryWorkspace: View {
                 if let message = library.error ?? state.catalogueIssue {
                     Text(message).font(RemileType.caption).foregroundStyle(RemileStyle.warning).textSelection(.enabled)
                 }
+                if let notice = state.spaceNotice {
+                    HStack(spacing: RemileControl.spacing) {
+                        Text(notice).font(RemileType.caption).foregroundStyle(RemileStyle.secondaryInk)
+                        Button("Dismiss") { state.spaceNotice = nil }.buttonStyle(RemileActionStyle(emphasis: .quiet))
+                    }
+                }
                 if let account, state.failedAccount == account.id, canConnect {
                     Button("Connect Overleaf…") { state.connection = account }
                 }
@@ -580,7 +633,8 @@ struct OverleafLibraryWorkspace: View {
                             .padding(.bottom, 12).scrollContentGutter()
                     }.smoothScrolling()
                 } else {
-                    projectCards(visible, grid: grid, destination: destination, hasProjects: hasProjects, account: account)
+                    projectCards(visible, grid: grid, destination: destination, hasProjects: hasProjects,
+                                 account: account, compactList: width < 600)
                 }
             }.frame(width: width + ScrollContentSpacing.gutter, alignment: .leading)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(inset)
@@ -595,7 +649,8 @@ struct OverleafLibraryWorkspace: View {
         return Array(repeating: GridItem(.fixed(tileWidth), spacing: spacing), count: count)
     }
 
-    private func projectCards(_ visible: [Card], grid: [GridItem], destination: TagFolder?, hasProjects: Bool, account: OverleafLibrary.Account?) -> some View {
+    private func projectCards(_ visible: [Card], grid: [GridItem], destination: TagFolder?, hasProjects: Bool,
+                              account: OverleafLibrary.Account?, compactList: Bool) -> some View {
         Group {
             if visible.isEmpty {
                 emptyState(hasProjects: hasProjects)
@@ -604,8 +659,8 @@ struct OverleafLibraryWorkspace: View {
                     ScrollView {
                         VStack(spacing: 0) {
                             Color.clear.frame(height: 0).id(Self.destinationFocus)
-                            LazyVGrid(columns: grid, alignment: .leading, spacing: listLayout ? 8 : 14) {
-                                ForEach(visible) { item in card(item, visible: visible) }
+                            LazyVGrid(columns: grid, alignment: .leading, spacing: listLayout ? 0 : 14) {
+                                ForEach(visible) { item in card(item, visible: visible, compactList: compactList) }
                             }.frame(maxWidth: .infinity, alignment: .leading)
                         }.padding(.bottom, 12).scrollContentGutter()
                     }.smoothScrolling()
@@ -690,6 +745,7 @@ struct OverleafLibraryWorkspace: View {
     }
 
     private struct TagPaletteSheet: View {
+        @Environment(\.workspaceVisualTheme) private var theme
         let target: TagPalette
         let save: (String, OverleafTagMark.PaletteColor) async throws -> Void
         @RemileDismiss private var dismiss
@@ -703,13 +759,14 @@ struct OverleafLibraryWorkspace: View {
 
         var body: some View {
             VStack(alignment: .leading, spacing: RemileControl.rowSpacing) {
-                Text(target.tag == nil ? "New Tag" : "Tag Color").font(RemileType.heading)
+                Text(target.tag == nil ? "New tag" : "Tag color").font(theme.dialogHeadingFont)
                 if let tag = target.tag {
                     Text(tag.name).foregroundStyle(RemileStyle.secondaryInk).lineLimit(2)
                 } else {
                     TextField("Tag name", text: $name).modifier(PreferenceFieldStyle(focused: nameFocused)).focused($nameFocused)
                 }
-                HStack(spacing: RemileControl.spacing) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: RemileControl.height), spacing: RemileControl.spacing)],
+                          alignment: .leading, spacing: RemileControl.spacing) {
                     ForEach(OverleafTagMark.PaletteColor.allCases) { swatch in
                         Button { color = swatch } label: {
                             Circle().fill(swatch.tint).frame(width: 20, height: 20)
@@ -734,9 +791,10 @@ struct OverleafLibraryWorkspace: View {
                     Spacer()
                     Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(saving)
                     Button(target.tag == nil ? "Create" : "Save") { submit() }.keyboardShortcut(.defaultAction)
+                        .buttonStyle(RemileActionStyle(emphasis: .primary))
                         .disabled(saving || color == nil || !OverleafReviewWrite.validTagName(cleanName))
                 }
-            }.padding(20).font(RemileType.control).background(RemileStyle.background)
+            }.padding(20).remileDialogSize(.form).font(theme.controlFont).buttonStyle(RemileActionStyle()).background(theme.surface)
                 .interactiveDismissDisabled(saving)
                 .onAppear {
                     name = target.tag?.name ?? ""
@@ -854,10 +912,33 @@ struct OverleafLibraryWorkspace: View {
     }
 
     private func projectControls(_ visible: [Card], destination: TagFolder?) -> some View {
-        HStack {
-            if state.selection.ids.count > 1 {
-                Text("\(state.selection.ids.count) selected").font(RemileType.caption).foregroundStyle(RemileStyle.secondaryInk)
+        ViewThatFits(in: .horizontal) {
+            HStack {
+                projectCount(visible)
+                Spacer(minLength: 8)
+                projectControlActions(visible, destination: destination)
+            }.frame(minWidth: 380)
+            VStack(alignment: .leading, spacing: RemileControl.spacing) {
+                projectCount(visible)
+                HStack {
+                    Spacer(minLength: 0)
+                    projectControlActions(visible, destination: destination)
+                }
             }
+        }
+    }
+
+    @ViewBuilder private func projectCount(_ visible: [Card]) -> some View {
+        if state.selection.ids.count > 1 {
+            Text("\(state.selection.ids.count) selected").font(RemileType.caption).foregroundStyle(RemileStyle.secondaryInk)
+        } else {
+            Text(visible.count == 1 ? "1 project" : "\(visible.count) projects")
+                .font(RemileType.caption).foregroundStyle(RemileStyle.secondaryInk)
+        }
+    }
+
+    private func projectControlActions(_ visible: [Card], destination: TagFolder?) -> some View {
+        HStack(spacing: RemileControl.spacing) {
             let sortLabel = sort == "Manual" ? "Manual" : "Name"
             RemileMenuPicker(title: "Sort projects", value: sortLabel,
                              selection: Binding(get: { sort == "Manual" ? "Manual" : "Name" }, set: { sort = $0 }),
@@ -870,7 +951,6 @@ struct OverleafLibraryWorkspace: View {
             RemileCommandMenu(title: "Project actions", iconOnly: true, commands: projectCommands(selected, visible: visible, destination: destination)) {
                 SymbolIcon(systemName: "ellipsis")
             }.remileHelp("Project actions")
-
         }
     }
 
@@ -879,18 +959,18 @@ struct OverleafLibraryWorkspace: View {
             DeferredProgress { RemileProgress("Finding projects…", layout: .stacked) }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if library.accounts.isEmpty {
-            ContentUnavailableView {
-                Label {
-                    Text("No Overleaf accounts")
-                } icon: {
-                    SymbolIcon(systemName: "books.vertical", slot: RemileSymbol.emptySlot, pointSize: RemileSymbol.emptySize)
-                }
-            } actions: {
+            VStack(spacing: 12) {
+                Text("No Overleaf accounts").font(theme.panelHeadingFont)
                 Button("Add account…") { state.managingAccounts = true }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            RemileEmptyState(hasProjects ? "No matching projects" : "No projects available", systemImage: "books.vertical")
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            VStack(spacing: 0) {
+                RemileEmptyState(hasProjects ? "No matching projects" : "No projects available")
+                if !state.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button("Clear search") { state.query = ""; queryFocused = true }
+                        .buttonStyle(RemileActionStyle(emphasis: .quiet))
+                }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -1092,7 +1172,7 @@ struct OverleafLibraryWorkspace: View {
         commands.append(.init(title: "Copy Project", startsGroup: sourceTag(item) == nil) { copy(item, cut: false) })
         if let project = item.local {
             commands.append(.init(title: "Copy project ID") { OverleafProjectIDButton.copyID(project) })
-            commands.append(.init(title: "Free Up Space…", enabled: !library.busy, startsGroup: true) { manageSpace(project) })
+            commands.append(.init(title: "Make Online Only", enabled: !library.busy && state.projectOperation == nil, startsGroup: true) { manageSpace(project) })
         }
         let targets = drag.projectIDs.count > 1 ? visible.filter { drag.projectIDs.contains($0.projectID) } : [item]
         let trashTitle = targets.count == 1 ? "Move to Overleaf Trash…" : "Move Selected Projects to Overleaf Trash…"
@@ -1103,21 +1183,25 @@ struct OverleafLibraryWorkspace: View {
     }
 
     private struct ProjectTagsSheet: View {
+        @Environment(\.workspaceVisualTheme) private var theme
         let item: Card
         let save: (String, Bool) async throws -> Void
         @RemileDismiss private var dismiss
         @State private var options: [OverleafWebClient.TagOption]?
         @State private var error: String?
         @State private var saving = false
+        @State private var loading = false
 
         var body: some View {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Edit Tags").font(RemileType.heading)
+                Text("Edit tags").font(theme.dialogHeadingFont)
                 Text(item.name).foregroundStyle(RemileStyle.secondaryInk).lineLimit(2)
                 if let options {
                     if options.isEmpty {
                         Text("This Overleaf account has no tags.").foregroundStyle(RemileStyle.secondaryInk)
                     } else {
+                        Text("Saved automatically.")
+                            .font(RemileType.caption).foregroundStyle(theme.secondaryInk)
                         ScrollView {
                             VStack(alignment: .leading, spacing: 8) {
                                 ForEach(options) { option in
@@ -1126,24 +1210,32 @@ struct OverleafLibraryWorkspace: View {
                                     }.toggleStyle(RemileCheckboxStyle())
                                 }
                             }.frame(maxWidth: .infinity, alignment: .leading)
-                        }.frame(maxHeight: 240).disabled(saving)
+                        }.frame(maxHeight: .infinity).disabled(saving || loading)
                     }
-                } else if error == nil { RemileProgress("Loading tags…").controlSize(.small) }
+                } else if loading || error == nil { RemileProgress("Loading tags…").controlSize(.small) }
                 if let error {
                     Text(error).font(RemileType.caption).foregroundStyle(RemileStyle.warning).textSelection(.enabled)
+                    if options == nil && !loading {
+                        Button("Try again") { Task { await loadTags() } }
+                    }
                 }
+                Spacer(minLength: 0)
                 HStack {
                     if saving { RemileProgress().controlSize(.small).accessibilityLabel("Saving tag") }
                     Spacer()
                     Button("Done") { dismiss() }.keyboardShortcut(.defaultAction).disabled(saving)
                 }
-            }.frame(width: 360).padding(20)
-                .font(RemileType.control).background(RemileStyle.background)
+            }.padding(20).remileDialogSize(.form, height: 340)
+                .font(theme.controlFont).buttonStyle(RemileActionStyle()).background(theme.surface)
                 .interactiveDismissDisabled(saving)
                 .task { await loadTags() }
         }
 
         private func loadTags() async {
+            guard !loading else { return }
+            loading = true
+            error = nil
+            defer { loading = false }
             do { options = try await OverleafWebClient.projectTagOptions(item.projectID, profile: item.profile) }
             catch is CancellationError {}
             catch { self.error = error.localizedDescription }
@@ -1169,8 +1261,8 @@ struct OverleafLibraryWorkspace: View {
         }
     }
 
-    @ViewBuilder private func card(_ item: Card, visible: [Card]) -> some View {
-        let content = cardContent(item, visible: visible).contextMenu { RemileContextMenuItems(commands: actions(item, visible: visible)) }.onDrag {
+    @ViewBuilder private func card(_ item: Card, visible: [Card], compactList: Bool) -> some View {
+        let content = cardContent(item, visible: visible, compactList: compactList).contextMenu { RemileContextMenuItems(commands: actions(item, visible: visible)) }.onDrag {
             let drag = projectDrag(startingAt: item, visible: visible)
             guard let data = try? JSONEncoder().encode(drag) else { return NSItemProvider() }
             draggedProject = drag
@@ -1207,7 +1299,7 @@ struct OverleafLibraryWorkspace: View {
         return Set(drag.projectIDs).isSubset(of: cached)
     }
 
-    private func cardContent(_ item: Card, visible: [Card]) -> some View {
+    private func cardContent(_ item: Card, visible: [Card], compactList: Bool) -> some View {
         let labels = item.tags ?? []
         let otherTags = labels.filter { $0.id != state.selectedTag }.map(\.name).joined(separator: " · ")
         let selected = state.selection.ids.contains(item.id)
@@ -1215,10 +1307,17 @@ struct OverleafLibraryWorkspace: View {
         let cut = state.clipboard?.cut == true && state.clipboard?.profile == item.profile && state.clipboard?.projectID == item.projectID && state.clipboard?.data == clipboardData
         let status = state.downloading == item.id ? "Opening…" : item.local == nil ? "Cloud only" : "Cached on this Mac"
         return HStack(alignment: listLayout ? .center : .top, spacing: RemileControl.spacing) {
-            OverleafTagMark(tags: labels)
             VStack(alignment: .leading, spacing: 6) {
-                Text(item.name).font(RemileType.heading).lineLimit(listLayout ? 1 : 2, reservesSpace: !listLayout)
-                if !otherTags.isEmpty {
+                Text(item.name).font(theme.controlFont.weight(.semibold)).lineLimit(listLayout ? 1 : 2, reservesSpace: !listLayout)
+                if listLayout && compactList {
+                    HStack(spacing: 4) {
+                        if !otherTags.isEmpty {
+                            Text(otherTags).font(RemileType.caption).lineLimit(1)
+                            Text("·").font(RemileType.caption)
+                        }
+                        storageIcon(item, status: status).fixedSize()
+                    }.foregroundStyle(RemileStyle.secondaryInk)
+                } else if !otherTags.isEmpty {
                     Text(otherTags).font(RemileType.caption)
                         .foregroundStyle(RemileStyle.secondaryInk).lineLimit(1)
                 }
@@ -1232,22 +1331,30 @@ struct OverleafLibraryWorkspace: View {
             }
             if listLayout {
                 Spacer(minLength: 0)
-                storageIcon(item, status: status).fixedSize()
+                if !compactList { storageIcon(item, status: status).fixedSize() }
+                if state.selection.ids.count <= 1 {
+                    RemileCommandMenu(title: "Actions for \(item.name)", iconOnly: true, commands: actions(item, visible: visible)) {
+                        SymbolIcon(systemName: "ellipsis")
+                    }.remileHelp("Project actions")
+                }
             }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .frame(height: listLayout ? 58 : 120, alignment: listLayout ? .center : .topLeading)
-        .background(theme.pane, in: RoundedRectangle(cornerRadius: theme.cardRadius))
+        .frame(height: listLayout ? 68 : 120, alignment: listLayout ? .center : .topLeading)
+        .background(listLayout ? Color.clear : theme.pane, in: RoundedRectangle(cornerRadius: theme.cardRadius))
         .overlay {
             RoundedRectangle(cornerRadius: theme.cardRadius)
                 .fill(selected ? RemileStyle.accent.opacity(0.12) : .clear)
                 .overlay {
                     RoundedRectangle(cornerRadius: theme.cardRadius)
-                        .strokeBorder(selected ? RemileStyle.accent : outline, lineWidth: 1)
+                        .strokeBorder(listLayout ? .clear : (selected ? RemileStyle.accent : outline), lineWidth: 1)
                 }
                 .allowsHitTesting(false)
                 .animation(selectionMotion, value: selected)
+        }
+        .overlay(alignment: .bottom) {
+            if listLayout { WorkspaceRule(subdued: true).allowsHitTesting(false) }
         }
         .modifier(RemilePointerFeedback())
         .opacity(cut ? 0.70 : 1)
@@ -1292,10 +1399,6 @@ struct OverleafLibraryWorkspace: View {
     @ViewBuilder private func storageIcon(_ item: Card, status: String) -> some View {
         HStack(spacing: 4) {
             if state.downloading == item.id { RemileProgress().controlSize(.mini) }
-            else {
-                SymbolIcon(systemName: item.local == nil ? "cloud" : "checkmark.circle", pointSize: RemileSymbol.detailSize)
-                    .accessibilityHidden(true)
-            }
             Text(status).font(RemileType.caption)
         }.foregroundStyle(RemileStyle.secondaryInk)
     }

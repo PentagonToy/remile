@@ -4,6 +4,7 @@
 <clipPath id="beam"><polygon points="108.8,94.84 737.15,132.4 737.15,147.25 122.8,194.68" fill="#fff"/></clipPath>
 <linearGradient id="beamLight"><stop stop-color="#ffe27a" stop-opacity="0"/><stop offset=".56" stop-color="#ffe27a" stop-opacity=".54"/><stop offset="1" stop-color="#ffe27a" stop-opacity=".98"/></linearGradient>
 </defs>
+<g transform="translate(-31.1 -7)">
 <polygon points="108.8,94.84 737.15,132.4 737.15,147.25 122.8,194.68" fill="url(#beamLight)"/>
 <g clip-path="url(#beam)">
 <circle cx="613.5" cy="188.0" r="1.54" fill="#151937" opacity="0.25"/>
@@ -116,5 +117,6 @@
 <circle cx="504.9" cy="104.7" r="1.25" fill="#151937" opacity="0.25"/>
 <circle cx="502.9" cy="142.7" r="1.01" fill="#151937" opacity="0.25"/>
 <circle cx="454.3" cy="206.6" r="0.66" fill="#151937" opacity="0.25"/>
+</g>
 </g>
 </svg>

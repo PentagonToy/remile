@@ -16,7 +16,7 @@ A source ZIP opens into a new project folder. The ZIP stays unchanged. Source re
 
 Choose the same remile storage folder on both Macs. Open the same Overleaf project or use the same relative project path in iCloud Drive, a matching CloudStorage folder or remile storage. For local LaTeX, sync the project folder itself as well.
 
-When you close the project or switch away from remile, it saves your open source tabs and active file. Open the project on the other Mac after the folder finishes syncing. The caret returns to its saved position if the file content still matches. Opening a specific file takes precedence.
+When you close the project or switch away from remile, it saves the active source file and its reading position. Open the project on the other Mac after the folder finishes syncing. The caret returns to its saved position if the file content still matches. Opening a specific file takes precedence.
 
 Groups, the main document and your choice of Reference libraries and bibliography follow the project. Equation templates are shared across projects. Each Mac keeps its own expanded groups and TeX installation. Avoid changing the same setting on two Macs at once.
 
@@ -26,7 +26,7 @@ Drop files or folders into **Files** or onto a project folder. Folder imports ke
 
 Use **Files** to browse the on-disk project and **Groups** to organise files without moving them. **Outline** marks the section at the caret and lets you jump to any heading. Click a file to open it, or press Return on a selected file. Use **Filter files** to find a name or relative path. Hover over a shortened name to see the full path.
 
-Open logs and other plain-text files from **Files** to read and copy them in a tab. For large logs, the preview shows the end of the file. Use **Open in TextEdit** in the preview toolbar to see the full file.
+Open logs and other plain-text files from **Files** to read and copy them in the preview. For large logs, the preview shows the end of the file. Use **Open in TextEdit** in the preview toolbar to see the full file.
 
 Right-click a file, folder or collection and choose **Rename** to edit its row. For a file such as `figure.svg`, typing replaces the selected name `figure` and keeps `.svg`. Return or a click elsewhere saves a valid name. Escape cancels. EPS, SVG and raster graphics use the image icon. PDFs use the document icon. Choose **New file** on a folder or collection to name the file inside it. A file created in a collection is also listed in **Files** at its project path. You can drag files to **Drop to Trash** from either **Files** or **Groups**.
 
@@ -34,11 +34,9 @@ Open the main document to see the project outline. Other files show their own he
 
 Use **Fit** to show the whole PDF page within the available space. The zoom menu offers **Fit height** and **Fit width**. Recompiling keeps your place in the preview. The same behaviour applies in Overleaf.
 
-Opened files appear in the bottom tab bar. Select a tab to switch source, drag it to change its order, or use + to open another project file. Double-click a tab to edit its file name in **Files**. Closing a tab keeps your edits and the file in the project. At least one file stays open. Source tabs stay within their window.
+Select a file in **Files** or **Groups** to switch source. Edits stay in the project when you switch files. **Command-W** closes the project through the usual save confirmation.
 
-Use **Control-Tab** and **Control-Shift-Tab** to move between source tabs. **Command-W** closes the current tab. When only one source tab remains, it closes the project through the usual save confirmation.
-
-Source line numbers are on by default. Change **Settings → LaTeX → Line numbers** to hide them. The same setting applies to Overleaf sources.
+Source line numbers are on by default. Change **Settings → LaTeX → Line numbers** to hide them. Source text defaults to 14 pt, and a saved size stays in place. Both settings apply to Overleaf sources.
 
 Double-click in the PDF to return to the corresponding source. Word context refines the target when it matches clearly. Ambiguous text and figures keep the SyncTeX location. Selecting text alone does not move the source. Type `\cite{` to search your bibliography and Reference while writing. [Find and add citations →](../reference.md#cite-while-writing)
 
@@ -51,6 +49,8 @@ Choose **Export** in LaTeX or Overleaf to save the PDF, a Word document, Markdow
 ## Find and complete
 
 Press `⌘F` to open Find below the source. `⌥⌘F` also opens the replacement row. `⌘G` moves to the next match and `⇧⌘G` to the previous one. Match case, whole words and regular expressions are available beside the query or in Search options when the pane is narrow. Escape closes Find. Replace and Replace All are undoable. In regular expressions, `$1`, `$2` and later groups refer to captured text.
+
+Wrapped source lines follow their existing indentation without changing the file. [Inline writing suggestions](../assistant.md#inline-suggestions) appear at the caret.
 
 Place the caret next to a bracket to see its partner. A red outline marks a bracket whose partner is missing within the inspected source. Type a backslash and a letter for local command suggestions. `⌥Escape` opens completion after a bare backslash. Arrow keys choose an item, Return or Tab accepts it, and Escape dismisses the list. Common maths commands show a symbol or a short example beside the command.
 

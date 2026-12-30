@@ -42,7 +42,7 @@ Task { @MainActor in
  let library=OverleafLibrary(directory:output.appendingPathComponent("IsolatedOverleaf"))
  let model=HomeModel(index:LibraryIndex(location:output.appendingPathComponent("library.sqlite")),overleaf:library)
  model.recent = (1...12).map { output.appendingPathComponent("Document \($0).pdf") }
- precondition(WelcomeTour.steps.map(\.target) == ["open", "search", "reference", "overleaf", "shelter", "settings"],
+ precondition(WelcomeTour.steps.map(\.target) == ["open", "search", "surf", "reference", "overleaf", "shelter", "settings"],
               "Tour follows opening, finding, citing, reviewing, notes and settings")
  let progress=WelcomeTourProgress(),probe=AnchorProbe()
  progress.replay = true
@@ -78,7 +78,7 @@ Task { @MainActor in
  raster(host,"home-tour-final")
  precondition(!defaults.bool(forKey:"welcome.tourCompleted.v1"),"Inspecting steps completed tutorial unexpectedly")
  window.orderOut(nil)
- print("Passed all \(WelcomeTour.steps.count) actual Home anchors at wide/narrow sizes, including Search and Reference")
+ print("Passed all \(WelcomeTour.steps.count) actual Home anchors at wide/narrow sizes, including Search, Surf and Reference")
  let guideState=UserGuidePresentation()
  let guide=NSHostingView(rootView:UserGuide(presentation:guideState).environment(\.colorScheme,.dark).foregroundStyle(RemileStyle.ink).tint(RemileStyle.accent))
  let sheet=NSWindow(contentRect:NSRect(x:0,y:0,width:700,height:620),styleMask:[.titled],backing:.buffered,defer:false)

@@ -20,13 +20,19 @@ final class SearchIndexUpdateTests: XCTestCase {
     }
 
     private func pdf(_ url: URL, text: String) throws {
+        try pdf(url, pages: [text])
+    }
+
+    private func pdf(_ url: URL, pages: [String]) throws {
         var bounds = CGRect(x: 0, y: 0, width: 612, height: 792)
         let context = try XCTUnwrap(CGContext(url as CFURL, mediaBox: &bounds, nil))
-        context.beginPDFPage(nil)
-        context.textPosition = CGPoint(x: 72, y: 700)
-        let line = NSAttributedString(string: text, attributes: [.font: CTFontCreateWithName("Helvetica" as CFString, 16, nil)])
-        CTLineDraw(CTLineCreateWithAttributedString(line), context)
-        context.endPDFPage()
+        for text in pages {
+            context.beginPDFPage(nil)
+            context.textPosition = CGPoint(x: 72, y: 700)
+            let line = NSAttributedString(string: text, attributes: [.font: CTFontCreateWithName("Helvetica" as CFString, 16, nil)])
+            CTLineDraw(CTLineCreateWithAttributedString(line), context)
+            context.endPDFPage()
+        }
         context.closePDF()
     }
 
@@ -48,6 +54,30 @@ final class SearchIndexUpdateTests: XCTestCase {
             ids[String(cString: sqlite3_column_text(rows, 0))] = sqlite3_column_int64(rows, 1)
         }
         return ids
+    }
+
+    func testSurfCandidatesPrioritiseFrontMatterBeforeLimitingHits() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let documents = root.appendingPathComponent("documents")
+        try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
+        let title = "Turbulence closure verification"
+        let lateMentions = documents.appendingPathComponent("a.pdf")
+        let paper = documents.appendingPathComponent("b.pdf")
+        try pdf(lateMentions, pages: Array(repeating: "Background material", count: 3) + Array(repeating: title, count: 40))
+        try pdf(paper, text: title)
+        let index = LibraryIndex(location: root.appendingPathComponent("index.sqlite"))
+        try await index.add(documents)
+        _ = try await refresh(index)
+
+        let record = ReferenceRecord(fields: ["title": title])
+        let candidates = try await index.surfPDFCandidates(for: record)
+        if ProcessInfo.processInfo.environment["REMILE_SURF_INDEX_BENCHMARK"] == "1" {
+            let start = ContinuousClock.now
+            for _ in 0..<250 { _ = try await index.surfPDFCandidates(for: record) }
+            print("Surf local candidates, 250 warm lookups: \(start.duration(to: .now))")
+        }
+        XCTAssertEqual(candidates.map { $0.file }, [paper])
     }
 
     func testAddingPDFOnlyIndexesTheNewFileAndPreservesExistingPages() async throws {

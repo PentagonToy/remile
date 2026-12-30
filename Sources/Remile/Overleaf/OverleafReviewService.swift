@@ -31,8 +31,10 @@ import Foundation
         do {
             let bytes = try await request(prefix + "/ranges", connection.profileID, false)
             let rows = try OverleafReviewSnapshot.documentRanges(bytes)
-            for start in stride(from: 0, to: rows.count, by: 4) {
-                let ids = rows[start..<min(rows.count, start + 4)].map(\.id)
+            let batchSize = DocumentWorkerPool.limit
+            for start in stride(from: 0, to: rows.count, by: batchSize) {
+                let batch = rows[start..<min(rows.count, start + batchSize)]
+                let ids = batch.map(\.id)
                 let documents = try await withThrowingTaskGroup(of: (String, Data).self) { group in
                     for id in ids { group.addTask {
                         try Task.checkCancellation()
@@ -43,7 +45,7 @@ import Foundation
                     for try await (id, document) in group { values[id] = document }
                     return values
                 }
-                for row in rows[start..<min(rows.count, start + 4)] {
+                for row in batch {
                     try result.includeDownload(documents[row.id]!, ranges: row.ranges, documentID: row.id, paths: paths)
                 }
             }

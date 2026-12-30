@@ -54,12 +54,14 @@ struct ShelterObsidianExtension: View {
                 Button("Disconnect", action: disconnect)
                     .buttonStyle(RemileActionStyle(emphasis: .quiet))
             } else if let suggestion {
-                Button("Connect") { connect(suggestion) }
+                Button("Connect…", action: choose)
                     .buttonStyle(RemileActionStyle(emphasis: .primary))
                     .remileHelp(suggestion.path)
             }
-            Button(vaultPath.isEmpty ? "Choose vault…" : "Change vault…", action: choose)
-                .buttonStyle(RemileActionStyle(emphasis: vaultPath.isEmpty && suggestion == nil ? .primary : .standard))
+            if !vaultPath.isEmpty || suggestion == nil {
+                Button(vaultPath.isEmpty ? "Choose vault…" : "Change vault…", action: choose)
+                    .buttonStyle(RemileActionStyle(emphasis: vaultPath.isEmpty ? .primary : .standard))
+            }
         }
         .fixedSize()
     }
@@ -89,9 +91,14 @@ struct ShelterObsidianExtension: View {
         Task {
             defer { changing = false }
             do {
-                let vault = try await Task.detached(priority: .userInitiated) {
-                    try ShelterStorage.prepareLink(to: selected)
+                let (vault, bookmark) = try await Task.detached(priority: .userInitiated) {
+                    let scoped = selected.startAccessingSecurityScopedResource()
+                    defer { if scoped { selected.stopAccessingSecurityScopedResource() } }
+                    let bookmark = try StorageFileAccess.folderBookmark(selected)
+                    let vault = try ShelterStorage.prepareLink(to: selected)
+                    return (vault, bookmark)
                 }.value
+                UserDefaults.standard.set(bookmark, forKey: ShelterStorage.vaultBookmarkPreference)
                 vaultPath = vault.path
                 NotificationCenter.default.post(name: StoragePaths.changed, object: nil)
             } catch { self.error = error.localizedDescription }
@@ -102,6 +109,7 @@ struct ShelterObsidianExtension: View {
         error = nil
         guard flushShelter() else { return }
         vaultPath = ""
+        UserDefaults.standard.removeObject(forKey: ShelterStorage.vaultBookmarkPreference)
         NotificationCenter.default.post(name: StoragePaths.changed, object: nil)
     }
 

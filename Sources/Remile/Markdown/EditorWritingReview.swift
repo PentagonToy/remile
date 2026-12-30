@@ -174,6 +174,7 @@ import AppKit
 }
 
 struct EditorWritingReviewButton: View {
+    @Environment(\.workspaceVisualTheme) private var theme
     @AppStorage("editor.language") private var language = "Automatic"
     @ObservedObject var review: EditorWritingReview
     let editor: MarkdownEditorController
@@ -184,7 +185,7 @@ struct EditorWritingReviewButton: View {
         }.remileHelp("Spelling and grammar").accessibilityLabel("Spelling and grammar")
             .remilePopover(isPresented: $review.presented, dismissOnTriggerClick: true) {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("Spelling and grammar").font(RemileType.heading)
+                    Text("Spelling and grammar").font(theme.panelHeadingFont).accessibilityAddTraits(.isHeader)
                     EditorLanguagePicker(language: $language)
                     if review.checking { RemileProgress("Checking…").controlSize(.small) }
                     else if review.issues.isEmpty { Text("No suggestions").foregroundStyle(.secondary) }
@@ -221,7 +222,7 @@ struct EditorWritingReviewButton: View {
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }.frame(maxHeight: 280) }
-                }.padding(18).frame(width: 320).background(RemileStyle.background)
+                }.padding(18).frame(width: 320).font(theme.controlFont).background(theme.surface)
             }
     }
 }
@@ -244,8 +245,10 @@ private struct WritingWordSuggestion: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(state.title).foregroundStyle(theme.secondaryInk)
             if state.loading {
-                RemileProgress().controlSize(.small).frame(maxWidth: .infinity)
-                    .accessibilityLabel("Finding writing suggestions")
+                HStack(spacing: RemileControl.spacing) {
+                    RemileProgress().controlSize(.small).accessibilityHidden(true)
+                    Text("Finding suggestions…").foregroundStyle(theme.secondaryInk)
+                }
             }
             else if state.choices.isEmpty && addToDictionary == nil {
                 Text(state.detail ?? "No suggestions").foregroundStyle(theme.secondaryInk).fixedSize(horizontal: false, vertical: true)

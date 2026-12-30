@@ -43,6 +43,7 @@ struct TeXWorkspace: View {
         @Published var writingTool: EditorToolsPanel.Tool?
         @Published var notice = false
         @Published var renameProject = false
+        @Published var overleafFileReview: [String] = []
         @Published var files = true
         @Published var filePopover = false
         @Published var settings = false
@@ -52,7 +53,7 @@ struct TeXWorkspace: View {
     }
     @Environment(\.workspaceForeground) private var workspaceForeground
     @RemileMotionDisabled private var reduceMotion
-    @AppStorage("latex.fontSize") private var fontSize = 17
+    @AppStorage("latex.fontSize") private var fontSize = EditorSourceEditing.defaultTeXFontSize
     @AppStorage("latex.lineNumbers") private var lineNumbers = true
     @AppStorage(TeXMathPreviewState.preference) private var equationPreview = true
     @AppStorage("editor.language") private var language = "Automatic"
@@ -62,18 +63,39 @@ struct TeXWorkspace: View {
     @AppStorage("latex.theme") private var theme = TeXEditorTheme.remile.rawValue
     var body: some View {
         VStack(spacing: 0) {
-            toolbar.background(interfaceTheme.toolbar)
+            toolbar.background(interfaceTheme.toolbar).disabled(presentation.overleafFileReview.count > 1)
             WorkspaceRule()
             if project.overleafEditingLocked {
-                RemileEmptyState(project.liveWorkspace.issue == nil ? "Opening local copy…" : "Couldn’t open local copy",
-                                 systemImage: "doc.text", detail: project.liveWorkspace.issue)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Group {
+                    if let issue = project.liveWorkspace.issue {
+                        RemileEmptyState("Couldn’t open local copy", detail: issue)
+                    } else {
+                        RemileProgress("Opening local copy…", layout: .stacked)
+                    }
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
+                let reviewingFiles = presentation.overleafFileReview.count > 1
                 lifecycleContent
+                    .environment(\.workspaceForeground, workspaceForeground && !reviewingFiles)
+                    .opacity(reviewingFiles ? 0 : 1)
+                    .accessibilityHidden(reviewingFiles)
+                    .allowsHitTesting(!reviewingFiles)
+                    .overlay {
+                        if reviewingFiles {
+                            GeometryReader { geometry in
+                                OverleafAttachmentReview(live: project.liveWorkspace, paths: presentation.overleafFileReview,
+                                                         availableSize: geometry.size, workspace: true, close: closeFileReview)
+                                    .background(interfaceTheme.canvas)
+                            }
+                        }
+                    }
             }
-        }.focusedSceneValue(\.workspaceActions, workspaceForeground ? WorkspaceActions(ask: { project.showsAssistant.toggle() }, references: toggleReferences, restorePanes: { presentation.paneReset = UUID() }, logs: toggleLogs, find: { presentation.pane = "Source"; editor.find($0) }, complete: { presentation.pane = "Source"; editor.complete() }, nextTab: project.openFiles.count > 1 ? { project.cycleFileTab(forward: true) } : nil, previousTab: project.openFiles.count > 1 ? { project.cycleFileTab(forward: false) } : nil, editorShortcuts: project.compiling ? [] : [recompileCommand]) : nil)
+        }.focusedSceneValue(\.workspaceActions, workspaceForeground && presentation.overleafFileReview.isEmpty ? WorkspaceActions(ask: { project.showsAssistant.toggle() }, references: toggleReferences, restorePanes: { presentation.paneReset = UUID() }, logs: toggleLogs, find: { presentation.pane = "Source"; editor.find($0) }, complete: { presentation.pane = "Source"; editor.complete() }, editorShortcuts: project.compiling ? [] : [recompileCommand]) : nil)
         .font(RemileType.control).background(interfaceTheme.canvas)
         .readerSettings(isPresented: $presentation.settings, initialPage: .latex, project: project)
+        .remileModal(presented: project.showsSubmission) { _ in
+            TeXSubmissionReview(project: project, check: project.submission)
+        }
         .remileModal(presented: presentation.writingTool != nil) { size in
             if let tool = presentation.writingTool {
                 EditorToolsPanel(project: project, tool: tool, availableSize: size, sourceUndoManager: { editor.textView?.undoManager }) {
@@ -83,14 +105,17 @@ struct TeXWorkspace: View {
                 .id(tool)
             }
         }
-        .onChange(of: project.referenceForCitation?.id, initial: true) { _, id in
-            if id != nil && workspaceForeground { showReferences() }
-        }
-        .onChange(of: workspaceForeground) { _, active in
-            if active && project.referenceForCitation != nil { showReferences() }
+        .remileModal(presented: presentation.overleafFileReview.count == 1) { size in
+            OverleafAttachmentReview(live: project.liveWorkspace, paths: presentation.overleafFileReview,
+                                     availableSize: size, close: closeFileReview)
         }
         .onChange(of: project.displayName + (project.dirty ? " •" : ""), initial: true) { _, title in windowTitleChanged(title) }
     }
+    private func closeFileReview() {
+        presentation.overleafFileReview = []
+        if let source = editor.textView { source.window?.makeFirstResponder(source) }
+    }
+
     private var workspaceContent: some View {
         ReaderSplit(side: .trailing, isPresented: project.showsAssistant, animatesResizing: false, initial: 330, minimum: 240, maximum: 420, minimumContent: 400, preferPaneWhenNarrow: true, label: "LaTeX Ask", revealToken: presentation.paneReset.uuidString, paneSurface: interfaceTheme.pane, overlaysBoundary: true, pane: {
             TeXAskPanel(project: project, assistant: assistant, connection: overleafConnection, archiveRead: reviewArchiveChanged, close: { project.showsAssistant = false })
@@ -119,6 +144,7 @@ struct TeXWorkspace: View {
                     }
                 }, content: {
                     sourcePane(availableHeight: geometry.size.height)
+                        .environment(\.workspaceForeground, workspaceForeground && !compactInspector)
                 })
             })
             .opacity(compactInspector ? 0 : 1)
@@ -149,8 +175,13 @@ struct TeXWorkspace: View {
     }
 
     private var supportingPane: some View {
-        VStack(spacing: 0) {
+        let compact = contentWidth.map { !layout(for: $0).showsSplit } ?? false
+        return VStack(spacing: 0) {
             HStack(spacing: RemileControl.spacing) {
+                if compact {
+                    Button(action: returnToSource) { SymbolLabel("Source", systemImage: "chevron.left") }
+                        .buttonStyle(RemileToolStyle()).accessibilityLabel("Back to source").remileHelp("Back to source")
+                }
                 if presentation.evidence != nil {
                     Text("Citation evidence").font(interfaceTheme.panelHeadingFont).accessibilityAddTraits(.isHeader)
                 } else if presentation.references {
@@ -168,8 +199,10 @@ struct TeXWorkspace: View {
                     Button { presentation.evidence = nil } label: { SymbolIcon(systemName: "chevron.left") }
                         .buttonStyle(RemileToolStyle()).accessibilityLabel("Back to references").remileHelp("Back to references")
                 }
-                Button(action: closeInspector) { SymbolIcon(systemName: "xmark") }
-                    .buttonStyle(RemileToolStyle()).accessibilityLabel("Close supporting pane").remileHelp("Return to source")
+                if !compact {
+                    Button(action: closeInspector) { SymbolIcon(systemName: "xmark") }
+                        .buttonStyle(RemileToolStyle()).accessibilityLabel("Close supporting pane").remileHelp("Close supporting pane")
+                }
             }
             .padding(.horizontal, DocumentTabMetrics.inset)
             .frame(height: DocumentTabMetrics.height)
@@ -196,13 +229,16 @@ struct TeXWorkspace: View {
     }
 
     private func closeInspector() {
-        project.referenceForCitation = nil
         presentation.evidence = nil
         presentation.review = false
         presentation.references = false
         presentation.showsPDF = false
         project.showsLog = false
         project.showsHistory = false
+        returnToSource()
+    }
+
+    private func returnToSource() {
         presentation.pane = "Source"
         if let view = editor.textView {
             view.window?.makeFirstResponder(view)
@@ -210,7 +246,6 @@ struct TeXWorkspace: View {
     }
 
     private func finishPickingReference() {
-        project.referenceForCitation = nil
         presentation.evidence = nil
         presentation.references = false
         presentation.pane = "Source"
@@ -257,7 +292,7 @@ struct TeXWorkspace: View {
             let selection = NSRange(location: range.location + text.utf16.count, length: 0)
             editor.apply(.init(range: range, text: text, selection: selection), name: "Insert citation")
         }, bibliographies: project.buffers.keys.filter { $0.lowercased().hasSuffix(".bib") }.sorted(),
-            context: project.root.path, preferredReference: project.referenceForCitation, saveChoice: project.chooseCitations,
+            context: project.root.path, saveChoice: project.chooseCitations,
             embeddedClose: finishPickingReference, openEvidence: { record, insert in
                 presentation.insertEvidence = insert
                 presentation.evidence = record
@@ -402,19 +437,29 @@ struct TeXWorkspace: View {
     private func sourcePane(availableHeight: CGFloat) -> some View {
         let isSource = project.buffers[project.selected] != nil
         return VStack(spacing: 0) {
-            TeXFileTabs(project: project, showFiles: {
-                if let contentWidth, layout(for: contentWidth).canDockFiles { revealFiles() }
-                else { presentation.filePopover = true }
-            }, focused: isPaneFocused(.source)) {
-                if isSource {
-                    if freeOverleaf {
-                        SymbolIcon(systemName: "info.circle")
-                            .remileHelp("Overleaf Free · Git sync unavailable")
-                            .accessibilityLabel("Overleaf Free · Git sync unavailable")
+            Text((project.selected as NSString).lastPathComponent)
+                .font(interfaceTheme.panelHeadingFont).lineLimit(1).truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, DocumentTabMetrics.inset)
+                .frame(height: DocumentTabMetrics.height)
+                .background { WorkspaceFocusBar(focused: isPaneFocused(.source)) }
+                .accessibilityAddTraits(.isHeader).remileHelp(project.selected)
+            WorkspaceRule()
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: RemileControl.spacing) {
+                    if isSource {
+                        if freeOverleaf {
+                            SymbolIcon(systemName: "info.circle")
+                                .remileHelp("Overleaf Free · Git sync unavailable")
+                                .accessibilityLabel("Overleaf Free · Git sync unavailable")
+                        }
+                        sourceControls
                     }
-                    sourceControls
-                }
+                    CopilotCompletionButton()
+                    ReaderThemeButton()
+                }.padding(.horizontal, DocumentTabMetrics.inset)
             }
+            .frame(height: RemileControl.toolHit).background(interfaceTheme.toolbar)
             WorkspaceRule()
             if isSource {
                 MarkdownEditor(source: project.source, controller: editor, size: CGFloat(fontSize), serif: false, texTheme: TeXEditorTheme(rawValue: theme) ?? .remile, documentID: project.selected, completionFile: project.root.appendingPathComponent(project.selected), externalRanges: project.externalEdits[project.selected] ?? [], showExternalEdits: showExternalEdits, writingReview: writing)
@@ -465,7 +510,9 @@ struct TeXWorkspace: View {
                     WorkspaceRule()
                     TeXPDFPreview(document: pdf, zoom: zoom, controller: preview, jump: project.pdfJump)
                 } else {
-                    RemileEmptyState("Compile to preview", systemImage: "doc.richtext").frame(maxWidth: .infinity, maxHeight: .infinity)
+                    Text("Compile to preview").font(interfaceTheme.panelHeadingFont)
+                        .foregroundStyle(interfaceTheme.secondaryInk)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }.opacity(project.showsLog || project.showsHistory ? 0 : 1).allowsHitTesting(!project.showsLog && !project.showsHistory).accessibilityHidden(project.showsLog || project.showsHistory)
             if project.showsHistory { TeXHistoryPanel(project: project).transition(RemileMotion.arrival) }
@@ -474,7 +521,7 @@ struct TeXWorkspace: View {
             .animation(reduceMotion ? nil : RemileMotion.panel, value: project.showsLog)
     }
     private func toggleLogs() {
-        let wasShowing = project.showsLog || project.showsHistory
+        let wasShowing = (project.showsLog || project.showsHistory) && !compactSupportingPaneHidden
         showPDF()
         project.showsLog = !wasShowing
         project.showsHistory = false
@@ -508,6 +555,7 @@ struct TeXWorkspace: View {
                     TeXProjectSidebar(project: project, state: presentation.fileNavigator, showSettings: showProjectSettings)
                         .frame(width: 320, height: 480)
                 }
+                if !compact { WorkspaceRule(vertical: true).frame(height: 17) }
                 HStack(spacing: 8) {
                     projectName(width: min(440, geometry.size.width * 0.42))
                     if overleafConnection == nil {
@@ -517,13 +565,18 @@ struct TeXWorkspace: View {
                         } else if project.dirty {
                             documentStatus("Unsaved edits", icon: "pencil.circle", showText: !compact)
                         } else if !compact {
-                            documentStatus("Saved on this Mac", icon: "checkmark.circle", showText: true)
+                            documentStatus("Saved", icon: "checkmark.circle", showText: true, detail: "Saved on this Mac")
                         }
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 Button {
-                    if layout.showsSplit ? inspectorVisible : presentation.pane == "Preview" {
-                        closeInspector()
+                    if layout.showsSplit {
+                        if inspectorVisible { closeInspector() }
+                        else { showPDF(); presentation.paneReset = UUID() }
+                    } else if presentation.pane == "Preview" {
+                        returnToSource()
+                    } else if inspectorVisible {
+                        presentation.pane = "Preview"
                     } else {
                         showPDF()
                         presentation.paneReset = UUID()
@@ -555,7 +608,11 @@ struct TeXWorkspace: View {
                 buildStatus
                 if let overleafConnection, let overleafLibrary {
                     OverleafSyncControl(library: overleafLibrary, project: project, connection: overleafConnection,
-                                        compact: geometry.size.width < 1020, connectionFailed: connectionFailed)
+                                        compact: geometry.size.width < 1020, connectionFailed: connectionFailed) {
+                        if presentation.overleafFileReview.isEmpty {
+                            presentation.overleafFileReview = project.liveWorkspace.reviewableAttachmentPaths
+                        }
+                    }
                 }
                 TeXCompileControl(project: project, compact: geometry.size.width < (overleafConnection == nil ? 480 : 550),
                                   recompile: recompileCommand, compile: { startCompile() })
@@ -578,7 +635,11 @@ struct TeXWorkspace: View {
         var commands: [RemileMenuCommand] = [
             .init(title: "Previous Source Location", enabled: !project.backFiles.isEmpty) { project.goBack() },
             .init(title: "Next Source Location", enabled: !project.forwardFiles.isEmpty) { project.goForward() },
-            .init(title: "References", checked: presentation.references, startsGroup: true, action: toggleReferences)
+            .init(title: "Show PDF", startsGroup: true) {
+                returnToPDF()
+                presentation.paneReset = UUID()
+            },
+            .init(title: "References", checked: presentation.references, action: toggleReferences)
         ]
         if overleafConnection != nil {
             commands.append(.init(title: "Review", checked: presentation.review, action: toggleReview))
@@ -589,9 +650,10 @@ struct TeXWorkspace: View {
             .init(title: RemileHints.showCLIEdits, checked: showExternalEdits) { showExternalEdits.toggle() },
             .init(title: "Build Logs", startsGroup: true, action: toggleLogs),
             .init(title: "History") {
+                let shouldShow = !project.showsHistory || compactSupportingPaneHidden
                 showPDF()
-                project.captureHistory(file: project.selected)
-                project.showsHistory.toggle()
+                if shouldShow { project.captureHistory(file: project.selected) }
+                project.showsHistory = shouldShow
                 project.showsLog = false
             }
         ]
@@ -658,14 +720,20 @@ struct TeXWorkspace: View {
         presentation.paneReset = UUID()
     }
 
+    private var compactSupportingPaneHidden: Bool {
+        guard let contentWidth else { return false }
+        return !layout(for: contentWidth).showsSplit && presentation.pane != "Preview"
+    }
+
     private func toggleReferences() {
-        if presentation.references { returnToPDF() }
+        if presentation.references && compactSupportingPaneHidden { presentation.pane = "Preview" }
+        else if presentation.references { returnToPDF() }
         else { showReferences() }
     }
 
     private func toggleReview() {
+        if presentation.review && compactSupportingPaneHidden { presentation.pane = "Preview"; return }
         if presentation.review { returnToPDF(); return }
-        project.referenceForCitation = nil
         presentation.evidence = nil
         presentation.review = true
         presentation.references = false
@@ -674,7 +742,6 @@ struct TeXWorkspace: View {
     }
 
     private func returnToPDF() {
-        project.referenceForCitation = nil
         project.showsLog = false
         project.showsHistory = false
         showPDF()
@@ -696,7 +763,7 @@ struct TeXWorkspace: View {
         HStack(spacing: 6) {
             OverleafTagMark(tags: projectTags)
             InlineName(value: project.displayName, editing: $presentation.renameProject, rename: { project.renameProject(to: $0) }, truncation: .tail)
-        }.font(RemileType.heading).multilineTextAlignment(.leading)
+        }.font(RemileType.documentTitle).multilineTextAlignment(.leading)
             .frame(maxWidth: presentation.renameProject ? width : nil, alignment: .leading).frame(height: 30)
             .contentShape(Rectangle())
             .contextMenu {
@@ -757,7 +824,7 @@ struct TeXCompileControl: View {
                 if !compact {
                     Text(project.compiling ? "Compiling…" : "Compile")
                         .lineLimit(1)
-                        .offset(y: theme == .retro ? -1 : -1.5)
+                        .offset(y: theme == .retro ? 0 : -0.5)
                 }
             }
             .font(theme.controlFont.weight(theme == .pop ? .semibold : .regular))
@@ -775,10 +842,6 @@ struct TeXCompileControl: View {
 
     private var options: some View {
         ZStack {
-            Color.clear
-                .remilePopover(isPresented: $project.showsSubmission, arrowEdge: .top) {
-                    TeXSubmissionPopover(project: project, check: project.submission)
-                }
             if project.compiling {
                 Button { project.stop() } label: {
                     SymbolIcon(systemName: "stop.fill")
@@ -791,7 +854,7 @@ struct TeXCompileControl: View {
             } else {
                 RemileCommandMenu(title: "Compile options", iconOnly: true, presentation: $showsOptions, commands: [
                     recompile,
-                    .init(title: "Submission check", startsGroup: true) { project.compareSubmission(compareEmbedded: false) },
+                    .init(title: "Submission check", startsGroup: true) { project.compareSubmission(compareEmbedded: true) },
                     .init(title: "Anonymous review check") { project.compareSubmission(compareEmbedded: false, anonymousReview: true) }
                 ]) { SymbolIcon(systemName: "ellipsis").foregroundStyle(theme.primaryInk) }
                     .accessibilityIdentifier("latex.compile.options")
@@ -832,7 +895,7 @@ struct TeXSettings: View {
     @AppStorage("latex.bibliography") private var bibliography = true
     @AppStorage("latex.compileTimeLimit") private var compileTimeLimit = 180
     @AppStorage("latex.theme") private var theme = TeXEditorTheme.remile.rawValue
-    @AppStorage("latex.fontSize") private var fontSize = 17
+    @AppStorage("latex.fontSize") private var fontSize = EditorSourceEditing.defaultTeXFontSize
     @AppStorage("latex.historyMinutes") private var historyMinutes = 3
     @AppStorage("latex.lineNumbers") private var lineNumbers = true
     @AppStorage(TeXMathPreviewState.preference) private var equationPreview = true
@@ -879,16 +942,13 @@ struct TeXSettings: View {
                     Spacer()
                     Button("Choose…") { let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false; if panel.runModal() == .OK, let url = panel.url { directory = url.path } }
                 }
-            }
-            PreferenceSection {
-                HStack {
-                    Text("Check LaTeX Environment")
-                    Spacer()
-                    if environment.running { RemileProgress().controlSize(.small) }
-                    Button("Check") { environment.check(.current, project: project) }.disabled(environment.running)
+                HStack(spacing: RemileControl.spacing) {
+                    Button("Check LaTeX Environment") { environment.check(.current, project: project) }
+                        .disabled(environment.running)
                         .remilePopover(isPresented: $environment.presented) {
                             TeXEnvironmentResult(report: environment.report, directory: directory)
                         }
+                    if environment.running { RemileProgress().controlSize(.small) }
                 }
             }
             PreferenceSection("Compilation") {

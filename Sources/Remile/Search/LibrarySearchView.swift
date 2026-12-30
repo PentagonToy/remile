@@ -117,7 +117,8 @@ struct LibrarySearchView: View {
     }
 
     private func waiting(startedAt: Date) -> some View {
-        SearchWaitingView(startedAt: startedAt, message: model.evidenceProgress) {
+        SearchWaitingView(startedAt: startedAt, message: model.evidenceProgress,
+                          evidenceStage: model.exploring ? model.evidenceStage : nil, evidenceProvider: model.evidenceProvider) {
             let checkingEvidence = model.exploring
             model.cancelExploration()
             if !checkingEvidence || !model.hasSubmittedSearch { queryFocused = true }
@@ -128,10 +129,10 @@ struct LibrarySearchView: View {
         if model.summary.folders.isEmpty {
             previewAndAsk
         } else if !model.hasSubmittedSearch && !model.askPresented && model.queryError == nil {
-            RemileEmptyState("Search your library", systemImage: "doc.text.magnifyingglass",
-                             detail: "Press Return for keyword matches. Use Find evidence to check a sentence against your library.")
+            RemileEmptyState("Search your library",
+                             detail: "Find words and passages in your documents.")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if compact {
+        } else if compact || (model.results.isEmpty && !model.askPresented) {
             compactSearch
         } else {
             ReaderSplit(sizing: .results, minimum: 260, maximum: 520, minimumContent: 420,
@@ -169,7 +170,7 @@ struct LibrarySearchView: View {
 
     private var librarySetup: some View {
         VStack(spacing: 8) {
-            RemileEmptyState("Search your library", systemImage: "doc.text.magnifyingglass",
+            RemileEmptyState("Search your library",
                              detail: "Add a folder to search its documents.")
             Button("Add to Library…", action: model.addFolder).buttonStyle(RemileActionStyle(emphasis: .primary))
             Button("Search settings") { citationState.settingsPresented = true }
@@ -201,7 +202,7 @@ struct LibrarySearchView: View {
     }
 
     private func header(compact: Bool) -> some View {
-        WorkspaceCommandBar {
+        WorkspaceCommandBar(emphasized: false) {
             if let goHome { WorkspaceBackButton(title: "Back to Home", action: goHome) }
             WorkspaceQueryField(hasQuery: !model.query.isEmpty, isFocused: queryFocused, clear: {
                 model.query = ""
@@ -230,7 +231,8 @@ struct LibrarySearchView: View {
             WorkspaceRule()
             HStack(spacing: 10) {
                 Button { model.libraryPresented = true } label: {
-                    SymbolLabel("Indexed folders", systemImage: "folder")
+                    Text(model.summary.folders.isEmpty ? "Indexed folders" : "Indexed folders (\(model.summary.folders.count))")
+                        .monospacedDigit().fixedSize()
                 }
                 .buttonStyle(RemileToolStyle()).remileHelp("Manage indexed folders")
                 if let folder = model.removingFolder {
@@ -249,7 +251,8 @@ struct LibrarySearchView: View {
                         Text(stage).lineLimit(1)
                     }
                 } else if !model.summary.folders.isEmpty {
-                    Text("\(model.summary.folders.count) \(model.summary.folders.count == 1 ? "folder" : "folders") · \(max(0, model.summary.documents - model.summary.failed)) indexed")
+                    let count = max(0, model.summary.documents - model.summary.failed)
+                    Text("\(count) \(count == 1 ? "document" : "documents")")
                         .monospacedDigit().lineLimit(1)
                 }
                 Spacer(minLength: 0)
@@ -290,17 +293,16 @@ struct LibrarySearchView: View {
             filtersPresented.toggle()
         } label: {
             HStack(spacing: 5) {
-                SymbolIcon(systemName: model.searchFilter.isActive ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease")
-                if !compact {
-                    Text("Filters").fixedSize()
+                if compact || model.searchFilter.isActive {
+                    SymbolIcon(systemName: model.searchFilter.isActive ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease")
                 }
+                if !compact { Text("Filters").fixedSize() }
             }.foregroundStyle(model.searchFilter.isActive ? RemileStyle.accent : RemileStyle.ink)
         }.accessibilityLabel("Search filters").accessibilityValue(filterDescription)
             .remileHelp("Search filters · " + filterDescription)
             .disabled(model.summary.folders.isEmpty)
             .remilePopover(isPresented: $filtersPresented, dismissOnTriggerClick: true) {
-                SearchFilterEditor(draft: $filterDraft, folders: model.summary.folders,
-                                   hasActiveFilters: model.searchFilter.isActive, apply: applyFilters)
+                SearchFilterEditor(draft: $filterDraft, folders: model.summary.folders, apply: applyFilters)
             }
     }
 
@@ -332,7 +334,7 @@ struct LibrarySearchView: View {
             if reason == nil { model.findEvidence() }
             else { evidenceHelpPresented = true }
         } label: {
-            SymbolLabel("Find evidence", systemImage: "sparkle.magnifyingglass")
+            Text("Find evidence")
                 .foregroundStyle(model.evidenceFailure != nil ? RemileStyle.warning : unavailable == nil ? RemileStyle.ink : RemileStyle.secondaryInk)
         }
         .buttonStyle(RemileActionStyle(emphasis: reason == nil ? .standard : .quiet))
@@ -354,26 +356,41 @@ struct LibrarySearchView: View {
     private var scopeStatus: some View {
         Group {
             if model.searchFilter.isActive {
-                HStack {
-                    SymbolLabel(filterDescription, systemImage: "line.3.horizontal.decrease.circle")
-                        .lineLimit(1).remileHelp(filterDescription)
-                    Spacer(minLength: 4)
-                    Button("Clear filters") { _ = model.applySearchFilter(.init()) }
-                        .buttonStyle(RemileActionStyle(emphasis: .quiet)).fixedSize()
-                }.padding(.horizontal, 14)
+                VStack(spacing: 0) {
+                    HStack {
+                        SymbolLabel(filterDescription, systemImage: "line.3.horizontal.decrease.circle")
+                            .lineLimit(1).remileHelp(filterDescription)
+                        Spacer(minLength: 4)
+                        if !needsSearchRecovery {
+                            Button("Clear filters", action: clearFilters)
+                                .buttonStyle(RemileActionStyle(emphasis: .quiet)).fixedSize()
+                        }
+                    }.padding(.horizontal, 14)
+                    WorkspaceRule()
+                }
             }
         }.font(RemileType.caption).background(theme.toolbar)
     }
+
+    private var needsSearchRecovery: Bool {
+        model.hasSubmittedSearch && !model.searching && !model.exploring
+            && !model.showingEvidence && !model.indexing && model.results.isEmpty
+    }
+
+    private var canSearchKeywords: Bool { (try? LibraryIndex.queryTerms(model.query)) != nil }
+
+    private func clearFilters() { _ = model.applySearchFilter(.init()) }
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 9) {
             searchResultsHeading
             if model.showingEvidence {
                 HStack {
-                    SymbolLabel(useCopilot ? "Evidence · GitHub Copilot" : "Evidence · ChatGPT", systemImage: "sparkles").remileHelp("Check each passage in context before citing.")
+                    Text(model.resultEvidenceProvider).remileHelp("Check each passage in context before citing.")
                     Spacer()
-                    if (try? LibraryIndex.queryTerms(model.query)) != nil {
-                        Button("Keyword search") { model.search() }.buttonStyle(.plain)
+                    if !model.results.isEmpty && canSearchKeywords {
+                        Button("Keyword search") { model.search() }
+                            .buttonStyle(RemileActionStyle(emphasis: .quiet))
                     }
                 }.font(RemileType.caption).foregroundStyle(.secondary).padding(.horizontal, 14)
             }
@@ -381,7 +398,7 @@ struct LibrarySearchView: View {
                 Text(progress).font(RemileType.caption).monospacedDigit().foregroundStyle(.secondary).padding(.horizontal, 14)
             }
             if model.boostApplied {
-                SymbolLabel("Boosted with Apple Intelligence", systemImage: "sparkles")
+                Text("Boosted with Apple Intelligence")
                     .font(RemileType.caption).foregroundStyle(.secondary).padding(.horizontal, 14)
                     .remileHelp("Apple Intelligence suggested related retrieval phrases on this Mac. Your original question remains part of the ranking.")
             }
@@ -393,24 +410,34 @@ struct LibrarySearchView: View {
             }
             if let error = model.queryError { Text(error).font(RemileType.caption).foregroundStyle(.secondary).padding(.horizontal, 14) }
             if model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                RemileEmptyState("Enter a search", systemImage: "text.magnifyingglass").frame(maxWidth: .infinity, maxHeight: .infinity)
+                RemileEmptyState("Enter a search").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if model.searching {
                 RemileProgress("Searching…", layout: .stacked).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if !model.hasSubmittedSearch {
-                RemileEmptyState("Press Return to search", systemImage: "return").frame(maxWidth: .infinity, maxHeight: .infinity)
+                RemileEmptyState("Press Return to search").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if model.results.isEmpty && model.showingEvidence {
-                RemileEmptyState("No verifiable passages found", systemImage: "magnifyingglass").frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if model.results.isEmpty {
-                ContentUnavailableView {
-                    Label {
-                        Text(model.indexing ? "Indexing…" : model.searchFilter.isActive ? "No matches in this scope" : "No matches")
-                    } icon: {
-                        SymbolIcon(systemName: "magnifyingglass", slot: RemileSymbol.emptySlot, pointSize: RemileSymbol.emptySize)
+                VStack(spacing: 0) {
+                    RemileEmptyState("No verifiable passages found")
+                    if canSearchKeywords {
+                        Button("Keyword search") { model.search() }
+                            .buttonStyle(RemileActionStyle(emphasis: .primary))
                     }
-                } actions: {
-                    if model.searchFilter.isActive { Button("Clear filters") { model.applySearchFilter(.init()) } }
-                    else { Button("Check Library") { model.libraryPresented = true } }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if model.results.isEmpty {
+                if model.indexing {
+                    RemileProgress("Indexing…", layout: .stacked).frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    VStack(spacing: 0) {
+                        RemileEmptyState(model.searchFilter.isActive ? "No matches in this scope" : "No matches")
+                        if model.searchFilter.isActive {
+                            Button("Clear filters", action: clearFilters)
+                                .buttonStyle(RemileActionStyle(emphasis: .primary))
+                        } else {
+                            Button("Edit search") { queryFocused = true }
+                                .buttonStyle(RemileActionStyle(emphasis: .primary))
+                        }
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             } else {
                 HStack {
                     RemileMenuPicker(title: "Sort matches", value: model.resultOrder.rawValue,
@@ -425,7 +452,13 @@ struct LibrarySearchView: View {
                     }
                 }.font(RemileType.caption).foregroundStyle(.secondary).padding(.horizontal, 14)
                 if model.resultGroups.isEmpty {
-                    RemileEmptyState("No matching documents", systemImage: "line.3.horizontal.decrease.circle")
+                    VStack(spacing: 0) {
+                        RemileEmptyState("No matching documents")
+                        if model.searchFilter.isActive {
+                            Button("Clear filters", action: clearFilters)
+                                .buttonStyle(RemileActionStyle(emphasis: .primary))
+                        }
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollViewReader { proxy in
                         List(selection: selection) {
@@ -457,11 +490,7 @@ struct LibrarySearchView: View {
                                     ForEach(group.hits) { hit in
                                         VStack(alignment: .leading, spacing: 3) {
                                             if hit.evidence == nil {
-                                                HStack {
-                                                    Text(hit.location).font(.callout.weight(model.selectedHit?.id == hit.id ? .semibold : .regular))
-                                                    Spacer()
-                                                    if model.selectedHit?.id == hit.id { SymbolIcon(systemName: "arrow.right").foregroundStyle(RemileStyle.accent) }
-                                                }
+                                                Text(hit.location).font(.callout.weight(model.selectedHit?.id == hit.id ? .semibold : .regular))
                                             }
                                             resultExcerpt(hit)
                                         }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.vertical, 7)
@@ -515,16 +544,17 @@ struct LibrarySearchView: View {
         let documents = model.resultGroups.count
         let passages = model.visibleHits.count
         let count = "\(documents) \(documents == 1 ? "document" : "documents") · \(passages) \(passages == 1 ? "passage" : "passages")"
-        return VStack(alignment: .leading, spacing: 4) {
+        return ViewThatFits(in: .horizontal) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(model.showingEvidence ? "Citation evidence" : "Matches").font(RemileType.heading)
+                Text(model.showingEvidence ? "Citation evidence" : "Matches").font(theme.panelHeadingFont)
                 Spacer(minLength: 2)
-                if passages > 0 {
-                    Text(count).font(RemileType.caption).monospacedDigit()
-                        .foregroundStyle(RemileStyle.secondaryInk).lineLimit(1)
-                }
+                if passages > 0 { Text(count).font(RemileType.caption).monospacedDigit().foregroundStyle(RemileStyle.secondaryInk) }
+            }.fixedSize(horizontal: true, vertical: false)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(model.showingEvidence ? "Citation evidence" : "Matches").font(theme.panelHeadingFont)
+                if passages > 0 { Text(count).font(RemileType.caption).monospacedDigit().foregroundStyle(RemileStyle.secondaryInk) }
             }
-        }.padding(.horizontal, 14).padding(.top, 12)
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.top, 12)
     }
 
     private var coverageTitle: String {
@@ -533,10 +563,22 @@ struct LibrarySearchView: View {
     }
     @ViewBuilder private func resultExcerpt(_ hit: LibraryHit) -> some View {
         if let verdict = hit.evidence {
-            HStack(spacing: 6) {
-                EvidenceVerdictLabel(verdict: verdict)
-                Spacer(minLength: 0)
-                Text(hit.location).font(RemileType.small).foregroundStyle(RemileStyle.secondaryInk).lineLimit(1)
+            VStack(alignment: .leading, spacing: 4) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        EvidenceVerdictLabel(verdict: verdict)
+                        Spacer(minLength: 0)
+                        Text(hit.location).font(RemileType.small).foregroundStyle(RemileStyle.secondaryInk)
+                    }.fixedSize(horizontal: true, vertical: false)
+                    VStack(alignment: .leading, spacing: 3) {
+                        EvidenceVerdictLabel(verdict: verdict)
+                        Text(hit.location).font(RemileType.small).foregroundStyle(RemileStyle.secondaryInk)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                if !hit.excerpt.isEmpty {
+                    Text(hit.excerpt).font(RemileType.caption).foregroundStyle(RemileStyle.secondaryInk)
+                        .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                }
             }
         } else if !hit.excerpt.isEmpty {
             Text(hit.excerpt).font(RemileType.caption).foregroundStyle(RemileStyle.ink.opacity(0.75)).lineLimit(2)
@@ -556,21 +598,8 @@ struct LibrarySearchView: View {
                 assistant.cancel(); citationState.selectedPassages = context.passages(path: hit.path)
                 if assistant.question.isEmpty { assistant.question = "Explain the selected passage." }
                 model.askPresented = true
-            }, editing: model.pdfSearchEditing, resultNavigation: navigation, citationDestination: citationDestination) }
+            }, editing: model.pdfSearchEditing, resultNavigation: navigation) }
         }.frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private var citationDestination: ReferenceSaveButton.CitationDestination? {
-        guard let project = model.texProject, !project.overleafEditingLocked,
-              project.selected.lowercased().hasSuffix(".tex") else { return nil }
-        return .init(title: project.displayName) { record in
-            guard model.texProject === project else {
-                model.error = "The reference was saved. Reopen a LaTeX project to cite it."
-                return
-            }
-            project.referenceForCitation = record
-            model.resumeEditor()
-        }
     }
 
     @ViewBuilder private func resultMenu(_ hit: LibraryHit) -> some View {

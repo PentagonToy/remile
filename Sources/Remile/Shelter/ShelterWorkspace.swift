@@ -22,6 +22,8 @@ struct ShelterWorkspace: View {
     @State private var moveItems: [ShelterVault.Item]?
     @State private var trashItems: [ShelterVault.Item]?
     @State private var destination = ""
+    @State private var destinationQuery = ""
+    @FocusState private var destinationSearching: Bool
     @State private var fileActionError: String?
     @State private var draggedItems: (items: [ShelterVault.Item], root: URL, token: Data)?
     @State private var dropTarget: DropTarget?
@@ -30,13 +32,6 @@ struct ShelterWorkspace: View {
 
     private enum NameEdit: Equatable {
         case newNote(String), newFolder(String), renameNote(URL), renameFolder(String)
-
-        var symbol: String {
-            switch self {
-            case .newFolder, .renameFolder: "folder"
-            case .newNote, .renameNote: "doc.text"
-            }
-        }
 
         var label: String {
             switch self {
@@ -74,7 +69,7 @@ struct ShelterWorkspace: View {
             ZStack {
                 HStack(spacing: 0) {
                     if docked {
-                        noteList(compact: false).frame(width: 250)
+                        noteList(compact: false, showsArtwork: geometry.size.height >= 560).frame(width: 250)
                         WorkspaceRule(vertical: true)
                     }
                     writingSurface(notesToggle: notesToggle)
@@ -84,13 +79,14 @@ struct ShelterWorkspace: View {
                         .disabled(showingNotes)
                 }
                 if showingNotes {
-                    noteList(compact: true).onAppear { if nameEdit == nil { searching = true } }
+                    noteList(compact: true, showsArtwork: geometry.size.height >= 560)
+                        .onAppear { if nameEdit == nil { searching = true } }
                 }
             }
         }
         .background(theme.canvas)
         .remileModal(presented: moveItems != nil || trashItems != nil) { size in
-            if let moveItems { moveDialog(moveItems, width: size.width) }
+            if let moveItems { moveDialog(moveItems, viewport: size) }
             else if let trashItems { trashDialog(trashItems, width: size.width) }
         }
         .readerSettings(isPresented: $showsSettings, initialPage: .markdown)
@@ -121,7 +117,7 @@ struct ShelterWorkspace: View {
         .onDisappear { vault.reader.flushTextAutosave() }
     }
 
-    private func noteList(compact: Bool) -> some View {
+    private func noteList(compact: Bool, showsArtwork: Bool) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: RemileControl.spacing) {
                 if compact {
@@ -131,12 +127,10 @@ struct ShelterWorkspace: View {
                 Text("Notes").font(theme.panelHeadingFont)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
-                Button(action: vault.refresh) { SymbolIcon(systemName: "arrow.clockwise") }
-                    .disabled(vault.busy)
-                    .accessibilityLabel("Refresh notes").remileHelp("Refresh notes")
-                Button { beginNameEdit(.newFolder(currentFolder), in: currentFolder) } label: { SymbolIcon(systemName: "folder.badge.plus") }
-                    .disabled(vault.busy)
-                    .accessibilityLabel("New folder").remileHelp("New folder")
+                RemileCommandMenu(title: "Notes options", iconOnly: true, commands: [
+                    .init(title: "New folder…", enabled: !vault.busy) { beginNameEdit(.newFolder(currentFolder), in: currentFolder) },
+                    .init(title: "Refresh notes", enabled: !vault.busy, action: vault.refresh)
+                ]) { SymbolIcon(systemName: "ellipsis") }.remileHelp("Notes options")
                 Button(action: beginNewNote) { SymbolIcon(systemName: "plus") }
                     .disabled(vault.busy)
                     .accessibilityLabel("New note").remileHelp("New note · ⌘N")
@@ -213,7 +207,7 @@ struct ShelterWorkspace: View {
                     scroll.scrollTo(nameRowID, anchor: .center)
                 }
             }
-            if let error = vault.error, nameError == nil {
+            if let error = vault.error, nameError == nil, moveItems == nil, trashItems == nil {
                 Text(error).font(theme.controlFont).foregroundStyle(RemileStyle.warning)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(10)
@@ -224,7 +218,7 @@ struct ShelterWorkspace: View {
                 .frame(maxWidth: .infinity, minHeight: RemileControl.toolHit)
                 .accessibilityLabel("Drop items to Trash"))
                 .padding(.horizontal, 8)
-            EditorSidebarFooter(title: "Settings") { showsSettings = true }
+            EditorSidebarFooter(title: "Settings", showsArtwork: showsArtwork) { showsSettings = true }
         }
         .background(theme.pane)
         .foregroundStyle(RemileStyle.ink)
@@ -236,7 +230,20 @@ struct ShelterWorkspace: View {
     }
 
     private let nameRowID = "shelter.name-editor"
-    private var currentFolder: String { selectedURL.map { vault.relativeFolder(of: $0) } ?? "" }
+    private var currentFolder: String {
+        Self.creationFolder(selection: selection, items: vault.items(withIDs: selection ?? []),
+                            fallback: selectedURL.map { vault.relativeFolder(of: $0) } ?? "")
+    }
+
+    static func creationFolder(selection: Set<String>?, items: [ShelterVault.Item], fallback: String) -> String {
+        if let selection, selection.count == 1, let item = items.first, selection.contains(item.id) {
+            switch item {
+            case .folder(let path): return path
+            case .note(let note): return note.folder
+            }
+        }
+        return fallback
+    }
 
     private func beginNewNote() { beginNameEdit(.newNote(currentFolder), in: currentFolder) }
 
@@ -297,7 +304,6 @@ struct ShelterWorkspace: View {
     private func nameRow(_ edit: NameEdit, depth: Int) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: RemileControl.spacing) {
-                SymbolIcon(systemName: edit.symbol).foregroundStyle(RemileStyle.secondaryInk).accessibilityHidden(true)
                 TextField(edit.label, text: $name)
                     .textFieldStyle(.plain).font(theme.controlFont)
                     .padding(.horizontal, 6).frame(minHeight: 25)
@@ -335,15 +341,14 @@ struct ShelterWorkspace: View {
         let row = Button {
             cancelNameEdit()
             if extendSelection(item) { return }
-            guard !filtered else { return }
             selection = [item.id]
+            guard !filtered else { return }
             if expanded { expandedFolders.remove(path) }
             else { expandedFolders.insert(path) }
         } label: {
             HStack(spacing: 5) {
                 SymbolIcon(systemName: expanded ? "chevron.down" : "chevron.right", slot: 14, pointSize: 10)
                     .accessibilityHidden(true)
-                SymbolIcon(systemName: "folder").accessibilityHidden(true)
                 Text(name).font(theme.controlFont.weight(.medium)).lineLimit(1)
                     .foregroundStyle(RemileStyle.ink)
                 Spacer(minLength: 0)
@@ -380,11 +385,8 @@ struct ShelterWorkspace: View {
             if !extendSelection(item) { open(note) }
         } label: {
             HStack(spacing: RemileControl.spacing) {
-                SymbolIcon(systemName: "doc.text")
-                    .frame(width: RemileControl.iconSlot)
-                    .foregroundStyle(selected ? RemileStyle.accent : RemileStyle.secondaryInk)
-                    .accessibilityHidden(true)
-                Text(note.title).font(theme.controlFont.weight(selected ? .semibold : .regular)).lineLimit(1)
+                Text(note.title).font(RemileType.entryTitle.weight(selected ? .semibold : .regular))
+                    .lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 0)
             }
             .padding(.leading, 25 + CGFloat(min(depth, 8)) * 13)
@@ -511,6 +513,7 @@ struct ShelterWorkspace: View {
         let folders = moveDestinations(items)
         guard let first = folders.first else { return }
         destination = first
+        destinationQuery = ""
         fileActionError = nil
         moveItems = items
     }
@@ -520,15 +523,58 @@ struct ShelterWorkspace: View {
             .filter { folder in items.allSatisfy { $0.accepts(folder) } }
     }
 
-    private func moveDialog(_ items: [ShelterVault.Item], width: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            RemileDialogTitle("Move \(itemSummary(items))")
-            RemileMenuPicker(title: "Destination folder", value: destination.isEmpty ? "Shelter" : destination,
-                             selection: $destination, options: moveDestinations(items), label: { $0.isEmpty ? "Shelter" : $0 })
-            if let fileActionError { Text(fileActionError).font(RemileType.caption).foregroundStyle(RemileStyle.warning) }
-            HStack {
-                Spacer()
+    private func moveDialog(_ items: [ShelterVault.Item], viewport: CGSize) -> some View {
+        let folders = moveDestinations(items)
+        let query = destinationQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filtered = folders.filter { query.isEmpty || ($0.isEmpty ? "Shelter" : $0).localizedCaseInsensitiveContains(query) }
+        return VStack(spacing: 0) {
+            WorkspaceCommandBar {
+                RemileDialogTitle("Move \(itemSummary(items))")
+                Spacer(minLength: RemileControl.spacing)
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Destination").font(RemileType.callout.weight(.semibold))
+                if folders.count > 6 {
+                    WorkspaceQueryField(hasQuery: !destinationQuery.isEmpty, isFocused: destinationSearching, minimumWidth: 0,
+                                        clear: { destinationQuery = "" }) {
+                        TextField("Find a folder", text: $destinationQuery).focused($destinationSearching)
+                    }
+                }
+                if filtered.isEmpty {
+                    RemileEmptyState("No matching folders").frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 2) {
+                            ForEach(filtered, id: \.self) { folder in
+                                let selected = folder == destination
+                                Button { destination = folder } label: {
+                                    HStack(spacing: 10) {
+                                        Circle().strokeBorder(selected ? theme.accent : theme.secondaryInk, lineWidth: 1.5)
+                                            .background { if selected { Circle().fill(theme.accent).padding(4) } }
+                                            .frame(width: 14, height: 14).accessibilityHidden(true)
+                                        Text(folder.isEmpty ? "Shelter" : folder)
+                                            .font(theme.controlFont.weight(selected ? .semibold : .regular))
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }.padding(.horizontal, 10).padding(.vertical, 8).contentShape(Rectangle())
+                                        .background(selected ? theme.accent.opacity(0.13) : Color.clear,
+                                                    in: RoundedRectangle(cornerRadius: theme.controlRadius))
+                                }.buttonStyle(RemilePressStyle()).modifier(RemilePointerFeedback())
+                                    .accessibilityAddTraits(selected ? .isSelected : [])
+                            }
+                        }
+                    }.frame(maxHeight: .infinity)
+                }
+            }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            RemileActionBar {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("To: \(destination.isEmpty ? "Shelter" : destination)")
+                        .foregroundStyle(theme.secondaryInk)
+                    if let fileActionError { Text(fileActionError).foregroundStyle(RemileStyle.warning) }
+                }.font(RemileType.caption).fixedSize(horizontal: false, vertical: true)
+            } actions: {
                 Button("Cancel") { moveItems = nil }.keyboardShortcut(.cancelAction)
+                    .buttonStyle(RemileActionStyle(emphasis: .quiet))
                 Button("Move") {
                     let target = destination
                     vault.move(items, into: target) { error in
@@ -540,9 +586,10 @@ struct ShelterWorkspace: View {
                         }
                     }
                 }.buttonStyle(RemileActionStyle(emphasis: .primary)).keyboardShortcut(.defaultAction)
-                    .disabled(!moveDestinations(items).contains(destination))
+                    .disabled(!folders.contains(destination))
             }
-        }.buttonStyle(RemileActionStyle()).padding(18).frame(width: min(440, width - 32))
+        }.frame(width: RemileDialogSize.decision.width(in: viewport.width),
+                height: RemileDialogSize.decision.height(410, in: viewport.height))
             .background(theme.canvas).disabled(vault.busy)
     }
 
@@ -563,17 +610,24 @@ struct ShelterWorkspace: View {
                 Text("Selected folders and their contents will move to the Trash.")
             }
             if let fileActionError { Text(fileActionError).font(RemileType.caption).foregroundStyle(RemileStyle.warning) }
-            HStack {
-                Spacer()
+            RemileActionRow {
+                if fileActionError != nil {
+                    Button("Show in Finder") { vault.showInFinder(items) }
+                }
                 Button("Cancel") { trashItems = nil }.keyboardShortcut(.cancelAction)
                 Button("Move to Trash", role: .destructive) {
                     vault.trash(items) { error in
                         fileActionError = error
                         if error == nil { selection = nil; trashItems = nil }
+                        else {
+                            let remaining = vault.items(withIDs: Set(items.map(\.id)))
+                            if remaining.isEmpty { selection = nil; trashItems = nil }
+                            else { trashItems = remaining }
+                        }
                     }
                 }
             }
-        }.buttonStyle(RemileActionStyle()).padding(18).frame(width: min(440, width - 32))
+        }.buttonStyle(RemileActionStyle()).padding(18).frame(width: RemileDialogSize.decision.width(in: width))
             .background(theme.canvas).disabled(vault.busy)
     }
 
@@ -599,7 +653,7 @@ struct ShelterWorkspace: View {
             } else {
                 emptyEditor(notesToggle: notesToggle)
             }
-            if !notesToggle.isPresented, let error = vault.error { problem(error) }
+            if !notesToggle.isPresented, moveItems == nil, trashItems == nil, let error = vault.error { problem(error) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -624,9 +678,15 @@ struct ShelterWorkspace: View {
                 if vault.busy {
                     RemileProgress().controlSize(.small).accessibilityLabel("Opening notes")
                 } else if vault.error == nil {
-                    Text("No notes yet").font(.system(size: 28, weight: .medium, design: .serif))
-                    Button(action: beginNewNote) { SymbolLabel("New note", systemImage: "plus") }
-                        .buttonStyle(RemileActionStyle(emphasis: .primary))
+                    Text(vault.notes.isEmpty ? "No notes yet" : "Select a note")
+                        .font(.system(size: 28, weight: .medium, design: .serif))
+                    if vault.notes.isEmpty {
+                        Button("New note", action: beginNewNote)
+                            .buttonStyle(RemileActionStyle(emphasis: .primary))
+                    } else if !notesToggle.isPresented {
+                        Button("Show notes", action: notesToggle.action)
+                            .buttonStyle(RemileActionStyle(emphasis: .primary))
+                    }
                 }
             }
             .foregroundStyle(RemileStyle.ink)

@@ -110,6 +110,22 @@ final class OverleafProjectCatalogueTests: XCTestCase {
         XCTAssertFalse(OverleafReviewWrite.validTagName(String(repeating: "a", count: 51)))
     }
 
+    @MainActor func testAccountPlanIsOptionalAndProjectAccessSurvivesReopening() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let library = OverleafLibrary(directory: directory)
+        let unassigned = try XCTUnwrap(library.saveAccount(name: "University", token: ""))
+        XCTAssertNil(unassigned.plan)
+        let personal = try XCTUnwrap(library.saveAccount(name: "Personal", token: "", plan: .free))
+        XCTAssertFalse(personal.allowsGit)
+        library.setPlan(.free, premiumProjectAccess: true, for: personal.id)
+        let reopened = OverleafLibrary(directory: directory)
+        XCTAssertEqual(reopened.accounts.first { $0.id == unassigned.id }, unassigned)
+        let updated = try XCTUnwrap(reopened.accounts.first { $0.id == personal.id })
+        XCTAssertEqual(updated.plan, .free)
+        XCTAssertTrue(updated.allowsGit)
+    }
+
     @MainActor func testLibraryRestoresLastAccountAndFallsBackAfterDeletion() {
         let first = OverleafLibrary.Account(id: UUID(), name: "First")
         let second = OverleafLibrary.Account(id: UUID(), name: "Second")

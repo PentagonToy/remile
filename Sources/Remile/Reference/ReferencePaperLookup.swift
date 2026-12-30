@@ -3,7 +3,7 @@ import PDFKit
 
 /// Explicit, bounded public lookups. No account cookies, background polling or automatic library writes.
 enum ReferencePaperLookup {
-    static let pdfLimit = 25 * 1024 * 1024
+    static let pdfLimit = 50 * 1024 * 1024
     struct Paper: Identifiable, Sendable { let record: ReferenceRecord; var id: UUID { record.id } }
     static func matches(_ record: ReferenceRecord, fields: [String: String]) -> Bool {
         let wanted = ReferenceDuplicates.normaliseDOI(record.fields["doi"] ?? "")
@@ -60,57 +60,99 @@ enum ReferencePaperLookup {
         }
         return result
     }
-    static func metadata(for record: ReferenceRecord, repository: ReferenceRepository? = nil) async throws -> ReferenceRecord {
-        let local = try repository.flatMap { try ReferenceBookLookup.localEvidence(record, repository: $0) }
+    static func metadata(for record: ReferenceRecord, repository: ReferenceRepository? = nil,
+                         extracted: ReferencePDFMetadata.Extraction? = nil) async throws -> ReferenceRecord {
+        try Task.checkCancellation()
+        try NetworkAccess.requireOnline()
+        let deadline = Date().addingTimeInterval(50)
+        let local: ReferencePDFMetadata.Extraction?
+        if let extracted, record.attachments.count == 1, ReferenceBookLookup.canLookUp(record) {
+            local = ReferenceBookLookup.matchesLocalEvidence(extracted, for: record) ? extracted : nil
+        } else {
+            local = try repository.flatMap { try ReferenceBookLookup.localEvidence(record, repository: $0) }
+        }
         var candidate = record
         candidate.fields["isbn"] = record.fields["isbn"] ?? local?.fields["isbn"]
         candidate.fields["edition"] = record.fields["edition"] ?? local?.fields["edition"]
-        return try await pdfMetadata(candidate, book: local?.book, deadline: Date().addingTimeInterval(50))
+        return try await pdfMetadata(candidate, book: local?.book, bookDOI: local?.bookDOI, deadline: deadline)
     }
     static func pdfMetadata(_ record: ReferenceRecord, deadline: Date) async throws -> ReferenceRecord {
         try await pdfMetadata(record, book: nil, deadline: deadline)
     }
-    static func pdfMetadata(_ record: ReferenceRecord, book: ReferenceBookLookup.Evidence?, deadline: Date) async throws -> ReferenceRecord {
+    static func pdfMetadata(_ record: ReferenceRecord, book: ReferenceBookLookup.Evidence?, bookDOI: String? = nil, deadline: Date) async throws -> ReferenceRecord {
+        try Task.checkCancellation()
+        try NetworkAccess.requireOnline()
+        let cache = ReferenceMetadataCache.shared
         if let pii = record.fields["pii"].flatMap(normalisePII) {
+            if let cached = await cache.record(for: .pii(pii)), matchesPublisherItem(record, with: cached) { return cached }
             guard let paper = try await publisherPaper(pii: pii, deadline: deadline),
                   matchesPublisherItem(record, with: paper.record) else {
                 throw ReferenceFailure("No publisher item matched the PDF metadata.")
             }
+            await cache.store(paper.record, for: .pii(pii))
             return paper.record
         }
         if let id = ReferenceRecognition.archiveID(record) {
-            try await ReferenceArchivePacing.shared.wait()
-            var url = URLComponents(string: "https://export.arxiv.org/api/query")!
-            url.queryItems = [URLQueryItem(name: "id_list", value: id)]
-            let data = try await request(url.url!, limit: 200_000, accept: "application/atom+xml", deadline: deadline)
-            return try ReferenceArxiv.parse(data, expectedID: id)
+            if let cached = await cache.record(for: .arxiv(id)) { return cached }
+            let data = try await archiveData([.init(name: "id_list", value: id)], deadline: deadline)
+            let result = try ReferenceArxiv.parse(data, expectedID: id)
+            await cache.store(result, for: .arxiv(id))
+            return result
         }
-        if let result = try await ReferenceBookLookup.metadata(record, evidence: book, deadline: deadline) { return result }
+        if let result = try await ReferenceBookLookup.metadata(record, evidence: book, doiHint: bookDOI,
+                                                             deadline: deadline, cache: cache) { return result }
         if ReferenceBookLookup.canLookUp(record), record.type == "book" || book != nil || ReferenceBookLookup.isbn(record.fields["isbn"] ?? "") != nil {
             throw ReferenceFailure("No unique book edition matched the PDF.")
         }
         let doi = ReferenceDuplicates.normaliseDOI(record.fields["doi"] ?? "")
-        let papers = try await search(doi.hasPrefix("10.") ? doi : record.title, deadline: deadline)
-        let exact = papers.filter { matches(record, fields: $0.record.fields) }
-        guard exact.count == 1, let paper = exact.first else { throw ReferenceFailure("No unique match. Add a DOI or arXiv ID and try again.") }
-        if (record.fields["abstract"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return try await fillingAbstract(paper.record, deadline: deadline)
+        let identifier = crossrefDOIURL(doi) != nil
+        let query = identifier ? doi : record.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let editionISBN = identifier && record.type == "book" ? record.fields["isbn"].flatMap(ReferenceBookLookup.isbn) : nil
+        let key: ReferenceMetadataCache.Key = editionISBN.map { .isbn($0) } ?? (identifier ? .doi(doi) : .title(query))
+        func matchesQuery(_ fetched: ReferenceRecord) -> Bool {
+            identifier ? fetched.fields["doi"] == doi : matches(record, fields: fetched.fields)
         }
-        return paper.record
+        let fetched: ReferenceRecord
+        if let cached = await cache.record(for: key), matchesQuery(cached) {
+            fetched = cached
+        } else {
+            let papers = try await search(query, deadline: deadline, matchingISBN: editionISBN)
+            let exact = papers.filter { matchesQuery($0.record) }
+            guard exact.count == 1, let paper = exact.first else {
+                throw ReferenceFailure("No unique match. Add a DOI or arXiv ID and try again.")
+            }
+            fetched = paper.record
+            await cache.store(fetched, for: key)
+        }
+        if (record.fields["abstract"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return try await fillingAbstract(fetched, deadline: deadline, cache: cache)
+        }
+        return fetched
     }
-    static func bookData(_ url: URL, deadline: Date) async throws -> Data {
-        try await ReferencePDFPacing.shared.wait(url.host ?? "")
-        return try await request(url, limit: 500_000, accept: "application/json", deadline: min(deadline, Date().addingTimeInterval(4)))
+    static func bookData(_ url: URL, deadline: Date, timeout: TimeInterval = 4) async throws -> Data {
+        try await ReferencePDFPacing.shared.wait(url.host ?? "", deadline: deadline)
+        let duration: TimeInterval = url.host == "api.crossref.org" ? 15 : timeout
+        return try await request(url, limit: 500_000, accept: "application/json", deadline: min(deadline, Date().addingTimeInterval(duration)))
     }
-    static func fillingAbstract(_ record: ReferenceRecord, deadline: Date, load: @escaping @Sendable (String, Date) async throws -> Data = { doi, deadline in try await openAccessData(doi: doi, deadline: deadline, abstractOnly: true) }) async throws -> ReferenceRecord {
+    static func fillingAbstract(_ record: ReferenceRecord, deadline: Date, cache: ReferenceMetadataCache? = nil,
+                                load: @Sendable (String, Date) async throws -> Data = { doi, deadline in try await openAccessData(doi: doi, deadline: deadline, abstractOnly: true) }) async throws -> ReferenceRecord {
         guard (record.fields["abstract"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return record }
         let doi = ReferenceDuplicates.normaliseDOI(record.fields["doi"] ?? "")
         guard doi.hasPrefix("10.") else { return record }
         var result = record
+        if let abstract = await cache?.record(for: .abstract(doi))?.fields["abstract"] {
+            result.fields["abstract"] = abstract
+            return result
+        }
+        let budget = min(deadline, Date().addingTimeInterval(3))
+        guard budget > Date() else { return result }
         do {
-            let data = try await load(doi, deadline)
+            let data = try await load(doi, budget)
             try Task.checkCancellation()
-            if let abstract = try openAbstract(data, doi: doi) { result.fields["abstract"] = abstract }
+            if let abstract = try openAbstract(data, doi: doi) {
+                result.fields["abstract"] = abstract
+                await cache?.store(result, for: .abstract(doi))
+            }
         } catch is CancellationError { throw CancellationError() }
         catch { /* Optional abstract availability must not discard other recognised fields. */ }
         try Task.checkCancellation()
@@ -133,16 +175,491 @@ enum ReferencePaperLookup {
         let abstract = (0..<words.count).compactMap { words[$0] }.joined(separator: " ")
         return abstract.count >= 20 ? abstract : nil
     }
-    static func search(_ query: String, deadline: Date = .distantFuture) async throws -> [Paper] {
+    static func search(_ query: String, deadline: Date = .distantFuture, matchingISBN: String? = nil, limit: Int = 5) async throws -> [Paper] {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty, query.count <= 500 else { throw ReferenceFailure("Enter a DOI or a title of up to 500 characters.") }
         let doi = ReferenceDuplicates.normaliseDOI(query)
+        if let url = crossrefDOIURL(doi) {
+            let data = try await request(url, limit: 1_500_000, accept: "application/json", deadline: deadline)
+            return try parseCrossref(data, single: true, matchingISBN: matchingISBN).map { Paper(record: $0) }
+        }
         var url = URLComponents(string: "https://api.crossref.org/works")!
-        let single = doi.hasPrefix("10.") && !doi.contains(where: \.isWhitespace)
-        if single { url.percentEncodedPath += "/" + encoded(doi) }
-        else { url.queryItems = [URLQueryItem(name: "query.bibliographic", value: query), URLQueryItem(name: "rows", value: "5")] }
+        let rows = min(max(limit, 1), 25)
+        url.queryItems = [URLQueryItem(name: "query.bibliographic", value: query), URLQueryItem(name: "rows", value: String(rows))]
         let data = try await request(url.url!, limit: 1_500_000, accept: "application/json", deadline: deadline)
-        return try parseCrossref(data, single: single).map { Paper(record: $0) }
+        return try parseCrossref(data, single: false, limit: rows).map { Paper(record: $0) }
+    }
+
+    static func surfSearch(_ query: String, deadline: Date,
+                           onFinished: (@MainActor ([String]) -> Void)? = nil,
+                           onResults: (@MainActor ([ReferenceRecord]) -> Void)? = nil) async throws -> [Paper] {
+        let input = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !input.isEmpty, input.count <= 500 else {
+            throw ReferenceFailure("Enter a DOI or a title of up to 500 characters.")
+        }
+        if let identifier = SurfSearch.archiveIdentifier(input) {
+            let data = try await archiveData([.init(name: "id_list", value: identifier)], deadline: deadline)
+            return [Paper(record: try ReferenceArxiv.parse(data, expectedID: identifier))]
+        }
+        let doi = SurfSearch.doiIdentifier(input)
+        if let crossref = crossrefDOIURL(doi) {
+            var dataCite = URLComponents(string: "https://api.datacite.org/dois")!
+            dataCite.percentEncodedPath += "/" + encoded(doi)
+            let depositURL = dataCite.url!
+            let depositDeadline = min(deadline, Date().addingTimeInterval(8))
+            let found = try await SurfSearch.firstIdentifierMatch([
+                { try await crossrefSurfRecords(crossref, single: true, deadline: deadline) },
+                { try await dataCiteSurfRecords(depositURL, single: true, deadline: depositDeadline) },
+                { try await searchOpenAlex(doi, exactDOI: true, deadline: depositDeadline) },
+            ], doi: doi)
+            return found.map { [Paper(record: $0)] } ?? []
+        }
+
+        if let isbn = ReferenceBookLookup.isbn(input) {
+            let input = ReferenceRecord(type: "book", fields: ["isbn": isbn])
+            let book = try await ReferenceBookLookup.metadata(input, evidence: nil, deadline: deadline)
+            return book.map { [Paper(record: $0)] } ?? []
+        }
+
+        let query = ReferenceText.display(input)
+        let titleQuery = SurfSearch.discoveryTitleQuery(query)
+        let crossrefField = titleQuery == query ? "query.bibliographic" : "query.title"
+        var crossref = URLComponents(string: "https://api.crossref.org/works")!
+        crossref.queryItems = [.init(name: crossrefField, value: titleQuery), .init(name: "rows", value: "30"),
+                              .init(name: "select", value: "DOI,title,type,author,editor,container-title,publisher,published,published-print,published-online,issued,URL,ISBN,ISSN,volume,issue,page,license,alternative-id")]
+        var dataCite = URLComponents(string: "https://api.datacite.org/dois")!
+        let escaped = searchLiteral(query)
+        dataCite.queryItems = [.init(name: "query", value: "titles.title:\"\(escaped)\""),
+                               .init(name: "page[size]", value: "25")]
+        let worksURL = crossref.url!, depositURL = dataCite.url!
+        let additionalDeadline = min(deadline, Date().addingTimeInterval(6))
+        let repositoryDeadline = min(deadline, Date().addingTimeInterval(12))
+        let dataCiteDeadline = min(deadline, Date().addingTimeInterval(15))
+        let sources: [SurfSearch.Source] = [
+            { try await crossrefSurfRecords(worksURL, single: false, deadline: deadline) },
+            { try await searchArchive(query, deadline: additionalDeadline) },
+            { try await dataCiteSurfRecords(depositURL, single: false, deadline: dataCiteDeadline) },
+            { try await searchOpenAlex(query, deadline: repositoryDeadline) },
+            { try await searchOpenAIRE(titleQuery, deadline: repositoryDeadline) },
+            { try await searchZenodo(escaped, deadline: additionalDeadline) },
+            { try await searchDBLP(query, deadline: additionalDeadline) },
+            { try await searchEuropePMC(query, deadline: additionalDeadline) },
+            { try await ReferenceBookLookup.surfBooks(query, deadline: min(deadline, Date().addingTimeInterval(12))) },
+            { await SurfLocalPDF.shared.search(query) },
+        ]
+        let names = ["crossref", "arxiv", "datacite", "openalex", "openaire", "zenodo", "dblp", "europepmc", "openlibrary", "local"]
+        return try await SurfSearch.collect(sources, query: query, sourceNames: names, onFinished: onFinished, onResults: onResults).map { Paper(record: $0) }
+    }
+
+    static func searchEuropePMC(_ query: String, deadline: Date) async throws -> [ReferenceRecord] {
+        var url = URLComponents(string: "https://www.ebi.ac.uk/europepmc/webservices/rest/search")!
+        url.queryItems = [.init(name: "query", value: "TITLE:\"\(searchLiteral(query))\""),
+                          .init(name: "format", value: "json"), .init(name: "resultType", value: "core"),
+                          .init(name: "pageSize", value: "20")]
+        let data = try await request(url.url!, limit: 900_000, accept: "application/json", deadline: deadline)
+        return try parseSurfEuropePMC(data)
+    }
+
+    static func parseSurfEuropePMC(_ data: Data) throws -> [ReferenceRecord] {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = root["resultList"] as? [String: Any],
+              let results = list["result"] as? [[String: Any]] else {
+            throw ReferenceFailure("The metadata service returned an unreadable response.")
+        }
+        return results.prefix(20).compactMap { item in
+            guard let rawTitle = item["title"] as? String, !rawTitle.isEmpty,
+                  !SurfSearch.isSupplement(rawTitle) else { return nil }
+            let title = text(rawTitle).trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+            let doi = ReferenceDuplicates.normaliseDOI(item["doi"] as? String ?? "")
+            let pmcid = item["pmcid"] as? String ?? ""
+            let validPMC = pmcid.range(of: #"^PMC[0-9]{1,10}$"#, options: .regularExpression) != nil
+            guard crossrefDOIURL(doi) != nil || validPMC else { return nil }
+            var fields = ["title": title]
+            if crossrefDOIURL(doi) != nil { fields["doi"] = doi; fields["url"] = "https://doi.org/" + doi }
+            if validPMC {
+                fields["pmcid"] = pmcid
+                if fields["url"] == nil { fields["url"] = "https://pmc.ncbi.nlm.nih.gov/articles/" + pmcid + "/" }
+            }
+            if let year = item["pubYear"] as? String { fields["year"] = year }
+            let authors = ((item["authorList"] as? [String: Any])?["author"] as? [[String: Any]] ?? [])
+                .prefix(40).compactMap { $0["fullName"] as? String }.map(text)
+            if !authors.isEmpty { fields["author"] = authors.joined(separator: " and ") }
+            if let info = item["journalInfo"] as? [String: Any],
+               let journal = info["journal"] as? [String: Any], let name = journal["title"] as? String {
+                fields["journal"] = text(name)
+            }
+            let preprint = (item["pubTypeList"] as? [String: Any])?["pubType"] as? [String] ?? []
+            if item["source"] as? String == "PPR" || preprint.contains(where: { $0.lowercased() == "preprint" }) {
+                fields["entrysubtype"] = "preprint"
+                return ReferenceRecord(type: "misc", fields: fields)
+            }
+            return ReferenceRecord(type: "article", fields: fields)
+        }
+    }
+
+    private static func searchDBLP(_ query: String, deadline: Date) async throws -> [ReferenceRecord] {
+        var url = URLComponents(string: "https://api.dblp.org/v1/search/publ/api")!
+        url.queryItems = [.init(name: "q", value: query), .init(name: "format", value: "json"),
+                          .init(name: "h", value: "100"), .init(name: "c", value: "0"),
+                          .init(name: "app", value: "remile_" + RemileRelease.current)]
+        try await ReferencePDFPacing.shared.wait("api.dblp.org", deadline: deadline)
+        let data = try await request(url.url!, limit: 900_000, accept: "application/json", deadline: deadline)
+        return try parseSurfDBLP(data)
+    }
+
+    static func parseSurfDBLP(_ data: Data) throws -> [ReferenceRecord] {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let result = root["result"] as? [String: Any],
+              let hits = result["hits"] as? [String: Any] else {
+            throw ReferenceFailure("The metadata service returned an unreadable response.")
+        }
+        let rawHits: [[String: Any]]
+        if let many = hits["hit"] as? [[String: Any]] { rawHits = many }
+        else if let one = hits["hit"] as? [String: Any] { rawHits = [one] }
+        else { return [] }
+        return rawHits.prefix(100).compactMap { hit in
+            guard let info = hit["info"] as? [String: Any],
+                  let rawTitle = info["title"] as? String, !rawTitle.isEmpty,
+                  !SurfSearch.isSupplement(rawTitle), let kind = info["type"] as? String else { return nil }
+            let types = ["Journal Articles": "article", "Conference and Workshop Papers": "inproceedings",
+                         "Books and Theses": "book", "Informal and Other Publications": "misc"]
+            guard let type = types[kind] else { return nil }
+            let title = text(rawTitle).trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+            let doi = ReferenceDuplicates.normaliseDOI(info["doi"] as? String ?? "")
+            let addresses = (info["ee"] as? [String]) ?? (info["ee"] as? String).map { [$0] } ?? []
+            let landing = addresses.compactMap { raw -> URL? in
+                guard var parts = URLComponents(string: raw) else { return nil }
+                if parts.scheme?.lowercased() == "http" { parts.scheme = "https" }
+                guard let url = parts.url, citableWebURL(url) else { return nil }
+                return url
+            }.first
+            guard crossrefDOIURL(doi) != nil || landing != nil else { return nil }
+            var fields = ["title": title]
+            if crossrefDOIURL(doi) != nil { fields["doi"] = doi }
+            if let landing { fields["url"] = landing.absoluteString }
+            else if !doi.isEmpty { fields["url"] = "https://doi.org/" + doi }
+            if let year = info["year"] as? String { fields["year"] = year }
+            if let venue = info["venue"] as? String {
+                fields[type == "inproceedings" ? "booktitle" : "journal"] = text(venue)
+            }
+            if let authors = (info["authors"] as? [String: Any])?["author"] {
+                let entries = (authors as? [[String: Any]]) ?? (authors as? [String: Any]).map { [$0] } ?? []
+                let names = entries.prefix(40).compactMap { $0["text"] as? String }.map(text)
+                if !names.isEmpty { fields["author"] = names.joined(separator: " and ") }
+            }
+            return ReferenceRecord(type: type, fields: fields)
+        }
+    }
+
+    private static func searchOpenAlex(_ query: String, exactDOI: Bool = false, deadline: Date) async throws -> [ReferenceRecord] {
+        var url = URLComponents(string: "https://api.openalex.org/works")!
+        url.queryItems = [.init(name: "select", value: "doi,title,authorships,primary_location,publication_year,type")]
+        if exactDOI {
+            url.percentEncodedPath += "/doi:" + encoded(query)
+        } else {
+            url.queryItems?.append(contentsOf: [.init(name: "search.title", value: query),
+                                                .init(name: "per_page", value: "20"),
+                                                .init(name: "corpus", value: "all")])
+        }
+        let data = try await request(url.url!, limit: 900_000, accept: "application/json",
+                                     deadline: deadline, missingIsEmpty: exactDOI)
+        return try parseSurfOpenAlex(data, single: exactDOI)
+    }
+
+    static func parseSurfOpenAlex(_ data: Data, single: Bool = false) throws -> [ReferenceRecord] {
+        if data.isEmpty && single { return [] }
+        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let works = single ? [object] : object["results"] as? [[String: Any]] else {
+            throw ReferenceFailure("The metadata service returned an unreadable response.")
+        }
+        let types = ["article": "article", "preprint": "misc", "book": "book", "book-chapter": "incollection",
+                     "dataset": "dataset", "software": "software", "report": "techreport", "dissertation": "thesis",
+                     "conference-paper": "inproceedings"]
+        return works.prefix(20).compactMap { work in
+            guard let kind = work["type"] as? String,
+                  let rawTitle = work["title"] as? String, !rawTitle.isEmpty, !SurfSearch.isSupplement(rawTitle)
+            else { return nil }
+            let location = work["primary_location"] as? [String: Any]
+            let source = location?["source"] as? [String: Any]
+            let rawType = (location?["raw_type"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let repositoryThesis = kind == "other" && source?["type"] as? String == "repository" &&
+                rawType.range(of: #"(?i)^(?:(?:bachelor|master|doctoral|doctorate|ph\.?d\.?)\s+)?(?:thesis|dissertation)$"#, options: .regularExpression) != nil
+            guard let type = types[kind] ?? (repositoryThesis ? "thesis" : nil) else { return nil }
+            let doi = ReferenceDuplicates.normaliseDOI(work["doi"] as? String ?? "")
+            let landing = (location?["landing_page_url"] as? String).flatMap(URL.init(string:))
+            var fields = ["title": text(rawTitle)]
+            if crossrefDOIURL(doi) != nil {
+                fields["doi"] = doi
+                fields["url"] = "https://doi.org/" + doi
+            } else {
+                guard !single, let landing, citableWebURL(landing) else { return nil }
+                fields["url"] = landing.absoluteString
+            }
+            if let year = work["publication_year"] as? Int { fields["year"] = String(year) }
+            if let location = work["primary_location"] as? [String: Any],
+               let source = location["source"] as? [String: Any], let name = source["display_name"] as? String {
+                fields[type == "book" ? "publisher" : type == "incollection" ? "booktitle" : "journal"] = text(name)
+            }
+            let authors = (work["authorships"] as? [[String: Any]] ?? []).prefix(40).compactMap {
+                ($0["author"] as? [String: Any])?["display_name"] as? String
+            }.map(text)
+            if !authors.isEmpty { fields["author"] = authors.joined(separator: " and ") }
+            if kind == "preprint" || doi.hasPrefix("10.48550/arxiv.") { fields["entrysubtype"] = "preprint" }
+            return ReferenceRecord(type: type, fields: fields)
+        }
+    }
+
+    static func searchOpenAIRE(_ query: String, deadline: Date) async throws -> [ReferenceRecord] {
+        let escaped = searchLiteral(query)
+        var url = URLComponents(string: "https://api.openaire.eu/graph/v3/research-products")!
+        url.queryItems = [.init(name: "mainTitle", value: "\"\(escaped)\""),
+                          .init(name: "pageSize", value: "12")]
+        try await ReferencePDFPacing.shared.wait("api.openaire.eu", deadline: deadline)
+        let data = try await request(url.url!, limit: 1_500_000, accept: "application/json", deadline: deadline)
+        return try parseSurfOpenAIRE(data)
+    }
+
+    static func parseSurfOpenAIRE(_ data: Data) throws -> [ReferenceRecord] {
+        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let records = object["results"] as? [[String: Any]] else {
+            throw ReferenceFailure("The metadata service returned an unreadable response.")
+        }
+        let publicationTypes = ["article": "article", "preprint": "misc", "book": "book", "part of book": "incollection",
+                                "conference paper": "inproceedings", "report": "techreport", "technical report": "techreport"]
+        return records.prefix(12).compactMap { item in
+            guard let rawTitle = item["mainTitle"] as? String, !rawTitle.isEmpty,
+                  let kind = item["type"] as? String, !SurfSearch.isSupplement(rawTitle) else { return nil }
+            let instances = (item["instances"] as? [[String: Any]] ?? [])
+            let identifiers = Set((item["pids"] as? [[String: String]] ?? []).compactMap { value -> String? in
+                guard value["scheme"]?.lowercased() == "doi", let raw = value["value"] else { return nil }
+                let doi = ReferenceDuplicates.normaliseDOI(raw)
+                return crossrefDOIURL(doi) != nil ? doi : nil
+            })
+            let venue = (item["container"] as? [String: Any])?["name"] as? String ?? ""
+            let venueKey = identity(venue)
+            let registered = instances.flatMap { instance -> [(String, [String: Any])] in
+                guard (instance["collectedFrom"] as? [String: String])?["value"]?.lowercased() == "crossref" else { return [] }
+                return (instance["urls"] as? [String] ?? []).compactMap { address in
+                    let doi = ReferenceDuplicates.normaliseDOI(address)
+                    return identifiers.contains(doi) ? (doi, instance) : nil
+                }
+            }
+            // Crossref can register both versions. The instance hosted by the named venue identifies the published one.
+            let hosted = registered.filter { _, instance in
+                let host = (instance["hostedBy"] as? [String: String])?["value"] ?? ""
+                return !venueKey.isEmpty && identity(host) == venueKey
+            }
+            let candidates = hosted.isEmpty ? registered : hosted
+            let candidateDOIs = candidates.isEmpty ? identifiers : Set(candidates.map(\.0))
+            guard candidateDOIs.count <= 1 else { return nil }
+            let kinds = (candidates.isEmpty ? instances : candidates.map(\.1))
+                .compactMap { ($0["type"] as? String)?.lowercased() }
+            let type: String
+            if kind == "dataset" || kind == "software" { type = kind }
+            else if kind == "publication", let matched = kinds.compactMap({ publicationTypes[$0] }).first { type = matched }
+            else if kind == "publication", kinds.contains(where: { $0.contains("thesis") || $0 == "dissertation" }) { type = "thesis" }
+            else { return nil }
+            let title = text(rawTitle).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            var fields = ["title": title]
+            if let doi = candidateDOIs.first {
+                fields["doi"] = doi
+                fields["url"] = "https://doi.org/" + doi
+            } else {
+                guard type == "thesis" else { return nil }
+                let thesisInstances = instances.filter {
+                    let value = ($0["type"] as? String ?? "").lowercased()
+                    return value.contains("thesis") || value == "dissertation"
+                }
+                let open = thesisInstances.filter {
+                    let right = $0["accessRight"] as? [String: Any]
+                    return right?["code"] as? String == "c_abf2" || right?["label"] as? String == "OPEN"
+                }
+                let addresses = (open + thesisInstances).flatMap { $0["urls"] as? [String] ?? [] }
+                let source = addresses.lazy.compactMap { address -> URL? in
+                    guard var parts = URLComponents(string: address) else { return nil }
+                    if parts.scheme?.lowercased() == "http" { parts.scheme = "https" }
+                    parts.fragment = nil
+                    guard let url = parts.url, citableWebURL(url) ||
+                            (publicURL(url) && url.pathExtension.lowercased() == "pdf" && url.query == nil) else { return nil }
+                    return url
+                }.first
+                guard let source else { return nil }
+                fields["url"] = source.absoluteString
+            }
+            if let date = item["publicationDate"] as? String { fields["year"] = String(date.prefix(4)) }
+            if let publisher = item["publisher"] as? String { fields["publisher"] = text(publisher) }
+            if !venue.isEmpty {
+                fields[type == "incollection" || type == "inproceedings" ? "booktitle" : "journal"] = text(venue)
+            }
+            let contributors = (item["authors"] as? [[String: Any]] ?? []).prefix(40).compactMap { author -> String? in
+                if let surname = author["surname"] as? String, !surname.isEmpty {
+                    let given = author["name"] as? String ?? ""
+                    return text(given.isEmpty ? surname : surname + ", " + given)
+                }
+                return (author["fullName"] as? String).map(text)
+            }
+            if !contributors.isEmpty { fields["author"] = contributors.joined(separator: " and ") }
+            if type == "misc" && kinds.contains("preprint") { fields["entrysubtype"] = "preprint" }
+            return ReferenceRecord(type: type, fields: fields)
+        }
+    }
+
+    private static func searchZenodo(_ escaped: String, deadline: Date) async throws -> [ReferenceRecord] {
+        var url = URLComponents(string: "https://zenodo.org/api/records")!
+        let query = "metadata.title:\"\(escaped)\" AND (resource_type.type:software OR resource_type.type:dataset)"
+        url.queryItems = [.init(name: "q", value: query), .init(name: "size", value: "16"),
+                          .init(name: "all_versions", value: "true")]
+        let data = try await request(url.url!, limit: 1_500_000, accept: "application/json", deadline: deadline)
+        return try parseSurfZenodo(data)
+    }
+
+    static func parseSurfZenodo(_ data: Data) throws -> [ReferenceRecord] {
+        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let hits = object["hits"] as? [String: Any],
+              let records = hits["hits"] as? [[String: Any]] else {
+            throw ReferenceFailure("The repository returned an unreadable response.")
+        }
+        return records.prefix(16).compactMap { item in
+            guard let metadata = item["metadata"] as? [String: Any],
+                  let resource = metadata["resource_type"] as? [String: Any],
+                  let type = resource["type"] as? String, type == "software" || type == "dataset",
+                  let id = item["id"] as? Int, id > 0,
+                  let raw = item["doi"] as? String, ReferenceDuplicates.normaliseDOI(raw) == "10.5281/zenodo.\(id)",
+                  let title = metadata["title"] as? String, !title.isEmpty, !SurfSearch.isSupplement(title) else { return nil }
+            var fields = ["title": text(title), "doi": "10.5281/zenodo.\(id)",
+                          "url": "https://zenodo.org/records/\(id)", "publisher": "Zenodo"]
+            if let date = metadata["publication_date"] as? String { fields["year"] = String(date.prefix(4)); fields["date"] = date }
+            if let version = metadata["version"] as? String, !version.isEmpty, version.count <= 80 { fields["version"] = text(version) }
+            let creators = (metadata["creators"] as? [[String: Any]] ?? []).prefix(40)
+                .compactMap { ($0["name"] as? String).map(text) }
+            if !creators.isEmpty { fields["author"] = creators.joined(separator: " and ") }
+            return ReferenceRecord(type: type, fields: fields)
+        }
+    }
+
+    private static func searchArchive(_ query: String, deadline: Date) async throws -> [ReferenceRecord] {
+        let title = SurfSearch.archiveTitleQuery(query)
+        guard !title.isEmpty else { return [] }
+        let data = try await archiveData([.init(name: "search_query", value: title),
+                                          .init(name: "max_results", value: "10")], deadline: deadline)
+        return try ReferenceArxiv.parseSearch(data)
+    }
+
+    private static func archiveData(_ parameters: [URLQueryItem], deadline: Date) async throws -> Data {
+        try await ReferenceArchivePacing.shared.wait(deadline: deadline)
+        var url = URLComponents(string: "https://export.arxiv.org/api/query")!
+        url.queryItems = parameters
+        return try await request(url.url!, limit: 200_000, accept: "application/atom+xml", deadline: deadline)
+    }
+
+    static func crossrefPublicPDFs(_ doi: String, deadline: Date) async throws -> [ReferencePDFResolver.Candidate] {
+        guard let endpoint = crossrefDOIURL(doi) else { return [] }
+        let data = try await request(endpoint, limit: 2_500_000, accept: "application/json",
+                                     deadline: deadline, missingIsEmpty: true)
+        return data.isEmpty ? [] : try parseCrossrefPublicPDFs(data, doi: doi)
+    }
+
+    static func parseCrossrefPublicPDFs(_ data: Data, doi: String) throws -> [ReferencePDFResolver.Candidate] {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let work = root["message"] as? [String: Any],
+              ReferenceDuplicates.normaliseDOI(work["DOI"] as? String ?? "") == doi,
+              openPublishedLicense(work) != nil else { return [] }
+        if doi.hasPrefix("10.1016/"), let ids = work["alternative-id"] as? [String],
+           let pii = ids.lazy.compactMap(normalisePII).first,
+           let url = URL(string: "https://www.sciencedirect.com/science/article/pii/" + pii) {
+            return [.init(url: url, version: "Published version", isPublicPDF: true)]
+        }
+        var seen = Set<URL>()
+        let links = work["link"] as? [[String: Any]] ?? []
+        return links.compactMap { link -> ReferencePDFResolver.Candidate? in
+            guard link["content-version"] as? String == "vor", link["content-type"] as? String == "application/pdf",
+                  let raw = link["URL"] as? String, let url = URL(string: raw), publicURL(url),
+                  seen.insert(url).inserted else { return nil }
+            return .init(url: url, version: "Published version", isPublicPDF: true)
+        }
+    }
+
+    private static func openPublishedLicense(_ work: [String: Any]) -> String? {
+        let licenses = work["license"] as? [[String: Any]] ?? []
+        return licenses.first { license in
+            guard license["content-version"] as? String == "vor",
+                  let start = license["start"] as? [String: Any],
+                  let timestamp = start["timestamp"] as? Double,
+                  Date(timeIntervalSince1970: timestamp / 1_000) <= Date(),
+                  let raw = license["URL"] as? String, let url = URL(string: raw) else { return false }
+            return ReferencePublisherSource.isOpenLicense(url)
+        }?["URL"] as? String
+    }
+
+    private static func crossrefSurfRecords(_ url: URL, single: Bool, deadline: Date) async throws -> [ReferenceRecord] {
+        let data = try await request(url, limit: 2_500_000, accept: "application/json",
+                                     deadline: deadline, missingIsEmpty: single)
+        return data.isEmpty ? [] : try parseCrossref(data, single: single, limit: single ? 1 : 30, surf: true)
+    }
+
+    private static func dataCiteSurfRecords(_ url: URL, single: Bool, deadline: Date) async throws -> [ReferenceRecord] {
+        let data = try await request(url, limit: 4_000_000, accept: "application/json",
+                                     deadline: deadline, missingIsEmpty: single)
+        return data.isEmpty ? [] : try parseSurfDataCite(data, single: single)
+    }
+
+    static func parseSurfDataCite(_ data: Data, single: Bool) throws -> [ReferenceRecord] {
+        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw ReferenceFailure("The metadata service returned an unreadable response.")
+        }
+        let items: [[String: Any]]
+        if single, let item = object["data"] as? [String: Any] {
+            items = [item]
+        } else if let list = object["data"] as? [[String: Any]] {
+            items = list
+        } else {
+            throw ReferenceFailure("The metadata service returned an unreadable response.")
+        }
+        return items.compactMap { item in
+            guard let attributes = item["attributes"] as? [String: Any],
+                  let types = attributes["types"] as? [String: Any],
+                  let kind = (types["resourceTypeGeneral"] as? String)?.lowercased(),
+                  let bibType = SurfSearch.dataCiteTypes[kind],
+                  let rawDOI = attributes["doi"] as? String,
+                  let titles = attributes["titles"] as? [[String: Any]],
+                  let rawTitle = (titles.first { $0["titleType"] == nil } ?? titles.first)?["title"] as? String
+            else { return nil }
+            let doi = ReferenceDuplicates.normaliseDOI(rawDOI)
+            let title = text(rawTitle)
+            guard doi.hasPrefix("10."), doi.contains("/"), !title.isEmpty, !SurfSearch.isSupplement(title) else { return nil }
+            let source = (attributes["url"] as? String).flatMap { URL(string: $0) }
+            let url = source.flatMap { citableWebURL($0) ? $0.absoluteString : nil } ?? "https://doi.org/" + doi
+            var fields = ["title": title, "doi": doi, "url": url]
+            let publisher = attributes["publisher"]
+            if let name = (publisher as? [String: Any])?["name"] as? String ?? publisher as? String {
+                fields["publisher"] = text(name)
+            }
+            if let year = attributes["publicationYear"] as? Int { fields["year"] = String(year) }
+            if let container = attributes["container"] as? [String: Any], let name = container["title"] as? String {
+                fields[bibType == "inproceedings" || bibType == "incollection" ? "booktitle" : "journal"] = text(name)
+            }
+            let creators = (attributes["creators"] as? [[String: Any]] ?? []).compactMap { person -> String? in
+                if let family = person["familyName"] as? String, !family.isEmpty {
+                    let given = person["givenName"] as? String ?? ""
+                    return text(given.isEmpty ? family : family + ", " + given)
+                }
+                return (person["name"] as? String).map { name in
+                    person["nameType"] as? String == "Organizational" ? "{" + text(name) + "}" : text(name)
+                }
+            }
+            if !creators.isEmpty { fields["author"] = creators.joined(separator: " and ") }
+            if kind == "preprint" || doi.hasPrefix("10.48550/arxiv.") { fields["entrysubtype"] = "preprint" }
+            var record = ReferenceRecord(type: bibType, fields: fields)
+            record.originalCitation = (try? ReferenceBibTeX.export([record])) ?? ""
+            return record
+        }
+    }
+
+    static func crossrefDOIURL(_ doi: String) -> URL? {
+        guard doi.hasPrefix("10."), !doi.contains(where: \.isWhitespace) else { return nil }
+        var url = URLComponents(string: "https://api.crossref.org/works")!
+        url.percentEncodedPath += "/" + encoded(doi)
+        return url.url
     }
     static func scienceDirectPII(_ url: URL) -> String? {
         guard ["www.sciencedirect.com", "sciencedirect.com"].contains(url.host?.lowercased() ?? ""),
@@ -209,18 +726,113 @@ enum ReferencePaperLookup {
         guard doi.hasPrefix("10.") else { throw ReferenceFailure("Add a DOI to search public repositories.") }
         var url = URLComponents(string: "https://api.openalex.org")!
         url.percentEncodedPath = "/works/https://doi.org/" + encoded(doi)
-        if abstractOnly { url.queryItems = [URLQueryItem(name: "select", value: "doi,locations,abstract_inverted_index")] }
+        let fields = abstractOnly ? "doi,locations,abstract_inverted_index" : "id,doi,type,has_content,open_access,best_oa_location,locations"
+        url.queryItems = [.init(name: "select", value: fields)]
         return try await request(url.url!, limit: abstractOnly ? 200_000 : 2_000_000, accept: "application/json", deadline: deadline)
     }
-    static func parseCrossref(_ data: Data, single: Bool, matchingISBN: String? = nil) throws -> [ReferenceRecord] {
+
+    static func unpaywallPDFs(_ doi: String, email: String, deadline: Date) async throws -> [ReferencePDFResolver.Candidate] {
+        let doi = ReferenceDuplicates.normaliseDOI(doi)
+        guard crossrefDOIURL(doi) != nil, !email.isEmpty else { return [] }
+        var url = URLComponents(string: "https://api.unpaywall.org")!
+        url.percentEncodedPath = "/v2/" + encoded(doi)
+        url.queryItems = [.init(name: "email", value: email)]
+        do {
+            let data = try await request(url.url!, limit: 1_000_000, accept: "application/json", deadline: deadline, missingIsEmpty: true)
+            return data.isEmpty ? [] : try ReferencePDFResolver.parseUnpaywallLocations(data, doi: doi)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            try Task.checkCancellation()
+            throw ReferenceFailure("The open-access lookup is unavailable. Try again.", retryable: true)
+        }
+    }
+
+    static func openAIREData(doi: String, deadline: Date) async throws -> Data {
+        guard crossrefDOIURL(doi) != nil, deadline.timeIntervalSinceNow > 0 else {
+            throw ReferenceFailure("Enter a DOI to check public repositories.")
+        }
+        var url = URLComponents(string: "https://api.openaire.eu/graph/v3/research-products")!
+        url.queryItems = [.init(name: "pid", value: doi), .init(name: "pageSize", value: "3")]
+        try await ReferencePDFPacing.shared.wait("api.openaire.eu", deadline: deadline)
+        return try await request(url.url!, limit: 900_000, accept: "application/json", deadline: deadline)
+    }
+
+    static func pmcOpenPDF(id: String, doi: String, deadline: Date) async throws -> ReferencePDFResolver.Candidate? {
+        try await ReferencePMCOpenAccess.candidate(id: id, doi: doi) { url, accept in
+            try await request(url, limit: 64_000, accept: accept, deadline: deadline)
+        }
+    }
+
+    static func zenodoOpenPDFs(id: Int, doi: String, deadline: Date) async throws -> [URL] {
+        let data = try await request(ReferenceZenodoOpenAccess.recordURL(id: id), limit: 256_000,
+                                     accept: "application/json", deadline: deadline)
+        return try ReferenceZenodoOpenAccess.pdfs(data, id: id, doi: doi)
+    }
+    enum IndexedAccess: Equatable, Sendable {
+        case open
+        case library
+    }
+
+    static func indexedAccess(for papers: [Paper], deadline: Date) async throws -> [String: IndexedAccess] {
+        let hits = papers.compactMap { paper -> String? in
+            guard paper.record.attachments.isEmpty, !SurfSearch.opensAtSource(paper.record),
+                  ReferencePDFResolver.archiveID(paper.record) == nil,
+                  ReferencePublisherSource.openArticle(paper.record) == nil else { return nil }
+            let doi = ReferenceDuplicates.normaliseDOI(paper.record.fields["doi"] ?? "")
+            guard doi.hasPrefix("10."), doi.count <= 200,
+                  !doi.contains(where: { $0.isWhitespace || "|,!".contains($0) }) else { return nil }
+            return doi
+        }
+        let dois = Array(Set(hits).sorted().prefix(20))
+        guard !dois.isEmpty, var url = URLComponents(string: "https://api.openalex.org/works") else { return [:] }
+        url.queryItems = [
+            .init(name: "filter", value: "doi:" + dois.joined(separator: "|")),
+            .init(name: "select", value: "doi,open_access,best_oa_location"),
+            .init(name: "per_page", value: String(dois.count))
+        ]
+        guard let endpoint = url.url else { return [:] }
+        let data = try await request(endpoint, limit: 500_000, accept: "application/json", deadline: deadline)
+        return try parseIndexedAccess(data, requested: Set(dois))
+    }
+
+    static func parseIndexedAccess(_ data: Data, requested: Set<String>) throws -> [String: IndexedAccess] {
+        let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let works = object?["results"] as? [[String: Any]] ?? []
+        var result: [String: IndexedAccess] = [:]
+        for work in works.prefix(20) {
+            let doi = ReferenceDuplicates.normaliseDOI(work["doi"] as? String ?? "")
+            guard requested.contains(doi),
+                  let availability = work["open_access"] as? [String: Any],
+                  let open = availability["is_oa"] as? Bool else { continue }
+            if !open {
+                result[doi] = .library
+            } else {
+                let location = work["best_oa_location"] as? [String: Any]
+                let links = [location?["pdf_url"], location?["landing_page_url"], availability["oa_url"]]
+                if links.compactMap({ ($0 as? String).flatMap(URL.init(string:)) }).contains(where: publicURL) {
+                    result[doi] = .open
+                }
+            }
+        }
+        return result
+    }
+
+    static func parseCrossref(_ data: Data, single: Bool, matchingISBN: String? = nil, limit: Int = 5, surf: Bool = false) throws -> [ReferenceRecord] {
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any], let message = object["message"] as? [String: Any] else { throw ReferenceFailure("The metadata service returned an unreadable response.") }
         let items = single ? [message] : message["items"] as? [[String: Any]] ?? []
-        return items.prefix(5).compactMap { item in
+        return items.prefix(limit).compactMap { item in
             guard let raw = (item["title"] as? [String])?.first else { return nil }
             let title = text(raw); guard !title.isEmpty else { return nil }
             var record = ReferenceRecord()
             let kind = item["type"] as? String ?? ""
-            record.type = ["journal-article": "article", "proceedings-article": "inproceedings", "book": "book", "edited-book": "book", "reference-book": "book", "monograph": "book", "book-chapter": "incollection"][kind] ?? "misc"
+            if surf, !SurfSearch.crossrefTypes.contains(kind) || SurfSearch.isSupplement(title) { return nil }
+            record.type = ReferenceBookLookup.crossrefTypes.contains(kind) ? "book"
+                : ["journal-article": "article", "proceedings-article": "inproceedings", "book-chapter": "incollection"][kind] ?? "misc"
+            if surf {
+                record.type = ["proceedings": "proceedings", "dataset": "dataset", "software": "software",
+                               "report": "techreport", "standard": "manual", "dissertation": "thesis"][kind] ?? record.type
+            }
             record.fields["title"] = title
             if let abstract = item["abstract"] as? String {
                 let paragraphs = abstract.replacingOccurrences(of: #"(?i)</(?:[\w.-]+:)?(?:title|p)\s*>"#, with: "$0\n\n", options: .regularExpression)
@@ -236,6 +848,12 @@ enum ReferencePaperLookup {
                 if !names.isEmpty { record.fields[role] = names.joined(separator: " and ") }
             }
             if let doi = item["DOI"] as? String { record.fields["doi"] = ReferenceDuplicates.normaliseDOI(doi); record.fields["url"] = "https://doi.org/" + doi }
+            if surf, record.fields["doi"]?.hasPrefix("10.1016/") == true,
+               let identifiers = item["alternative-id"] as? [String],
+               let pii = identifiers.lazy.compactMap(normalisePII).first {
+                record.fields["pii"] = pii
+                record.fields["license"] = openPublishedLicense(item)
+            }
             for (source, target) in ["publisher": "publisher", "volume": "volume", "issue": "number", "page": "pages"] { if let value = item[source] as? String, !value.isEmpty { record.fields[target] = text(value) } }
             if let venue = (item["container-title"] as? [String])?.first, !venue.isEmpty { record.fields[kind == "proceedings-article" || kind == "book-chapter" ? "booktitle" : "journal"] = text(venue) }
             let identifiers = item["ISBN"] as? [String] ?? []
@@ -248,7 +866,7 @@ enum ReferencePaperLookup {
             if let matchingISBN, let formats = item["isbn-type"] as? [[String: String]],
                let format = formats.first(where: { ReferenceBookLookup.isbn($0["value"] ?? "") == matchingISBN })?["type"],
                format == "electronic" || format == "print" {
-                dates = [format == "electronic" ? "published-online" : "published-print"]
+                dates = [format == "electronic" ? "published-online" : "published-print", "issued"]
             }
             for name in dates {
                 if let date = item[name] as? [String: Any], let parts = date["date-parts"] as? [[Int]], let year = parts.first?.first { record.fields["year"] = String(year); break }
@@ -310,10 +928,13 @@ enum ReferencePaperLookup {
                     canonical = canonical ?? url
                 }
             }
-            let meta = isMeta && name == "citation_pdf_url"
+            let meta = isMeta && (name == "citation_pdf_url" || name == "og:pdf")
             let alternate = !isMeta && values["type"]?.lowercased() == "application/pdf" && relations.contains("alternate")
             guard meta || alternate, let raw = values[meta ? "content" : "href"],
-                  let url = URL(string: text(raw), relativeTo: base)?.absoluteURL, publicURL(url) else { continue }
+                  let resolved = URL(string: text(raw), relativeTo: base)?.absoluteURL,
+                  var components = URLComponents(url: resolved, resolvingAgainstBaseURL: false) else { continue }
+            if components.scheme?.lowercased() == "http" { components.scheme = "https" }
+            guard let url = components.url, publicURL(url) else { continue }
             if meta, citationPDFs.count < 3, !citationPDFs.contains(url) { citationPDFs.append(url) }
             if alternate, alternatePDFs.count < 3, !alternatePDFs.contains(url) { alternatePDFs.append(url) }
         }
@@ -324,12 +945,16 @@ enum ReferencePaperLookup {
     }
 
     static func citableWebURL(_ url: URL) -> Bool {
-        guard publicURL(url), url.pathExtension.lowercased() != "pdf" else { return false }
+        url.pathExtension.lowercased() != "pdf" && stablePublicURL(url)
+    }
+
+    static func stablePublicURL(_ url: URL) -> Bool {
+        guard publicURL(url) else { return false }
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         return !query.contains {
             let name = $0.name.lowercased()
             return name.hasPrefix("x-amz-") || name.hasPrefix("x-goog-") ||
-                ["token", "access_token", "auth", "authorization", "signature", "sig", "session", "sessionid", "code"].contains(name)
+                ["token", "api_key", "access_token", "auth", "authorization", "signature", "sig", "session", "sessionid", "code"].contains(name)
         }
     }
 
@@ -369,6 +994,10 @@ enum ReferencePaperLookup {
         let name = host.hasSuffix(".") ? String(host.dropLast()) : host
         return name.contains(".") && !["local", "localhost", "internal", "home", "lan"].contains(name.split(separator: ".").last.map(String.init) ?? "") && !name.contains(":") && name.split(separator: ".").last.map { $0.range(of: #"^[a-z][a-z0-9-]{1,62}$"#, options: .regularExpression) != nil } == true
     }
+    private static func searchLiteral(_ query: String) -> String {
+        query.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+    }
+
     private static func encoded(_ value: String) -> String { value.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~")))! }
     private static func text(_ value: String) -> String {
         value.replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression).replacingOccurrences(of: "&amp;", with: "&").replacingOccurrences(of: "&lt;", with: "<").replacingOccurrences(of: "&gt;", with: ">").replacingOccurrences(of: "&quot;", with: "\"").replacingOccurrences(of: "&#39;", with: "'").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -377,12 +1006,17 @@ enum ReferencePaperLookup {
         private var count = 0
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { count += 1; completionHandler(count <= 8 && request.url.map(publicURL) == true ? request : nil) }
     }
-    private static func request(_ url: URL, limit: Int, accept: String, deadline: Date = .distantFuture) async throws -> Data { try await fetch(url, limit: limit, accept: accept, deadline: deadline).0 }
-    private static func fetch(_ url: URL, limit: Int, accept: String, headOnly: Bool = false, deadline: Date = .distantFuture) async throws -> (Data, URL) {
+    private static func request(_ url: URL, limit: Int, accept: String, deadline: Date = .distantFuture,
+                                missingIsEmpty: Bool = false) async throws -> Data {
+        try await fetch(url, limit: limit, accept: accept, deadline: deadline, missingIsEmpty: missingIsEmpty).0
+    }
+
+    private static func fetch(_ url: URL, limit: Int, accept: String, headOnly: Bool = false,
+                              deadline: Date = .distantFuture, missingIsEmpty: Bool = false) async throws -> (Data, URL) {
         try NetworkAccess.requireOnline(); guard publicURL(url) else { throw ReferenceFailure("Choose a public HTTPS source.") }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil; configuration.httpCookieStorage = nil; configuration.httpShouldSetCookies = false; configuration.urlCredentialStorage = nil
-        guard deadline.timeIntervalSinceNow > 0 else { throw ReferenceFailure("PDF lookup timed out. Try again.") }
+        guard deadline.timeIntervalSinceNow > 0 else { throw ReferenceFailure("PDF lookup timed out. Try again.", retryable: true) }
         configuration.timeoutIntervalForRequest = min(15, deadline.timeIntervalSinceNow); configuration.timeoutIntervalForResource = min(40, deadline.timeIntervalSinceNow)
         let session = URLSession(configuration: configuration, delegate: Redirects(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
@@ -390,10 +1024,17 @@ enum ReferencePaperLookup {
         var request = URLRequest(url: url); request.setValue(accept, forHTTPHeaderField: "Accept"); request.setValue("remile/\(RemileRelease.current) Reference", forHTTPHeaderField: "User-Agent")
         let (stream, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-        if http.statusCode == 429 { throw ReferenceFailure("The service is busy. Try again shortly.") }
+        if ProcessInfo.processInfo.environment["REMILE_SURF_DIAGNOSTICS"] == "1" {
+            let host = url.host ?? "unknown"
+            let used = http.value(forHTTPHeaderField: "x-ratelimit-used") ?? "-"
+            let limit = http.value(forHTTPHeaderField: "x-ratelimit-limit") ?? "-"
+            SurfSearch.trace("http host=\(host) status=\(http.statusCode) rateUsed=\(used) rateLimit=\(limit)")
+        }
+        if http.statusCode == 404 && missingIsEmpty { return (Data(), response.url ?? url) }
+        if http.statusCode == 429 { throw ReferenceFailure("The service is busy. Try again shortly.", retryable: true) }
         if http.statusCode == 401 || http.statusCode == 403 { throw ReferenceFailure("The source requires access. You can add the reference without a PDF.") }
-        guard http.statusCode == 200 else { throw ReferenceFailure(http.statusCode == 404 ? "No matching record was found." : "The source is unavailable. Try again later.") }
-        guard headOnly || response.expectedContentLength <= limit else { throw ReferenceFailure(accept == "application/pdf" ? "Choose a PDF smaller than 25 MB." : "The metadata response is too large.") }
+        guard http.statusCode == 200 else { throw ReferenceFailure(http.statusCode == 404 ? "No matching record was found." : "The source is unavailable. Try again later.", retryable: http.statusCode >= 500) }
+        guard headOnly || response.expectedContentLength <= limit else { throw ReferenceFailure(accept == "application/pdf" ? "Choose a PDF smaller than 50 MB." : "The metadata response is too large.") }
         if accept == "application/pdf", !["application/pdf", "application/octet-stream"].contains(response.mimeType?.lowercased() ?? "") { throw ReferenceFailure("The source did not return a PDF.") }
         if headOnly && response.mimeType?.lowercased() != "text/html" { return (Data(), response.url ?? url) }
         var bytes = Data()

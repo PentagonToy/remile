@@ -13,7 +13,7 @@ enum ReferenceKind: String, CaseIterable {
         case .newspaper: return "newspaper"
         case .webpage: return "globe"
         case .conference: return "doc" // Fallback when the custom podium asset is unavailable.
-        case .report: return "doc.richtext"
+        case .report: return "doc.text"
         case .preprint: return "doc.plaintext"
         case .note: return "scribble.variable"
         case .other: return "doc"
@@ -93,7 +93,8 @@ struct ReferenceMetadataRow: Identifiable, Equatable {
 enum ReferenceMetadata {
     static func rows(_ record: ReferenceRecord) -> [ReferenceMetadataRow] {
         let names: [(String, String)] = [("title", "Title"), ("author", "Author"), ("year", "Year"), ("date", "Date"), ("journal", "Publication"), ("booktitle", "Book / proceedings"), ("editor", "Editor"), ("publisher", "Publisher"), ("institution", "Institution"), ("organization", "Organisation"), ("volume", "Volume"), ("number", "Issue"), ("edition", "Edition"), ("series", "Series"), ("chapter", "Chapter"), ("pages", "Pages"), ("address", "Place"), ("location", "Location"), ("language", "Language"), ("shorttitle", "Short title"), ("doi", "DOI"), ("isbn", "ISBN"), ("issn", "ISSN"), ("pmid", "PMID"), ("pmcid", "PMCID"), ("eprint", "Archive ID"), ("archiveprefix", "Archive"), ("license", "Licence"), ("url", "URL"), ("urldate", "Accessed"), ("keywords", "Keywords"), ("note", "Notes")]
-        var result = [ReferenceMetadataRow(id: "key", label: "Citation key", value: record.citationKey), ReferenceMetadataRow(id: "kind", label: "Type", value: ReferenceKind.classify(record) == .other ? record.type : ReferenceKind.classify(record).label)]
+        let key = record.citationKeyPending == true ? "Metadata needed" : record.citationKey
+        var result = [ReferenceMetadataRow(id: "key", label: "Citation key", value: key), ReferenceMetadataRow(id: "kind", label: "Type", value: ReferenceKind.classify(record) == .other ? record.type : ReferenceKind.classify(record).label)]
         for (key, label) in names {
             if let value = record.fields[key], !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { result.append(ReferenceMetadataRow(id: key, label: label, value: ReferenceText.field(key, value))) }
         }

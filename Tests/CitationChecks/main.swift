@@ -112,6 +112,9 @@ Task { @MainActor in
         let pdfContext = CGContext(consumer: CGDataConsumer(data: pdfBytes)!, mediaBox: &pageBox, nil)!
         pdfContext.beginPDFPage(nil); pdfContext.textPosition = CGPoint(x: 40, y: 420)
         CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: "Synthetic source evidence.", attributes: [.font: NSFont.systemFont(ofSize: 14)])), pdfContext)
+        pdfContext.endPDFPage()
+        pdfContext.beginPDFPage(nil); pdfContext.textPosition = CGPoint(x: 40, y: 420)
+        CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: "Second synthetic page.", attributes: [.font: NSFont.systemFont(ofSize: 14)])), pdfContext)
         pdfContext.endPDFPage(); pdfContext.closePDF()
         let pdfURL = root.appendingPathComponent("source.pdf")
         try (pdfBytes as Data).write(to: pdfURL)
@@ -147,6 +150,26 @@ Task { @MainActor in
         precondition(detachedPreview.window == nil && detachedPreview.document == nil, "Closing the source preview clears its PDF")
         precondition(detachedPreview.currentSelection == nil && (detachedPreview.highlightedSelections ?? []).isEmpty,
                      "Closing the source preview clears its selections")
+        let positionReader = ReferencePDFReader(), paperID = UUID()
+        var positionHost: NSHostingView<ReferencePDFPreview>? = NSHostingView(rootView: ReferencePDFPreview(data: pdfBytes as Data, reader: positionReader, positionID: paperID))
+        window.contentView = positionHost; positionHost?.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(150))
+        positionReader.go(2)
+        precondition(positionReader.page == 2, "The preview can move to the second page")
+        window.contentView = NSView(); positionHost = nil
+        for _ in 0..<20 where positionReader.savedPage != 2 { try await Task.sleep(for: .milliseconds(25)) }
+        precondition(positionReader.savedPage == 2, "Unmounting saves the selected paper's current page")
+        positionHost = NSHostingView(rootView: ReferencePDFPreview(data: pdfBytes as Data, reader: positionReader, positionID: paperID))
+        window.contentView = positionHost; positionHost?.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(150))
+        precondition(positionReader.page == 2, "Remounting the same paper restores its page")
+        window.contentView = NSView(); positionHost = nil
+        try await Task.sleep(for: .milliseconds(100))
+        positionHost = NSHostingView(rootView: ReferencePDFPreview(data: pdfBytes as Data, reader: positionReader, positionID: UUID()))
+        window.contentView = positionHost; positionHost?.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(150))
+        precondition(positionReader.page == 1, "A different paper starts at its first page")
+        window.contentView = NSView(); positionHost = nil
         let searchState = SearchPreviewFixtureState()
         let searchHit = LibraryHit(path: pdfURL.path, folderID: UUID().uuidString, page: 1, excerpt: "Synthetic source evidence.", score: 1)
         var searchHost: NSHostingView<SearchPreviewFixture>? = NSHostingView(rootView: SearchPreviewFixture(state: searchState, hit: searchHit))

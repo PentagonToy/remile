@@ -263,7 +263,7 @@ struct OverleafSignIn: View {
             if session.showingBrowser && !session.checking && session.issue == nil && session.storageWarning == nil {
                 HStack { Button("Use email and password") { draft.password = ""; session.useEmail() }; Spacer(); Text("Continue securely on Overleaf.").font(RemileType.small).foregroundStyle(.secondary) }.padding(16)
             }
-        }.frame(width: session.showingBrowser ? 740 : 460, height: session.showingBrowser ? 640 : 340)
+        }.remileDialogSize(session.showingBrowser ? .browser : .form, height: session.showingBrowser ? 640 : 340)
             .background(RemileStyle.background).foregroundStyle(RemileStyle.ink).tint(RemileStyle.accent).font(RemileType.caption)
             .onChange(of: session.signedIn) {
                 if session.signedIn {

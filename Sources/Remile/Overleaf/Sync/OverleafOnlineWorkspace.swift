@@ -23,7 +23,10 @@ enum OverleafLiveSyncPreference {
     @Published private(set) var connected = false
     @Published private(set) var reconnecting = false
     @Published private(set) var syncingFiles = false
-    @Published private(set) var hasLocalFileChanges = false
+    @Published private(set) var localFileChangePaths: [String] = []
+    @Published private(set) var hasQueuedFileChanges = false
+    @Published private(set) var reviewableAttachmentPaths: [String] = []
+    var hasLocalFileChanges: Bool { !localFileChangePaths.isEmpty }
     @Published private(set) var heldSourcePaths: [String] = []
     @Published private(set) var reviewing = false
     nonisolated private static let defaultCollaborationInterval: TimeInterval = 8
@@ -55,6 +58,7 @@ enum OverleafLiveSyncPreference {
     private var scheduledWake: Date?
     private var visible = true
     @Published private(set) var loadingLocalCopy = true
+    private var initialPreviewPending = false
     private var departure: Task<Void, Never>?
     private var modeChange: Task<Void, Never>?
     private var requestedLiveSync: Bool?
@@ -126,6 +130,54 @@ enum OverleafLiveSyncPreference {
         connectVisible(project: project, library: library, connection: connection)
         nextCheck = .distantPast
     }
+    func reviewAttachment(_ path: String) async throws -> OverleafFileChanges.Review {
+        guard let cloudSync else { throw OverleafSourceFiles.Failure.stale }
+        return try await cloudSync.reviewAttachment(path)
+    }
+
+    private var applyingAttachmentReview = false
+
+    func resolveAttachments(_ decisions: [OverleafFileChanges.Resolution]) async -> OverleafFileChanges.ResolutionResult {
+        typealias Result = OverleafFileChanges.ResolutionResult
+        guard let cloudSync, connected, !applyingAttachmentReview else {
+            return Result(error: "Overleaf is busy or disconnected. Try again.")
+        }
+        let paths = decisions.map(\.path)
+        guard !paths.isEmpty, Set(paths).count == paths.count,
+              paths.allSatisfy(OverleafSourceFiles.validPath) else {
+            return Result(error: "Choose each file once.")
+        }
+        let reviewable = Set(reviewableAttachmentPaths)
+        if let missing = paths.first(where: { !reviewable.contains($0) }) {
+            return Result(failedPath: missing, error: "This file is no longer waiting for review.")
+        }
+        applyingAttachmentReview = true
+        var result = Result()
+        defer {
+            applyingAttachmentReview = false
+            if !result.applied.isEmpty { wake() }
+        }
+        for decision in decisions {
+            do {
+                try Task.checkCancellation()
+                try await cloudSync.resolveAttachment(decision)
+                result.applied.append(decision.path)
+            } catch {
+                result.failedPath = decision.path
+                result.error = error.localizedDescription
+                break
+            }
+        }
+        if decisions.contains(where: { $0.keep == .local && result.applied.contains($0.path) }) {
+            await cloudSync.publishLocalFileChanges()
+        }
+        return result
+    }
+
+    func noteRecoveredFiles(at directory: URL?) {
+        if enabled, let directory { recoveredDraftsDirectory = directory }
+    }
+
     func edited() {
         cloudSync?.edited()
         guard pendingDocumentCount > 0 else { return }
@@ -210,7 +262,7 @@ enum OverleafLiveSyncPreference {
             guard enabled, !Task.isCancelled else { return }
             usesLiveSync = self.requestedLiveSync ?? requestedLiveSync
             connecting = false; reconnecting = false; syncingFiles = false
-            hasLocalFileChanges = false; heldSourcePaths = []
+            localFileChangePaths = []; reviewableAttachmentPaths = []; hasQueuedFileChanges = false; heldSourcePaths = []
             failures = 0; lastAttempt = .distantPast; serverRetryAt = .distantPast
             gitConnectionIssue = nil
             pauseReason = "Saved locally"
@@ -226,6 +278,7 @@ enum OverleafLiveSyncPreference {
     private func requireLocalCopy() {
         generation = UUID()
         loadingLocalCopy = true
+        initialPreviewPending = false
         allowsInitialPush = false
         connected = false
         lastConfirmedAt = nil
@@ -236,6 +289,7 @@ enum OverleafLiveSyncPreference {
     }
     func foregrounded() {
         guard visible, enabled else { return }
+        compileInitialPreviewIfNeeded()
         if connecting { startTicker(); return }
         if failures == 0 {
             let now = Date()
@@ -243,6 +297,14 @@ enum OverleafLiveSyncPreference {
         }
         wake()
     }
+
+    private func compileInitialPreviewIfNeeded() {
+        guard initialPreviewPending, visible, enabled, !loadingLocalCopy,
+              let project, !project.overleafEditingLocked else { return }
+        initialPreviewPending = false
+        if project.pdf == nil && !project.compiling { project.compile() }
+    }
+
     static func foregroundDeadline(now: Date, attempt: Date) -> Date {
         max(now, attempt.addingTimeInterval(15))
     }
@@ -368,7 +430,10 @@ enum OverleafLiveSyncPreference {
             }
         }
         defer {
-            if wasLoading, project.pdf == nil, visible { project.compile() }
+            if wasLoading {
+                initialPreviewPending = true
+                compileInitialPreviewIfNeeded()
+            }
         }
         // Local saving uses the same sleeper, independently of remote cadence.
         // Never change disk files while a Git snapshot is being prepared.
@@ -380,7 +445,10 @@ enum OverleafLiveSyncPreference {
         if usesLiveSync {
             guard visible, !departing, !library.offlineMode, !NetworkAccess.offline, library.hasNetwork else { return }
             if cloudSync == nil { configureCloudSync(project: project, library: library, connection: connection) }
-            if connected, !syncingFiles { await cloudSync?.checkLocalAttachments() }
+            if connected, !syncingFiles {
+                await cloudSync?.checkLocalAttachments()
+                await cloudSync?.publishLocalFileChanges()
+            }
             else if !reconnecting { await cloudSync?.start() }
             return
         }
@@ -510,10 +578,13 @@ enum OverleafLiveSyncPreference {
             if connecting != cloudSync.connecting { connecting = cloudSync.connecting }
             if reconnecting != cloudSync.reconnecting { reconnecting = cloudSync.reconnecting }
             if syncingFiles != cloudSync.syncingFiles { syncingFiles = cloudSync.syncingFiles }
-            if hasLocalFileChanges != cloudSync.hasLocalFileChanges { hasLocalFileChanges = cloudSync.hasLocalFileChanges }
+            if reviewableAttachmentPaths != cloudSync.reviewableAttachmentPaths { reviewableAttachmentPaths = cloudSync.reviewableAttachmentPaths }
+            if localFileChangePaths != cloudSync.localFileChangePaths { localFileChangePaths = cloudSync.localFileChangePaths }
+            if hasQueuedFileChanges != cloudSync.hasQueuedFileChanges { hasQueuedFileChanges = cloudSync.hasQueuedFileChanges }
             if heldSourcePaths != cloudSync.heldSourcePaths { heldSourcePaths = cloudSync.heldSourcePaths }
             if connected, cloudSync.hasAttachmentsToCheck { startTicker() }
-            if issue != cloudSync.issue { issue = cloudSync.issue }
+            let syncIssue = cloudSync.issue ?? cloudSync.fileChangeIssue
+            if issue != syncIssue { issue = syncIssue }
             if pauseReason != "Live sync paused" { pauseReason = "Live sync paused" }
             if let recovered = cloudSync.recoveredDraftsDirectory, recoveredDraftsDirectory != recovered {
                 recoveredDraftsDirectory = recovered
@@ -592,7 +663,7 @@ enum OverleafLiveSyncPreference {
         cloudSync = nil
         await live?.stop()
         connected = false; connecting = false; reconnecting = false; syncingFiles = false; issue = nil
-        hasLocalFileChanges = false; heldSourcePaths = []
+        localFileChangePaths = []; reviewableAttachmentPaths = []; hasQueuedFileChanges = false; heldSourcePaths = []
     }
     func suspend() async {
         await cloudSync?.stop()

@@ -130,64 +130,526 @@
       "bundle": "Brand/equation-sigma.svg"
     },
     {
-      "source": "symbols/actions/pencil-sparkles.svg",
-      "bundle": "Brand/pencil-sparkles.svg"
-    },
-    {
-      "source": "symbols/actions/shelter-rocket.svg",
-      "bundle": "Brand/shelter-rocket.svg"
-    },
-    {
       "source": "symbols/actions/vault-stone.svg",
       "bundle": "Brand/vault-stone.svg"
-    },
-    {
-      "source": "symbols/documents/file-doc.svg",
-      "bundle": "Brand/file-doc.svg"
-    },
-    {
-      "source": "symbols/documents/file-md.svg",
-      "bundle": "Brand/file-md.svg"
-    },
-    {
-      "source": "symbols/documents/file-pdf.svg",
-      "bundle": "Brand/file-pdf.svg"
-    },
-    {
-      "source": "symbols/documents/file-tex.svg",
-      "bundle": "Brand/file-tex.svg"
     },
     {
       "source": "symbols/providers/chatgpt.svg",
       "bundle": "Brand/chatgpt.svg"
     },
     {
-      "source": "symbols/providers/copilot-bot.svg",
-      "bundle": "Brand/copilot-bot.svg"
-    },
-    {
-      "source": "symbols/reference/reference-article.svg",
-      "bundle": "Brand/reference-article.svg"
-    },
-    {
-      "source": "symbols/reference/reference-book.svg",
-      "bundle": "Brand/reference-book.svg"
-    },
-    {
       "source": "symbols/reference/reference-conference.svg",
       "bundle": "Brand/reference-conference.svg"
+    }
+  ],
+  "customAssets": [
+    {
+      "source": "design/icons/sidebar-left.svg",
+      "bundle": "RemileIcons/sidebar-left.svg"
     },
     {
-      "source": "symbols/reference/reference-newspaper.svg",
-      "bundle": "Brand/reference-newspaper.svg"
+      "source": "design/icons/sidebar-right.svg",
+      "bundle": "RemileIcons/sidebar-right.svg"
     },
     {
-      "source": "symbols/reference/reference-other.svg",
-      "bundle": "Brand/reference-other.svg"
+      "source": "design/icons/undo.svg",
+      "bundle": "RemileIcons/undo.svg"
     },
     {
-      "source": "symbols/reference/reference-webpage.svg",
-      "bundle": "Brand/reference-webpage.svg"
+      "source": "design/icons/redo.svg",
+      "bundle": "RemileIcons/redo.svg"
+    },
+    {
+      "source": "design/icons/search.svg",
+      "bundle": "RemileIcons/search.svg"
+    },
+    {
+      "source": "design/icons/close.svg",
+      "bundle": "RemileIcons/close.svg"
+    },
+    {
+      "source": "design/icons/add.svg",
+      "bundle": "RemileIcons/add.svg"
+    },
+    {
+      "source": "design/icons/remove.svg",
+      "bundle": "RemileIcons/remove.svg"
+    },
+    {
+      "source": "design/icons/folder.svg",
+      "bundle": "RemileIcons/folder.svg"
+    },
+    {
+      "source": "design/icons/document.svg",
+      "bundle": "RemileIcons/document.svg"
+    },
+    {
+      "source": "design/icons/trash.svg",
+      "bundle": "RemileIcons/trash.svg"
+    },
+    {
+      "source": "design/icons/link.svg",
+      "bundle": "RemileIcons/link.svg"
+    },
+    {
+      "source": "design/icons/more.svg",
+      "bundle": "RemileIcons/more.svg"
+    },
+    {
+      "source": "design/icons/refresh.svg",
+      "bundle": "RemileIcons/refresh.svg"
+    },
+    {
+      "source": "design/icons/home.svg",
+      "bundle": "RemileIcons/home.svg"
+    },
+    {
+      "source": "design/icons/surf.svg",
+      "bundle": "RemileIcons/surf.svg"
+    },
+    {
+      "source": "design/icons/reference.svg",
+      "bundle": "RemileIcons/reference.svg"
+    },
+    {
+      "source": "design/icons/remarkable-scribble.svg",
+      "bundle": "RemileIcons/remarkable-scribble.svg"
+    },
+    {
+      "source": "design/icons/overleaf.svg",
+      "bundle": "RemileIcons/overleaf.svg"
+    },
+    {
+      "source": "design/icons/extensions.svg",
+      "bundle": "RemileIcons/extensions.svg"
+    },
+    {
+      "source": "design/icons/shelter.svg",
+      "bundle": "RemileIcons/shelter.svg"
+    },
+    {
+      "source": "design/icons/file-pdf.svg",
+      "bundle": "RemileIcons/file-pdf.svg"
+    },
+    {
+      "source": "design/icons/file-markdown.svg",
+      "bundle": "RemileIcons/file-markdown.svg"
+    },
+    {
+      "source": "design/icons/file-latex.svg",
+      "bundle": "RemileIcons/file-latex.svg"
+    },
+    {
+      "source": "design/icons/project-latex.svg",
+      "bundle": "RemileIcons/project-latex.svg"
+    },
+    {
+      "source": "design/icons/file-word.svg",
+      "bundle": "RemileIcons/file-word.svg"
+    },
+    {
+      "source": "design/icons/pdf-convert.svg",
+      "bundle": "RemileIcons/pdf-convert.svg"
+    },
+    {
+      "source": "design/icons/pdf-compress.svg",
+      "bundle": "RemileIcons/pdf-compress.svg"
+    },
+    {
+      "source": "design/icons/files-combine.svg",
+      "bundle": "RemileIcons/files-combine.svg"
+    },
+    {
+      "source": "design/icons/copilot.svg",
+      "bundle": "RemileIcons/copilot.svg"
+    },
+    {
+      "source": "design/icons/zotero.svg",
+      "bundle": "RemileIcons/zotero.svg"
+    },
+    {
+      "source": "design/icons/comment.svg",
+      "bundle": "RemileIcons/comment.svg"
+    },
+    {
+      "source": "design/icons/edit.svg",
+      "bundle": "RemileIcons/edit.svg"
+    },
+    {
+      "source": "design/icons/copy.svg",
+      "bundle": "RemileIcons/copy.svg"
+    },
+    {
+      "source": "design/icons/external.svg",
+      "bundle": "RemileIcons/external.svg"
+    },
+    {
+      "source": "design/icons/source-background.svg",
+      "bundle": "RemileIcons/source-background.svg"
+    },
+    {
+      "source": "design/icons/theme-light.svg",
+      "bundle": "RemileIcons/theme-light.svg"
+    },
+    {
+      "source": "design/icons/theme-dark.svg",
+      "bundle": "RemileIcons/theme-dark.svg"
+    },
+    {
+      "source": "design/icons/settings.svg",
+      "bundle": "RemileIcons/settings.svg"
+    },
+    {
+      "source": "design/icons/filter.svg",
+      "bundle": "RemileIcons/filter.svg"
+    },
+    {
+      "source": "design/icons/filter-active.svg",
+      "bundle": "RemileIcons/filter-active.svg"
+    },
+    {
+      "source": "design/icons/previous.svg",
+      "bundle": "RemileIcons/previous.svg"
+    },
+    {
+      "source": "design/icons/next.svg",
+      "bundle": "RemileIcons/next.svg"
+    },
+    {
+      "source": "design/icons/back.svg",
+      "bundle": "RemileIcons/back.svg"
+    },
+    {
+      "source": "design/icons/forward.svg",
+      "bundle": "RemileIcons/forward.svg"
+    },
+    {
+      "source": "design/icons/chevron-up.svg",
+      "bundle": "RemileIcons/chevron-up.svg"
+    },
+    {
+      "source": "design/icons/chevron-down.svg",
+      "bundle": "RemileIcons/chevron-down.svg"
+    },
+    {
+      "source": "design/icons/check.svg",
+      "bundle": "RemileIcons/check.svg"
+    },
+    {
+      "source": "design/icons/save.svg",
+      "bundle": "RemileIcons/save.svg"
+    },
+    {
+      "source": "design/icons/export.svg",
+      "bundle": "RemileIcons/export.svg"
+    },
+    {
+      "source": "design/icons/stop.svg",
+      "bundle": "RemileIcons/stop.svg"
+    },
+    {
+      "source": "design/icons/align-left.svg",
+      "bundle": "RemileIcons/align-left.svg"
+    },
+    {
+      "source": "design/icons/align-centre.svg",
+      "bundle": "RemileIcons/align-centre.svg"
+    },
+    {
+      "source": "design/icons/align-right.svg",
+      "bundle": "RemileIcons/align-right.svg"
+    },
+    {
+      "source": "design/icons/align-justify.svg",
+      "bundle": "RemileIcons/align-justify.svg"
+    },
+    {
+      "source": "design/icons/rectangle.svg",
+      "bundle": "RemileIcons/rectangle.svg"
+    },
+    {
+      "source": "design/icons/two-columns.svg",
+      "bundle": "RemileIcons/two-columns.svg"
+    },
+    {
+      "source": "design/icons/image.svg",
+      "bundle": "RemileIcons/image.svg"
+    },
+    {
+      "source": "design/icons/table.svg",
+      "bundle": "RemileIcons/table.svg"
+    },
+    {
+      "source": "design/icons/shapes.svg",
+      "bundle": "RemileIcons/shapes.svg"
+    },
+    {
+      "source": "design/icons/status-success.svg",
+      "bundle": "RemileIcons/status-success.svg"
+    },
+    {
+      "source": "design/icons/status-error.svg",
+      "bundle": "RemileIcons/status-error.svg"
+    },
+    {
+      "source": "design/icons/status-warning.svg",
+      "bundle": "RemileIcons/status-warning.svg"
+    },
+    {
+      "source": "design/icons/status-info.svg",
+      "bundle": "RemileIcons/status-info.svg"
+    },
+    {
+      "source": "design/icons/file-add.svg",
+      "bundle": "RemileIcons/file-add.svg"
+    },
+    {
+      "source": "design/icons/file-search.svg",
+      "bundle": "RemileIcons/file-search.svg"
+    },
+    {
+      "source": "design/icons/folder-add.svg",
+      "bundle": "RemileIcons/folder-add.svg"
+    },
+    {
+      "source": "design/icons/attachment.svg",
+      "bundle": "RemileIcons/attachment.svg"
+    },
+    {
+      "source": "design/icons/book.svg",
+      "bundle": "RemileIcons/book.svg"
+    },
+    {
+      "source": "design/icons/checkbox.svg",
+      "bundle": "RemileIcons/checkbox.svg"
+    },
+    {
+      "source": "design/icons/checkbox-selected.svg",
+      "bundle": "RemileIcons/checkbox-selected.svg"
+    },
+    {
+      "source": "design/icons/checkbox-mixed.svg",
+      "bundle": "RemileIcons/checkbox-mixed.svg"
+    },
+    {
+      "source": "design/icons/tag.svg",
+      "bundle": "RemileIcons/tag.svg"
+    },
+    {
+      "source": "design/icons/view-grid.svg",
+      "bundle": "RemileIcons/view-grid.svg"
+    },
+    {
+      "source": "design/icons/view-list.svg",
+      "bundle": "RemileIcons/view-list.svg"
+    },
+    {
+      "source": "design/icons/cloud-sync.svg",
+      "bundle": "RemileIcons/cloud-sync.svg"
+    },
+    {
+      "source": "design/icons/cloud-synced.svg",
+      "bundle": "RemileIcons/cloud-synced.svg"
+    },
+    {
+      "source": "design/icons/cloud-attention.svg",
+      "bundle": "RemileIcons/cloud-attention.svg"
+    },
+    {
+      "source": "design/icons/cloud-offline.svg",
+      "bundle": "RemileIcons/cloud-offline.svg"
+    },
+    {
+      "source": "design/icons/webpage.svg",
+      "bundle": "RemileIcons/webpage.svg"
+    },
+    {
+      "source": "design/icons/thesis.svg",
+      "bundle": "RemileIcons/thesis.svg"
+    },
+    {
+      "source": "design/icons/newspaper.svg",
+      "bundle": "RemileIcons/newspaper.svg"
+    },
+    {
+      "source": "design/icons/collection.svg",
+      "bundle": "RemileIcons/collection.svg"
+    },
+    {
+      "source": "design/icons/code-braces.svg",
+      "bundle": "RemileIcons/code-braces.svg"
+    },
+    {
+      "source": "design/icons/replace.svg",
+      "bundle": "RemileIcons/replace.svg"
+    },
+    {
+      "source": "design/icons/sort.svg",
+      "bundle": "RemileIcons/sort.svg"
+    },
+    {
+      "source": "design/icons/pencil.svg",
+      "bundle": "RemileIcons/pencil.svg"
+    },
+    {
+      "source": "design/icons/library.svg",
+      "bundle": "RemileIcons/library.svg"
+    },
+    {
+      "source": "design/icons/handwritten-note.svg",
+      "bundle": "RemileIcons/handwritten-note.svg"
+    },
+    {
+      "source": "design/icons/assist.svg",
+      "bundle": "RemileIcons/assist.svg"
+    },
+    {
+      "source": "design/icons/evidence.svg",
+      "bundle": "RemileIcons/evidence.svg"
+    },
+    {
+      "source": "design/icons/highlighter.svg",
+      "bundle": "RemileIcons/highlighter.svg"
+    },
+    {
+      "source": "design/icons/rotate-left.svg",
+      "bundle": "RemileIcons/rotate-left.svg"
+    },
+    {
+      "source": "design/icons/rotate-right.svg",
+      "bundle": "RemileIcons/rotate-right.svg"
+    },
+    {
+      "source": "design/icons/lock-closed.svg",
+      "bundle": "RemileIcons/lock-closed.svg"
+    },
+    {
+      "source": "design/icons/lock-open.svg",
+      "bundle": "RemileIcons/lock-open.svg"
+    },
+    {
+      "source": "design/icons/duplicate.svg",
+      "bundle": "RemileIcons/duplicate.svg"
+    },
+    {
+      "source": "design/icons/outline.svg",
+      "bundle": "RemileIcons/outline.svg"
+    },
+    {
+      "source": "design/icons/adjustments.svg",
+      "bundle": "RemileIcons/adjustments.svg"
+    },
+    {
+      "source": "design/icons/help-circle.svg",
+      "bundle": "RemileIcons/help-circle.svg"
+    },
+    {
+      "source": "design/icons/clear-circle.svg",
+      "bundle": "RemileIcons/clear-circle.svg"
+    },
+    {
+      "source": "design/icons/passage-quote.svg",
+      "bundle": "RemileIcons/passage-quote.svg"
+    },
+    {
+      "source": "design/icons/quote-comment.svg",
+      "bundle": "RemileIcons/quote-comment.svg"
+    },
+    {
+      "source": "design/icons/pencil-tip.svg",
+      "bundle": "RemileIcons/pencil-tip.svg"
+    },
+    {
+      "source": "design/icons/expand.svg",
+      "bundle": "RemileIcons/expand.svg"
+    },
+    {
+      "source": "design/icons/minus-circle.svg",
+      "bundle": "RemileIcons/minus-circle.svg"
+    },
+    {
+      "source": "design/icons/error-octagon.svg",
+      "bundle": "RemileIcons/error-octagon.svg"
+    },
+    {
+      "source": "design/icons/target.svg",
+      "bundle": "RemileIcons/target.svg"
+    },
+    {
+      "source": "design/icons/key.svg",
+      "bundle": "RemileIcons/key.svg"
+    },
+    {
+      "source": "design/icons/circle-outline.svg",
+      "bundle": "RemileIcons/circle-outline.svg"
+    },
+    {
+      "source": "design/icons/circle-solid.svg",
+      "bundle": "RemileIcons/circle-solid.svg"
+    },
+    {
+      "source": "design/icons/circle-selected.svg",
+      "bundle": "RemileIcons/circle-selected.svg"
+    },
+    {
+      "source": "design/icons/bold.svg",
+      "bundle": "RemileIcons/bold.svg"
+    },
+    {
+      "source": "design/icons/italic.svg",
+      "bundle": "RemileIcons/italic.svg"
+    },
+    {
+      "source": "design/icons/arrow-up.svg",
+      "bundle": "RemileIcons/arrow-up.svg"
+    },
+    {
+      "source": "design/icons/format-text.svg",
+      "bundle": "RemileIcons/format-text.svg"
+    },
+    {
+      "source": "design/icons/scan-text.svg",
+      "bundle": "RemileIcons/scan-text.svg"
+    },
+    {
+      "source": "design/icons/proofread.svg",
+      "bundle": "RemileIcons/proofread.svg"
+    },
+    {
+      "source": "design/icons/portable-tablet.svg",
+      "bundle": "RemileIcons/portable-tablet.svg"
+    },
+    {
+      "source": "design/icons/portable-computer.svg",
+      "bundle": "RemileIcons/portable-computer.svg"
+    },
+    {
+      "source": "design/icons/cloud-download.svg",
+      "bundle": "RemileIcons/cloud-download.svg"
+    },
+    {
+      "source": "design/icons/cloud-solid.svg",
+      "bundle": "RemileIcons/cloud-solid.svg"
+    },
+    {
+      "source": "design/icons/drive-minus.svg",
+      "bundle": "RemileIcons/drive-minus.svg"
+    },
+    {
+      "source": "design/icons/play-solid.svg",
+      "bundle": "RemileIcons/play-solid.svg"
+    },
+    {
+      "source": "design/icons/terminal.svg",
+      "bundle": "RemileIcons/terminal.svg"
+    },
+    {
+      "source": "design/icons/text-cursor.svg",
+      "bundle": "RemileIcons/text-cursor.svg"
+    },
+    {
+      "source": "design/icons/comment-active.svg",
+      "bundle": "RemileIcons/comment-active.svg"
     }
   ],
   "templates": [

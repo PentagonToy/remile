@@ -1,8 +1,144 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import Remile
 
 final class TeXProjectInputTests: XCTestCase {
+    func testReturnDoesNotContinueAListItemInsideMaths() throws {
+        for line in [#"    \item an objective"#, #"    \item "#] {
+            let source = "\\begin{align}\n" + line
+            let change = try XCTUnwrap(EditorSourceEditing.newline(source, selection: NSRange(location: source.utf16.count, length: 0)))
+            XCTAssertEqual(change.text, "\n    ")
+            XCTAssertEqual(change.range.length, 0)
+        }
+        let list = "\\begin{itemize}\n    \\item an objective"
+        let change = try XCTUnwrap(EditorSourceEditing.newline(list, selection: NSRange(location: list.utf16.count, length: 0)))
+        XCTAssertEqual(change.text, "\n    \\item ")
+    }
+
+    func testEditorDefaultFontSizesPreserveSavedPreferences() throws {
+        let suite = "remile.test.tex-font." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertEqual(PortableSettings.snapshot(defaults).preferences["latex.fontSize"], .number(14))
+        XCTAssertEqual(PortableSettings.snapshot(defaults).preferences["markdown.fontSize"], .number(16))
+        defaults.set(17, forKey: "latex.fontSize")
+        defaults.set(18, forKey: "markdown.fontSize")
+        XCTAssertEqual(PortableSettings.snapshot(defaults).preferences["latex.fontSize"], .number(17))
+        XCTAssertEqual(PortableSettings.snapshot(defaults).preferences["markdown.fontSize"], .number(18))
+    }
+
+    @MainActor func testSoftWrapIndentCountsTabsAndCapsNarrowLines() throws {
+        let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 120, height: 240))
+        view.font = .monospacedSystemFont(ofSize: 14, weight: .regular)
+        let source = "\tTabbed\n    Spaces\n" + String(repeating: " ", count: 40) + "Deep\nPlain"
+        view.string = source
+        EditorSoftWrapIndentation.apply(to: view)
+        let storage = try XCTUnwrap(view.textStorage)
+        let text = source as NSString
+        func indent(_ marker: String) throws -> CGFloat {
+            let index = text.range(of: marker).location
+            return try XCTUnwrap(storage.attribute(.paragraphStyle, at: index, effectiveRange: nil) as? NSParagraphStyle).headIndent
+        }
+        XCTAssertEqual(try indent("Tabbed"), try indent("Spaces"), accuracy: 0.5)
+        let container = try XCTUnwrap(view.textContainer)
+        XCTAssertLessThanOrEqual(try indent("Deep"), (container.size.width - 2 * container.lineFragmentPadding) * 0.9 + 0.5)
+        XCTAssertEqual(try indent("Plain"), 0, accuracy: 0.1)
+        XCTAssertEqual(view.string, source)
+    }
+
+    @MainActor func testCaptureSourceFontSizesWhenRequested() async throws {
+        guard let folder = ProcessInfo.processInfo.environment["REMILE_FONT_CAPTURE"] else { throw XCTSkip("Set REMILE_FONT_CAPTURE to capture editor text sizes.") }
+        _ = NSApplication.shared
+        let source = "The main objectives of this work are to\n\\begin{itemize}\n    \\item Examine the model using data from several configurations and compare the resulting predictions.\n    \\item Investigate the influence of operating conditions while keeping the training samples constant.\n\\end{itemize}"
+        for size in [14, 16, 17] {
+            let editor = MarkdownEditorController()
+            editor.texTheme = .remile
+            let scroll = editor.makeView()
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 360),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = scroll
+            editor.update(source, size: CGFloat(size), serif: false, document: "font-comparison.tex")
+            let view = try XCTUnwrap(editor.textView)
+            try await Task.sleep(for: .milliseconds(50))
+            window.orderFront(nil)
+            scroll.layoutSubtreeIfNeeded()
+            let rect = view.visibleRect
+            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: rect))
+            view.cacheDisplay(in: rect, to: bitmap)
+            let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+            try png.write(to: URL(fileURLWithPath: folder).appendingPathComponent("source-font-\(size).png"))
+            editor.suspend()
+            window.close()
+        }
+    }
+
+    @MainActor func testSoftWrappedTeXLinesKeepSourceIndentWithoutEditingText() async throws {
+        _ = NSApplication.shared
+        let editor = MarkdownEditorController()
+        editor.texTheme = .remile
+        let scroll = editor.makeView()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 300),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = scroll
+        defer { editor.suspend(); window.close() }
+        let source = "\\begin{itemize}\n    \\item " + String(repeating: "long objective text ", count: 8) + "\n\\end{itemize}"
+        editor.update(source, size: 14, serif: false, document: "list.tex")
+        let view = try XCTUnwrap(editor.textView)
+        let text = source as NSString
+        let item = text.range(of: #"\item"#).location
+        let storage = try XCTUnwrap(view.textStorage)
+        let selection = NSRange(location: item + 10, length: 0)
+        view.setSelectedRange(selection)
+        for _ in 0..<100 {
+            let style = storage.attribute(.paragraphStyle, at: item, effectiveRange: nil) as? NSParagraphStyle
+            if (style?.headIndent ?? 0) > 0 { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let style = try XCTUnwrap(storage.attribute(.paragraphStyle, at: item, effectiveRange: nil) as? NSParagraphStyle)
+        let space = (" " as NSString).size(withAttributes: [.font: try XCTUnwrap(view.font)]).width
+        XCTAssertEqual(style.firstLineHeadIndent, 0, accuracy: 0.1)
+        XCTAssertEqual(style.headIndent, 4 * space, accuracy: 0.5)
+        let end = text.range(of: #"\end{itemize}"#).location
+        let endStyle = try XCTUnwrap(storage.attribute(.paragraphStyle, at: end, effectiveRange: nil) as? NSParagraphStyle)
+        XCTAssertEqual(endStyle.headIndent, 0, accuracy: 0.1)
+        XCTAssertEqual(view.string, source)
+        XCTAssertEqual(view.selectedRange(), selection)
+        XCTAssertFalse(view.undoManager?.canUndo ?? false)
+        if let folder = ProcessInfo.processInfo.environment["REMILE_SOFTWRAP_CAPTURE"] {
+            window.orderFront(nil)
+            scroll.layoutSubtreeIfNeeded()
+            let rect = view.visibleRect
+            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: rect))
+            view.cacheDisplay(in: rect, to: bitmap)
+            let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+            try png.write(to: URL(fileURLWithPath: folder).appendingPathComponent("softwrap-14.png"))
+        }
+        XCTAssertTrue(window.makeFirstResponder(view))
+        view.setSelectedRange(NSRange(location: item - 4, length: 0))
+        view.insertText("    ", replacementRange: view.selectedRange())
+        for _ in 0..<100 {
+            let current = storage.attribute(.paragraphStyle, at: item + 4, effectiveRange: nil) as? NSParagraphStyle
+            if abs((current?.headIndent ?? 0) - 8 * space) < 0.5 { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let updated = try XCTUnwrap(storage.attribute(.paragraphStyle, at: item + 4, effectiveRange: nil) as? NSParagraphStyle)
+        XCTAssertEqual(updated.headIndent, 8 * space, accuracy: 0.5)
+        let undo = try XCTUnwrap(view.undoManager)
+        XCTAssertTrue(undo.canUndo)
+        undo.undo()
+        XCTAssertEqual(view.string, source)
+        for _ in 0..<100 {
+            let current = storage.attribute(.paragraphStyle, at: item, effectiveRange: nil) as? NSParagraphStyle
+            if abs((current?.headIndent ?? 0) - 4 * space) < 0.5 { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let restored = try XCTUnwrap(storage.attribute(.paragraphStyle, at: item, effectiveRange: nil) as? NSParagraphStyle)
+        XCTAssertEqual(restored.headIndent, 4 * space, accuracy: 0.5)
+    }
+
     func testBracketMatchingSkipsTeXCommentsAndEscapedDelimiters() throws {
         let source = #"\frac{😀 \} \verb|}| % }"# + "\n" + #"{inner}}{denom}"#
         let text = source as NSString
@@ -315,6 +451,44 @@ final class TeXProjectInputTests: XCTestCase {
         }
     }
 
+    func testShortLaTeXPrefixesPrioritizeCommonCommandsAndNearbyUsage() async throws {
+        let index = TeXLocalCompletion()
+        let file = "main.tex"
+        let setup = #"\usepackage{mhchem,xcolor}"# + "\n"
+        let definitions = #"\newcommand{\cal}{} \newcommand{\capsdefault}{} \newcommand{\capsshape}{}"# + "\n" +
+            #"\newcommand{\zonal}{} \newcommand{\zvalue}{}"#
+        func labels(_ body: String, prefix: String) async throws -> [String] {
+            let source = setup + body + prefix
+            let selection = NSRange(location: source.utf16.count, length: 0)
+            let context = await index.context(source, selection: selection, file: file, paths: [file, "journal.cls"],
+                                              buffers: [file: source, "journal.cls": definitions])
+            let completion = context ?? EditorCompletion.context(source, selection: selection, tex: true)
+            return try XCTUnwrap(completion?.items.map(\.label), prefix)
+        }
+
+        let comments = "% " + String(repeating: #"\capsdefault "#, count: 8) + "\n"
+        let normal = try await labels(comments + "See the other studies ", prefix: #"\c"#)
+        XCTAssertEqual(Array(normal.prefix(5)), [#"\cite{}"#, #"\caption{}"#, #"\centering"#, #"\chapter{}"#, #"\color{}"#])
+        XCTAssertTrue(normal.contains(#"\capsdefault"#))
+
+        let chemistry = String(repeating: #"\ce{H2} "#, count: 5) + "\n"
+        let used = try await labels(chemistry, prefix: #"\c"#)
+        XCTAssertEqual(used.first, #"\ce{}"#)
+        let exact = try await labels(chemistry, prefix: #"\cite"#)
+        XCTAssertEqual(exact.first, #"\cite{}"#)
+        let math = try await labels(chemistry + "$x ", prefix: #"\c"#)
+        XCTAssertEqual(math.first, #"\cdot"#)
+
+        for (body, prefix, expected) in [("", #"\s"#, #"\section{}"#), ("", #"\r"#, #"\ref{}"#),
+                                         ("", #"\i"#, #"\includegraphics{}"#), ("$x ", #"\f"#, #"\frac{}{}"#)] {
+            let candidates = try await labels(body, prefix: prefix)
+            XCTAssertEqual(candidates.first, expected, prefix)
+        }
+        let custom = try await labels(#"\zvalue \zvalue \zvalue "#, prefix: #"\z"#)
+        XCTAssertEqual(custom.first, #"\zvalue"#)
+        XCTAssertTrue(custom.contains(#"\zonal"#))
+    }
+
     func testConfiguredTeXProvidesCompletionsForDeclaredPackages() async throws {
         let lookup = URL(fileURLWithPath: TeXConfiguration.current.directory).appendingPathComponent("kpsewhich")
         guard FileManager.default.isExecutableFile(atPath: lookup.path), TeXConfiguration.current.available else {
@@ -622,6 +796,167 @@ final class TeXProjectInputTests: XCTestCase {
         }
     }
 
+    @MainActor func testScrollableCitationPanelShowsWholeRowsAsSelectionMoves() throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 400),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 560, height: 400))
+        window.contentView = view
+        let completion = EditorCompletionPanel()
+        defer { completion.dismiss(); window.close() }
+        let items = (1...9).map { number in
+            EditorCompletion.Item(label: "A long reference title with repeated words · \(number)",
+                                  insertion: "Key\(number)",
+                                  citation: .init(metadata: "Example et al. · 2025",
+                                                  fullMetadata: "Example et al. · 2025",
+                                                  key: "Key\(number)", source: "main.bib", appends: false))
+        }
+        let caret = NSRange(location: 0, length: 0)
+        let down = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            characters: "\u{F701}", charactersIgnoringModifiers: "\u{F701}", isARepeat: false, keyCode: 125))
+        for theme in [WorkspaceVisualTheme.retro, .pop] {
+            for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+                window.appearance = NSAppearance(named: appearance)
+                XCTAssertTrue(window.makeFirstResponder(view))
+                completion.visualTheme = theme
+                completion.show(in: view, tex: true, custom: .init(range: caret, items: items))
+                let panel = try XCTUnwrap(window.childWindows?.first?.contentView)
+                panel.layoutSubtreeIfNeeded()
+                let stack = try XCTUnwrap(panel.subviews.first as? NSStackView)
+                let scroll = try XCTUnwrap(stack.arrangedSubviews.compactMap { $0 as? NSScrollView }.first)
+                let document = try XCTUnwrap(scroll.documentView)
+                let rows = try XCTUnwrap(document.subviews.first as? NSStackView).arrangedSubviews
+                let footer = try XCTUnwrap(stack.arrangedSubviews.last)
+                XCTAssertFalse(scroll.frame.intersects(footer.frame))
+                func checkVisible(_ row: NSView) {
+                    let frame = row.convert(row.bounds, to: document)
+                    XCTAssertTrue(scroll.documentVisibleRect.insetBy(dx: -0.5, dy: -0.5).contains(frame),
+                                  "The selected citation must fit inside the scroll viewport.")
+                }
+                checkVisible(rows[4])
+                for row in rows.dropFirst() {
+                    XCTAssertTrue(completion.key(down))
+                    checkVisible(row)
+                }
+                if let directory = ProcessInfo.processInfo.environment["REMILE_SETTINGS_CAPTURES"] {
+                    let bitmap = try XCTUnwrap(panel.bitmapImageRepForCachingDisplay(in: panel.bounds))
+                    panel.cacheDisplay(in: panel.bounds, to: bitmap)
+                    let name = "citations-\(theme.rawValue.lowercased())-\(appearance == .aqua ? "light" : "dark").png"
+                    try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(
+                        to: URL(fileURLWithPath: directory).appendingPathComponent(name))
+                }
+                completion.dismiss()
+            }
+        }
+    }
+
+    @MainActor func testCitationPanelClosesWhenEditorIsHiddenOrCovered() async throws {
+        _ = NSApplication.shared
+        let editor = MarkdownEditorController()
+        let source = #"\cite{Example"#
+        let session = ReferenceCitationSession(context: UUID().uuidString)
+        let bibliography = ["main.bib": "@misc{Example, title={Example citation}}"]
+        var delaysCompletion = false
+        var waitingForCompletion = false
+        var completedRequest = false
+        editor.citationCompletion = { text, range, appending in
+            defer { if delaysCompletion { completedRequest = true } }
+            if delaysCompletion {
+                waitingForCompletion = true
+                try? await Task.sleep(for: .seconds(1))
+            }
+            return await session.completion(source: text, selection: range, buffers: bibliography, appending: appending)
+        }
+        func content(foreground: Bool, covered: Bool = false) -> some View {
+            MarkdownEditor(source: .constant(source), controller: editor, size: 17, serif: false,
+                           texTheme: .remile, documentID: "main.tex")
+                .environment(\.workspaceForeground, foreground)
+                .environment(\.workspaceCoveredByModal, covered)
+        }
+        let host = NSHostingView(rootView: content(foreground: true))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 400),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { editor.suspend(); window.close() }
+        host.layoutSubtreeIfNeeded()
+        let view = try XCTUnwrap(editor.textView)
+        let caret = NSRange(location: source.utf16.count, length: 0)
+        func waitFor(_ condition: () -> Bool) async throws {
+            for _ in 0..<80 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertTrue(condition())
+        }
+        func openCitation() {
+            view.setSelectedRange(caret)
+            editor.complete()
+        }
+        func showsCitation() -> Bool { window.childWindows?.contains(where: \.isVisible) == true }
+        for covered in [false, true] {
+            openCitation()
+            try await waitFor { showsCitation() }
+            host.rootView = content(foreground: covered, covered: covered)
+            host.layoutSubtreeIfNeeded()
+            try await waitFor { !showsCitation() }
+            XCTAssertEqual(view.string, source)
+            XCTAssertEqual(view.selectedRange(), caret)
+            host.rootView = content(foreground: true)
+            host.layoutSubtreeIfNeeded()
+        }
+
+        delaysCompletion = true
+        openCitation()
+        try await waitFor { waitingForCompletion }
+        host.rootView = content(foreground: false)
+        host.layoutSubtreeIfNeeded()
+        try await waitFor { completedRequest }
+        XCTAssertFalse(showsCitation())
+        XCTAssertEqual(view.string, source)
+    }
+
+    @MainActor func testCitationsCloseAcrossWorkspaceNavigation() async throws {
+        _ = NSApplication.shared
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = #"\cite{Example"#
+        try source.write(to: directory.appendingPathComponent("main.tex"), atomically: true, encoding: .utf8)
+        try "@misc{Example, title={Example citation}}"
+            .write(to: directory.appendingPathComponent("main.bib"), atomically: true, encoding: .utf8)
+        let home = HomeModel(index: LibraryIndex(location: directory.appendingPathComponent("search.sqlite")),
+                             overleaf: OverleafLibrary(directory: directory.appendingPathComponent("Overleaf")))
+        let project = try TeXProject(directory, historyEnabled: false)
+        home.texProject = project
+        home.resumeEditor()
+        let host = NSHostingView(rootView: ReadingShell(home: home, reader: home.reader))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { project.releaseEditorAssistance(); window.close() }
+        host.layoutSubtreeIfNeeded()
+        let view = try XCTUnwrap(project.sourceEditor.textView)
+        let destinations: [() -> Void] = [
+            { home.showWorkspace(.home) }, { home.showWorkspace(.search) },
+            { home.showWorkspace(.reference) }, { home.overleaf.browsing = true },
+            { home.showWorkspace(.shelter) }, { home.showWorkspace(.extensions) },
+        ]
+        func showsCitation() -> Bool { window.childWindows?.contains(where: \.isVisible) == true }
+        for goTo in destinations {
+            home.resumeEditor()
+            host.layoutSubtreeIfNeeded()
+            view.setSelectedRange(NSRange(location: source.utf16.count, length: 0))
+            project.sourceEditor.complete()
+            for _ in 0..<80 where !showsCitation() { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertTrue(showsCitation())
+            goTo()
+            for _ in 0..<80 where showsCitation() { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertFalse(showsCitation())
+            XCTAssertEqual(view.string, source)
+        }
+    }
+
     @MainActor func testHiddenWorkspaceReleasesCompletionIndexAndRebuildsItOnDemand() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -760,6 +1095,32 @@ final class TeXProjectInputTests: XCTestCase {
         let comment = "% \\includegraphics{figures/"
         let insideComment = await completion.context(comment, selection: NSRange(location: comment.utf16.count, length: 0), file: "main.tex", paths: paths, buffers: [:])
         XCTAssertNil(insideComment)
+    }
+
+    @MainActor func testReplacingAnOverleafAttachmentKeepsItsPathAndRecoversTheOriginal() throws {
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = scratch.appendingPathComponent("Working")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        let target = root.appendingPathComponent("figure.pdf")
+        let updated = scratch.appendingPathComponent("updated.pdf")
+        let previous = Data("%PDF original".utf8), incoming = Data("%PDF replacement".utf8)
+        try previous.write(to: target)
+        try incoming.write(to: updated)
+        try Data("Main\n".utf8).write(to: root.appendingPathComponent("main.tex"))
+        let project = try TeXProject(root, historyEnabled: false)
+        let revision = project.fileRevision
+        try project.replaceAttachment("figure.pdf", with: updated)
+        XCTAssertEqual(project.fileRevision, revision + 1)
+        XCTAssertEqual(try Data(contentsOf: target), incoming)
+        XCTAssertTrue(project.treeFiles.contains("figure.pdf"))
+        XCTAssertFalse(project.treeFiles.contains("updated.pdf"))
+
+        let recovery = try XCTUnwrap(OverleafDraft.recoveredCopies(root))
+        let copies = try FileManager.default.contentsOfDirectory(at: recovery, includingPropertiesForKeys: nil)
+        let recovered = try XCTUnwrap(copies.first).appendingPathComponent("figure.pdf")
+        XCTAssertEqual(try Data(contentsOf: recovered), previous)
     }
 
     @MainActor func testFolderDropPreservesNestedFilesAndUnsavedSource() async throws {

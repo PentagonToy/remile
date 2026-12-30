@@ -96,7 +96,7 @@ struct CompressWorkspace: View {
                 } else { content.padding(24) }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
             footer
-        }.frame(width: 940, height: 600).background(RemileStyle.background).modifier(ReaderAppearanceModifier())
+        }.remileDialogSize(.workbench, height: 600).background(RemileStyle.background).modifier(ReaderAppearanceModifier())
             .animation(reduceMotion ? nil : RemileMotion.disclosure, value: model.busy)
             .onChange(of: model.settings) { _, _ in model.invalidate() }
             .dropDestination(for: URL.self) { urls, _ in
@@ -116,22 +116,31 @@ struct CompressWorkspace: View {
                     .buttonStyle(RemileActionStyle(emphasis: .quiet)).disabled(model.busy || model.saving)
             }
             if let result = model.result, let output = result.batch.outputs.first, let input = model.input {
-                HStack {
-                    Text(ByteCountFormatter.string(fromByteCount: Int64(result.originalBytes), countStyle: .file) + " → " + ByteCountFormatter.string(fromByteCount: Int64(result.outputBytes), countStyle: .file)).monospacedDigit()
-                    Spacer()
-                    RemileSegmentedControl(title: "Preview", selection: $model.original, options: [true, false],
-                                           label: { $0 ? "Original" : "Compressed" }).frame(width: 210)
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        sizeComparison(result)
+                        Spacer(minLength: RemileControl.spacing)
+                        previewSelection
+                    }.fixedSize(horizontal: true, vertical: false).frame(maxWidth: .infinity, alignment: .leading)
+                    VStack(alignment: .leading, spacing: RemileControl.spacing) {
+                        sizeComparison(result)
+                        previewSelection
+                    }
                 }
                 ConversionPreview(url: model.original ? input : output, initialPage: model.previewPage, pageChanged: { model.previewPage = $0 }).id(model.original ? input : output).frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if model.busy {
-                VStack(spacing: 14) {
-                    RemileProgress()
-                    Text("Preparing a lighter PDF…").font(RemileType.heading)
-                }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let input = model.input {
                 ConversionPreview(url: input, initialPage: model.previewPage, pageChanged: { model.previewPage = $0 }).id(input).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+    }
+
+    private func sizeComparison(_ result: PDFCompressor.Result) -> some View {
+        Text(ByteCountFormatter.string(fromByteCount: Int64(result.originalBytes), countStyle: .file) + " → " + ByteCountFormatter.string(fromByteCount: Int64(result.outputBytes), countStyle: .file)).monospacedDigit()
+    }
+
+    private var previewSelection: some View {
+        RemileSegmentedControl(title: "Preview", selection: $model.original, options: [true, false],
+                               label: { $0 ? "Original" : "Compressed" }).frame(width: 210)
     }
 
     private var footer: some View {

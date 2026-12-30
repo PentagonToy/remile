@@ -78,7 +78,7 @@ final class PDFSelectionView: PageNavigationPDFView {
         if !urls.isEmpty, let openPDFs { return openPDFs(urls) }
         return super.performDragOperation(sender)
     }
-    private lazy var imageDrag = PDFImageDrag(view: self)
+    private lazy var imageDrag = PDFImageDrag(view: self) { [weak self] in self?.contentMenu.report($0) }
     private lazy var contentMenu = PDFContentMenu(view: self) { [weak self] in self?.selectionActions.contentNotice?($0) }
     override var document: PDFDocument? {
         willSet { if newValue !== document { contentMenu.cancel(); imageDrag.cancel() } }

@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<!-- Generator: EasySymbols; template schema follows Apple Custom SF Symbols v3.0 -->
+<svg version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="3300" height="2200">
+  <g id="Notes" font-family="'Helvetica Neue', sans-serif" font-size="9px">
+    <rect id="artboard" x="0" y="0" width="3300" height="2200" style="fill:white;opacity:1"/>
+    <text id="template-version" x="3036" y="1933" text-anchor="end">Template v.3.0</text>
+  </g>
+  <g id="Guides" stroke="rgb(39,170,225)" stroke-width="0.5">
+    <path id="Capline-S" d="M263 625.541H3036"/>
+    <path id="Baseline-S" d="M263 695.541H3036"/>
+    <path id="Capline-M" d="M263 1055.541H3036"/>
+    <path id="Baseline-M" d="M263 1125.541H3036"/>
+    <path id="Capline-L" d="M263 1485.541H3036"/>
+    <path id="Baseline-L" d="M263 1555.541H3036"/>
+    <line id="left-margin-Regular-S" style="fill:none;stroke:#00AEEF;stroke-width:0.5;opacity:1.0;" x1="1394.3990000000001" x2="1394.3990000000001" y1="600.7840000000001" y2="719.662"/>
+    <line id="right-margin-Regular-S" style="fill:none;stroke:#00AEEF;stroke-width:0.5;opacity:1.0;" x1="1505.2890000000002" x2="1505.2890000000002" y1="600.7840000000001" y2="719.662"/>
+    <line id="left-margin-Regular-M" style="fill:none;stroke:#00AEEF;stroke-width:0.5;opacity:1.0;" x1="1394.3990000000001" x2="1394.3990000000001" y1="1030.7839999999999" y2="1149.662"/>
+    <line id="right-margin-Regular-M" style="fill:none;stroke:#00AEEF;stroke-width:0.5;opacity:1.0;" x1="1505.2890000000002" x2="1505.2890000000002" y1="1030.7839999999999" y2="1149.662"/>
+    <line id="left-margin-Regular-L" style="fill:none;stroke:#00AEEF;stroke-width:0.5;opacity:1.0;" x1="1394.3990000000001" x2="1394.3990000000001" y1="1460.7839999999999" y2="1579.662"/>
+    <line id="right-margin-Regular-L" style="fill:none;stroke:#00AEEF;stroke-width:0.5;opacity:1.0;" x1="1505.2890000000002" x2="1505.2890000000002" y1="1460.7839999999999" y2="1579.662"/>
+  </g>
+  <g id="Symbols">
+    <g id="Regular-S" transform="matrix(1 0 0 1 1394.3990000000001 695.541)">
+      <path d="M35.9995456 -58.6991475C35.9995456 -60.8259941 38.4302274 -62.041335 40.2532388 -60.8259941L73.6751135 -37.4306818C74.4401881 -36.8568756 74.8904544 -35.9563437 74.8904544 -35C74.8904544 -34.0436563 74.4401881 -33.1431244 73.6751135 -32.5693182L40.2532388 -9.1740059C38.4302274 -7.958665 35.9995456 -9.1740059 35.9995456 -11.3008525V-58.6991475z"/>
+    </g>
+    <g id="Regular-M" transform="matrix(1 0 0 1 1394.3990000000001 1125.541)">
+      <path d="M30.6104478 -65.2671105C30.6104478 -67.9833897 33.7147668 -69.5355492 36.0430061 -67.9833897L78.7273927 -38.104319C79.7044996 -37.3714886 80.2795522 -36.2213838 80.2795522 -35C80.2795522 -33.7786162 79.7044996 -32.6285114 78.7273927 -31.895681L36.0430061 -2.0166103C33.7147668 -0.4644508 30.6104478 -2.0166103 30.6104478 -4.7328895V-65.2671105z"/>
+    </g>
+    <g id="Regular-L" transform="matrix(1 0 0 1 1394.3990000000001 1555.541)">
+      <path d="M23.4084276 -74.0445726C23.4084276 -77.5485727 27.4129992 -79.5508585 30.4164278 -77.5485727L85.4792866 -39.0045715C86.7397546 -38.0592203 87.4815724 -36.5755851 87.4815724 -35C87.4815724 -33.4244149 86.7397546 -31.9407797 85.4792866 -30.9954285L30.4164278 7.5485727C27.4129992 9.5508585 23.4084276 7.5485727 23.4084276 4.0445726V-74.0445726z"/>
+    </g>
+  </g>
+</svg>

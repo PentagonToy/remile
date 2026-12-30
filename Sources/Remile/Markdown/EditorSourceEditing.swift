@@ -2,6 +2,8 @@ import Foundation
 
 enum EditorSourceEditing {
     static let indentWidth = 4
+    static let defaultMarkdownFontSize = 16.0
+    static let defaultTeXFontSize = 14
     static let listEnvironments: Set<String> = ["itemize", "enumerate", "description", "list", "trivlist"]
     private static let contextLimit = 8_192
     private static let itemLine = try! NSRegularExpression(pattern: #"^\\item(?=[ \t\[]|$)[ \t]*(\[[^\]\n]*\])?[ \t]*(.*)$"#)
@@ -29,7 +31,7 @@ enum EditorSourceEditing {
 
         let prefixRange = NSRange(location: 0, length: before.utf16.count)
         if let item = itemLine.firstMatch(in: before, range: prefixRange), tail.isEmpty,
-           !insideLiteralBlock(text, before: lineStart) {
+           !insideLiteralBlock(text, before: lineStart), !TeXMathEditing.isInMath(text, caret: selection.location) {
             let itemText = (before as NSString).substring(with: item.range(at: 2))
             if item.range(at: 1).location == NSNotFound,
                itemText.trimmingCharacters(in: .whitespaces).isEmpty {

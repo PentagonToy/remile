@@ -5,7 +5,7 @@ A letter, a cover note, a page you want to send. Writer keeps short documents si
 ## Begin a page
 
 1. Choose Writer from Home.
-2. Write on the page and use the left inspector to format your selection.
+2. Select text and choose **Format** in the inspector on the right. In a narrow window, use the formatting button to switch between the page and the inspector.
 3. Save as DOCX, or export a PDF when the layout is ready.
 
 ## Shape the document
@@ -16,9 +16,9 @@ Insert a line, rectangle, image, table or LaTeX equation. Double-click a rectang
 
 ## Set the page
 
-Choose one or two columns in the toolbar. Settings at the bottom of the inspector opens paper size, orientation, headers, footers, page numbers and rulers.
+Choose **Page** in the inspector to set paper size, orientation, columns, headers, footers, page numbers and rulers.
 
-Writer opens with the whole page in view. **Fit** centres the current page within the available space. Choose **Fit height** or **Fit width** in the zoom menu to match one dimension.
+Writer opens with the whole page in view. Choose **Fit** at the bottom of the window to centre the current page. Open the zoom menu beside it to choose **Fit height** or **Fit width**.
 
 Lock position keeps an object in place. Text wrap lets the body flow around it.
 

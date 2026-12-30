@@ -119,27 +119,22 @@ struct OverleafReviewPanel: View {
     }
 
     private var reviewHeader: some View {
-        ViewThatFits(in: .horizontal) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 reviewTabs.fixedSize()
                 Spacer(minLength: 4)
-                scopeMenu.fixedSize()
                 reviewActions(showStatus: true).fixedSize()
             }
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 6) {
-                    reviewTabs.fixedSize()
-                    Spacer(minLength: 4)
-                    reviewActions(showStatus: false)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: RemileControl.spacing) {
+                    scopeSelector
+                    if state.tab == .comments { resolvedToggle }
+                }.fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: RemileControl.spacing) {
+                    scopeSelector
+                    if state.tab == .comments { resolvedToggle }
                 }
-                HStack {
-                    scopeMenu
-                    Spacer(minLength: 4)
-                    if network.offline { offlineStatus }
-                }
-                .padding(.leading, WorkspaceTabSelection.borderInset)
-                .padding(.trailing, 7).padding(.bottom, 4)
-            }
+            }.padding(.bottom, 6)
         }.padding(.horizontal, DocumentTabMetrics.inset)
             .background(theme.pane)
             .overlay(alignment: .bottom) { WorkspaceRule() }
@@ -150,23 +145,14 @@ struct OverleafReviewPanel: View {
                       height: RemileControl.toolHit, label: \.rawValue)
     }
 
-    private var scopeMenu: some View {
-        let filterIconWidth: CGFloat = 14
-        let filterGap: CGFloat = 4
-        let title = state.scope.rawValue
-        let labelWidth = filterIconWidth + filterGap + RemileControl.labelWidth(title)
-        return RemileCommandMenu(title: "Review filters", minimumLabelWidth: labelWidth, commands: Scope.allCases.map { scope in
-            .init(title: scope.rawValue, checked: state.scope == scope) { state.scope = scope }
-        } + (state.tab == .comments ? [
-            .init(title: "Show resolved", checked: state.resolved, startsGroup: true) { state.resolved.toggle() }
-        ] : [])) {
-            HStack(spacing: filterGap) {
-                SymbolIcon(systemName: "line.3.horizontal.decrease", slot: filterIconWidth, pointSize: 12).accessibilityHidden(true)
-                Text(title).lineLimit(1)
-            }.font(theme.controlFont)
-                .foregroundStyle(state.tab == .comments && state.resolved ? RemileStyle.accent : RemileStyle.secondaryInk)
-        }
-            .accessibilityValue(state.scope.rawValue + (state.tab == .comments && state.resolved ? ", includes resolved comments" : ""))
+    private var scopeSelector: some View {
+        RemileSegmentedControl(title: "Review scope", selection: $state.scope,
+                               options: Scope.allCases, label: \.rawValue)
+            .frame(maxWidth: 230)
+    }
+
+    private var resolvedToggle: some View {
+        Toggle("Show resolved", isOn: $state.resolved).toggleStyle(RemileCheckboxStyle())
     }
 
     private var offlineStatus: some View {
@@ -207,10 +193,7 @@ struct OverleafReviewPanel: View {
                         location(anchor, highlight: .comment, selection: "thread:" + thread.id)
                     } else { Text("Project comment").foregroundStyle(RemileStyle.secondaryInk) }
                     Spacer(minLength: 0)
-                    if thread.resolved {
-                        SymbolLabel("Resolved", systemImage: "checkmark.bubble")
-                            .foregroundStyle(RemileStyle.secondaryInk).fixedSize()
-                    }
+                    if thread.resolved { Text("Resolved").foregroundStyle(RemileStyle.secondaryInk).fixedSize() }
                 }.font(RemileType.small).padding(.bottom, 8)
                 ForEach(thread.messages) { message in
                     if message.id != thread.messages.first?.id { WorkspaceRule().padding(.vertical, 7) }
@@ -230,7 +213,7 @@ struct OverleafReviewPanel: View {
                         .padding(.horizontal, -12).padding(.bottom, -12).id("reply-composer")
                 } else if !thread.resolved && !thread.messages.isEmpty {
                     HStack {
-                    Button { reply.begin(thread.id) } label: { SymbolLabel("Reply", systemImage: "arrowshape.turn.up.left") }
+                    Button("Reply") { reply.begin(thread.id) }
                         .buttonStyle(RemileActionStyle(emphasis: .quiet)).padding(.top, 6)
                         .disabled(reply.thread != nil || network.offline)
                         .remileHelp(network.offline ? "Go online to reply" : "Reply to this Overleaf thread")
@@ -241,8 +224,8 @@ struct OverleafReviewPanel: View {
                     }
                 }
             }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                .background(theme.canvas, in: RoundedRectangle(cornerRadius: theme.controlRadius))
-                .overlay(selectionBorder("thread:" + thread.id))
+                .background(state.selected == "thread:" + thread.id ? theme.accent.opacity(0.13) : Color.clear)
+            if thread.id != threads.last?.id { WorkspaceRule(subdued: true) }
         }
         if let id = reply.thread, !threads.contains(where: { $0.id == id }) {
             ReviewComposer(title: "Unsent reply", context: "This thread is no longer available.", submitTitle: "Send reply",

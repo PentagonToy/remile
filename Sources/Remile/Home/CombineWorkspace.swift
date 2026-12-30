@@ -46,7 +46,7 @@ struct CombineWorkspace: View {
                 } else { fileQueue.padding(24) }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
             footer
-        }.frame(width: 940, height: 600).background(RemileStyle.background).modifier(ReaderAppearanceModifier())
+        }.remileDialogSize(.workbench, height: 600).background(RemileStyle.background).modifier(ReaderAppearanceModifier())
             .interactiveDismissDisabled(model.busy)
             .dropDestination(for: URL.self) { urls, _ in guard !model.busy, !urls.isEmpty else { return false }; model.add(urls); return true }
     }
@@ -75,8 +75,7 @@ struct CombineWorkspace: View {
     private var footer: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let error = model.error { Text(error).font(RemileType.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
-            HStack(spacing: 12) {
-                Spacer()
+            RemileActionRow {
                 if model.busy { RemileProgress("Combining…").controlSize(.small) }
                 else if !model.inputs.isEmpty {
                     if model.inputs.count < 2 { Text("Add one more file to combine.").font(RemileType.caption).foregroundStyle(.secondary) }

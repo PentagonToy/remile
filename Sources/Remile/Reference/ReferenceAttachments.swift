@@ -1,7 +1,6 @@
 import SwiftUI
 
 struct ReferenceAttachments: View {
-    @Environment(\.workspaceVisualTheme) private var visualTheme
     @ObservedObject var model: ReferenceModel
     let recordID: UUID
     @RemileDismiss private var dismiss
@@ -9,31 +8,55 @@ struct ReferenceAttachments: View {
     private final class Presentation: ObservableObject { @Published var selected = Set<UUID>() }
     private var record: ReferenceRecord? { model.records.first { $0.id == recordID } }
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("Attachments").font(.title2.weight(.semibold))
-            ScrollView {
-                VStack(spacing: 10) {
-                    ForEach(record?.attachments ?? []) { file in
-                        Toggle(isOn: Binding(get: { state.selected.contains(file.id) }, set: { if $0 { state.selected.insert(file.id) } else { state.selected.remove(file.id) } })) {
-                            HStack(spacing: 10) {
-                                SymbolIcon(systemName: "doc.richtext").foregroundStyle(RemileStyle.accent)
-                                VStack(alignment: .leading, spacing: 5) {
-                                    Text(file.name).lineLimit(2)
-                                    Text(ByteCountFormatter.string(fromByteCount: Int64(file.bytes), countStyle: .file)).font(RemileType.caption).foregroundStyle(.secondary)
-                                }
-                            }.frame(maxWidth: .infinity, alignment: .leading)
-                        }.toggleStyle(RemileCheckboxStyle()).padding(12).background(RemileStyle.surface, in: RoundedRectangle(cornerRadius: visualTheme.cardRadius))
-                    }
-                }.scrollContentGutter()
-            }
-            Text("Remove from this reference. Original files stay unchanged.").font(RemileType.caption).foregroundStyle(.secondary)
-            if let error = model.error { Text(error).font(RemileType.caption).foregroundStyle(RemileStyle.warning) }
-            HStack {
-                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+        let attachments = record?.attachments ?? []
+        return VStack(spacing: 0) {
+            WorkspaceCommandBar {
+                RemileDialogTitle("Attachments")
                 Spacer()
-                Button { if let record { model.removeAttachments(state.selected, from: record) { dismiss() } } } label: { SymbolLabel("Remove selected", systemImage: "trash") }
-                    .disabled(state.selected.isEmpty || model.busy).remileHelp("Remove selected attachments")
+                if !attachments.isEmpty {
+                    Button(state.selected.count == attachments.count ? "Deselect all" : "Select all") {
+                        if state.selected.count == attachments.count { state.selected.removeAll() }
+                        else { state.selected = Set(attachments.map(\.id)) }
+                    }
+                    .buttonStyle(RemileActionStyle(emphasis: .quiet)).disabled(model.busy)
+                }
             }
-        }.padding(24).frame(width: 480, height: 360).background(RemileStyle.background).tint(RemileStyle.accent)
+            if attachments.isEmpty {
+                RemileEmptyState("No attachments")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(attachments) { file in
+                            Toggle(isOn: Binding(get: { state.selected.contains(file.id) }, set: { if $0 { state.selected.insert(file.id) } else { state.selected.remove(file.id) } })) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(file.name).fixedSize(horizontal: false, vertical: true)
+                                    Text(ByteCountFormatter.string(fromByteCount: Int64(file.bytes), countStyle: .file))
+                                        .font(RemileType.caption).foregroundStyle(RemileStyle.secondaryInk)
+                                }.frame(maxWidth: .infinity, alignment: .leading)
+                            }.toggleStyle(RemileCheckboxStyle()).padding(.vertical, RemileControl.spacing)
+                                .accessibilityLabel("Select " + file.name)
+                            if file.id != attachments.last?.id { WorkspaceRule(subdued: true) }
+                        }
+                    }.padding(.horizontal, 20).scrollContentGutter()
+                }.scrollBounceBehavior(.basedOnSize)
+            }
+            RemileActionBar {
+                VStack(alignment: .leading, spacing: 4) {
+                    if !state.selected.isEmpty {
+                        Text("\(state.selected.count) selected").font(RemileType.caption.weight(.semibold))
+                    }
+                    Text("Original files stay unchanged.")
+                        .font(RemileType.caption).foregroundStyle(RemileStyle.secondaryInk)
+                    if let error = model.error { Text(error).font(RemileType.caption).foregroundStyle(RemileStyle.warning) }
+                }.fixedSize(horizontal: false, vertical: true)
+            } actions: {
+                Button("Close") { dismiss() }.buttonStyle(RemileActionStyle(emphasis: .quiet)).keyboardShortcut(.cancelAction)
+                Button(state.selected.isEmpty ? "Remove selected" : "Remove \(state.selected.count)", role: .destructive) {
+                    if let record { model.removeAttachments(state.selected, from: record) { dismiss() } }
+                }.buttonStyle(RemileActionStyle()).disabled(state.selected.isEmpty || model.busy)
+                    .remileHelp("Remove selected attachments from this reference")
+            }
+        }.remileDialogSize(.management, height: 360).background(RemileStyle.background).tint(RemileStyle.accent)
     }
 }

@@ -18,8 +18,14 @@ struct HomeDashboard: View {
     @State private var recentToLocate: URL?
     @AppStorage("editor.sidebarArtwork") private var showArtwork = true
     @AppStorage(WelcomeTour.completedPreference) private var tourCompleted = false
-    private static let cardHeaderHeight: CGFloat = 40
-    private var cardHeadingFont: Font { theme == .pop ? RemileType.heading.weight(.bold) : RemileType.heading }
+    private static let sectionHeaderHeight: CGFloat = 38
+    private func sectionHeading(_ title: String) -> some View {
+        Text(title)
+            .font(theme == .retro ? .system(size: 13, weight: .semibold, design: .monospaced) : theme.panelHeadingFont)
+            .textCase(theme == .retro ? .uppercase : nil)
+            .tracking(theme == .retro ? 1 : 0)
+            .accessibilityAddTraits(.isHeader)
+    }
 
     init(model: HomeModel, open: @escaping (URL) -> Void, copyLocalID: @escaping (URL, LocalDocumentIDs.Kind) -> Void,
          clearHistory: @escaping () -> Void, startTour: @escaping () -> Void) {
@@ -99,7 +105,7 @@ struct HomeDashboard: View {
                         model.removeRecent(url)
                     }
                 case .accessDenied(let url):
-                    RemilePrompt(title: issue.title, actionTitle: "Choose File…", availableWidth: 422,
+                    RemilePrompt(title: issue.title, actionTitle: "Choose File…",
                                  cancel: { recentIssue = nil }, confirm: {
                         recentToLocate = url
                         recentIssue = nil
@@ -165,9 +171,9 @@ struct HomeDashboard: View {
     }
 
     private func continueLabel(name: String, kind: HomeDocumentKind) -> some View {
-        HStack(spacing: 7) {
+        HStack(spacing: RemileControl.spacing) {
+            HomeDocumentIcon(kind: kind)
             Text("Continue").fixedSize()
-            HomeDocumentIcon(kind: kind, compact: true)
             Text(name).font(theme.controlFont.weight(.semibold))
                 .lineLimit(1).truncationMode(.middle)
                 .frame(maxWidth: 170, alignment: .leading)
@@ -207,8 +213,7 @@ struct HomeDashboard: View {
         }
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Text("Recent documents").font(cardHeadingFont)
-                    .accessibilityAddTraits(.isHeader)
+                sectionHeading("Recent documents")
                 Spacer(minLength: 8)
                 if !documents.isEmpty {
                     Button {
@@ -224,8 +229,9 @@ struct HomeDashboard: View {
                     .init(title: "Delete local editing history…", startsGroup: true, role: .destructive, action: clearHistory)
                 ]) { SymbolIcon(systemName: "ellipsis") }
             }
-            .frame(height: Self.cardHeaderHeight)
-            WorkspaceRule(emphasized: theme == .pop, subdued: theme == .retro)
+            .padding(.horizontal, RemileControl.rowSpacing)
+            .frame(height: Self.sectionHeaderHeight)
+            WorkspaceRule(subdued: true)
                 .frame(height: WorkspaceRule.emphasizedExtent)
             if filtersRecent {
                 WorkspaceQueryField(hasQuery: !recentQuery.isEmpty, isFocused: recentFilterFocused, clear: {
@@ -237,7 +243,8 @@ struct HomeDashboard: View {
                         .onSubmit { if let first = urls.first, !query.isEmpty { openRecent(first) } }
                         .onExitCommand { recentQuery = ""; filtersRecent = false }
                 }.onAppear { recentFilterFocused = true }
-                    .padding(.bottom, 8)
+                    .padding(.horizontal, RemileControl.rowSpacing)
+                    .padding(.vertical, RemileControl.spacing)
             }
             if urls.isEmpty {
                 Text(query.isEmpty ? "Documents you open will appear here." : "No matching documents.")
@@ -245,19 +252,18 @@ struct HomeDashboard: View {
             } else {
                 LazyVStack(spacing: 0) {
                     ForEach(urls, id: \.self) { url in
-                        if url != urls.first { WorkspaceRule(subdued: true).padding(.leading, 44) }
+                        if url != urls.first {
+                            WorkspaceRule(subdued: true)
+                                .padding(.leading, RecentReadingRow.textInset)
+                                .padding(.trailing, RemileControl.rowSpacing)
+                        }
                         recentButton(url, compact: compact)
                     }
                 }
             }
         }
-        .padding(.horizontal, 12).padding(.bottom, 4)
-        .background(theme.surface, in: RoundedRectangle(cornerRadius: theme.cardRadius))
-        .overlay {
-            RoundedRectangle(cornerRadius: theme.cardRadius)
-                .strokeBorder(theme == .retro ? theme.ink.opacity(0.16) : .clear).allowsHitTesting(false)
-        }
-        .popFrame(theme == .pop, radius: theme.cardRadius, depth: 4)
+        .padding(.bottom, 4)
+        .modifier(HomePanel())
     }
 
     private func recentButton(_ url: URL, compact: Bool) -> some View {
@@ -287,56 +293,70 @@ struct HomeDashboard: View {
 
     private func actions(columns: Bool) -> some View {
         let layout = columns
-            ? AnyLayout(HStackLayout(alignment: .top, spacing: 22))
-            : AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
+            ? AnyLayout(HStackLayout(alignment: .top, spacing: 0))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
         return layout {
             toolGroup("New document", popColor: RemilePalette.popCyan) {
                 row("Writer document", action: model.newWriter) { HomeDocumentIcon(kind: .word) }
                 row("Markdown note", action: model.newMarkdown) { HomeDocumentIcon(kind: .markdown) }
-                row("LaTeX project", action: model.newTeX) { HomeDocumentIcon(kind: .latex) }
+                row("LaTeX project", action: model.newTeX) { HomeDocumentIcon(kind: .latexProject) }
                     .modifier(ToolFileDrop(model: model, target: .latex))
                     .remileHelp("Create a LaTeX project or drop a project here")
             }
+            WorkspaceRule(vertical: columns, emphasized: theme == .pop)
             toolGroup("PDF tools", popColor: RemilePalette.popRose) {
-                row("Convert to PDF", action: { model.presentConversion() }) { SymbolIcon(systemName: "doc.badge.arrow.up") }
+                row("Convert to PDF", action: { model.presentConversion() }) { SymbolIcon(systemName: "doc.badge.arrow.up", artwork: .pdfConvert) }
                     .modifier(ToolFileDrop(model: model, target: .convert))
-                row("Compress PDF", action: { model.presentCompression() }) { SymbolIcon(systemName: "arrow.down.right.and.arrow.up.left") }
+                row("Compress PDF", action: { model.presentCompression() }) { SymbolIcon(systemName: "arrow.down.right.and.arrow.up.left", artwork: .pdfCompress) }
                     .modifier(ToolFileDrop(model: model, target: .compress))
-                row("Combine files", action: { model.create(.combine, open: open) }) { SymbolIcon(systemName: "square.stack") }
+                row("Combine files", action: { model.create(.combine, open: open) }) { SymbolIcon(systemName: "square.stack", artwork: .filesCombine) }
                     .modifier(ToolFileDrop(model: model, target: .combine))
             }.disabled(model.processing)
         }.fixedSize(horizontal: false, vertical: true)
+            .modifier(HomePanel())
     }
 
     private func toolGroup<Content: View>(_ title: String, popColor: RemilePalette.Pair,
                                           @ViewBuilder content: () -> Content) -> some View {
-        let outline = RoundedRectangle(cornerRadius: theme.cardRadius)
-        return VStack(alignment: .leading, spacing: 0) {
-            Text(title)
-                .font(cardHeadingFont)
+        VStack(alignment: .leading, spacing: 0) {
+            sectionHeading(title)
                 .foregroundStyle(theme == .pop ? theme.primaryInk : theme.ink)
-                .padding(.horizontal, 12)
-                .frame(maxWidth: .infinity, minHeight: Self.cardHeaderHeight, alignment: .leading)
-                .background(theme == .pop ? RemileStyle.adaptive(popColor) : theme.toolbar)
-                .accessibilityAddTraits(.isHeader)
-            WorkspaceRule(emphasized: theme == .pop, subdued: theme == .retro)
+                .padding(.horizontal, RemileControl.rowSpacing)
+                .frame(maxWidth: .infinity, minHeight: Self.sectionHeaderHeight, alignment: .leading)
+                .background(theme == .pop ? RemileStyle.adaptive(popColor) : theme.canvas)
+            WorkspaceRule(subdued: true)
                 .frame(height: WorkspaceRule.emphasizedExtent)
-            VStack(spacing: 0, content: content).padding(4)
+            VStack(spacing: 0, content: content).padding(.vertical, 4)
         }
-        .background(theme.surface)
-        .clipShape(outline)
-        .overlay(outline.strokeBorder(theme == .retro ? theme.ink.opacity(0.20) : .clear).allowsHitTesting(false))
-        .popFrame(theme == .pop, radius: theme.cardRadius, depth: 4)
     }
 
     private func row<Icon: View>(_ title: String, action: @escaping () -> Void, @ViewBuilder icon: () -> Icon) -> some View {
         Button(action: action) {
-            Label { Text(title) } icon: { icon() }
+            Label { Text(title) } icon: { icon().scaleEffect(RemileSymbol.homeScale) }
                 .labelStyle(RemileNavigationLabelStyle())
+                .font(theme.controlFont)
                 .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
-                .padding(.horizontal, 9)
+                .padding(.horizontal, RemileControl.rowSpacing)
+                .contentShape(Rectangle())
         }
         .buttonStyle(RemilePressStyle()).modifier(RemilePointerFeedback())
+    }
+}
+
+private struct HomePanel: ViewModifier {
+    @Environment(\.workspaceVisualTheme) private var theme
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        let outline = RoundedRectangle(cornerRadius: theme.cardRadius)
+        content.background(theme == .retro ? theme.canvas : theme.surface).clipShape(outline)
+            .overlay(alignment: .top) {
+                if theme == .retro {
+                    theme.ink.opacity(contrast == .increased ? 1 : 0.72)
+                        .frame(height: 1.5).allowsHitTesting(false)
+                }
+            }
+            .popFrame(theme == .pop, radius: theme.cardRadius, depth: 4)
     }
 }
 

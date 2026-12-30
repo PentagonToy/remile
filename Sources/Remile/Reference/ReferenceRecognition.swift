@@ -9,11 +9,13 @@ enum ReferenceRecognition {
         let digest: String
         let draft: ReferenceRecord
         let book: ReferenceBookLookup.Evidence?
+        let bookDOI: String?
 
-        fileprivate init(digest: String, draft: ReferenceRecord, book: ReferenceBookLookup.Evidence? = nil) {
+        fileprivate init(digest: String, draft: ReferenceRecord, book: ReferenceBookLookup.Evidence? = nil, bookDOI: String? = nil) {
             self.digest = digest
             self.draft = draft
             self.book = book
+            self.bookDOI = bookDOI
         }
     }
 
@@ -90,7 +92,10 @@ enum ReferenceRecognition {
         }
         let placeholder = ReferencePDFMetadata.placeholderTitle(local.title, journal: local.fields["journal"])
             || ReferencePDFMetadata.placeholderTitle(local.title, journal: fetched.fields["journal"])
-        if !fetched.title.isEmpty, local.title == "Untitled reference" || placeholder { next.fields["title"] = fetched.title }
+        if !ReferencePDFMetadata.placeholderTitle(fetched.title),
+           local.title == "Untitled reference" || placeholder || ReferenceBookLookup.titleMatchesAuthorList(local, of: fetched) {
+            next.fields["title"] = fetched.title
+        }
         if !ReferenceMergePlan.published(local) {
             next.type = fetched.type
             if local.remarkable?.fileType == "pdf", ReferenceKind.classify(local) == .note {
@@ -104,23 +109,38 @@ enum ReferenceRecognition {
         }
         return next
     }
-    static func enrich(_ records: [ReferenceRecord], repository: ReferenceRepository, lookup: (@Sendable (ReferenceRecord) async throws -> ReferenceRecord)? = nil,
+    static func enrich(_ records: [ReferenceRecord], repository: ReferenceRepository, pdfMetadata: [UUID: ReferencePDFMetadata.Extraction] = [:],
+                       lookup: (@Sendable (ReferenceRecord) async throws -> ReferenceRecord)? = nil,
                        progress: @escaping @Sendable (Int, Bool) async -> Void = { _, _ in },
                        onFailure: @escaping @Sendable (String) async -> Void = { _ in }) async -> [ReferenceRecord] {
-        guard !NetworkAccess.offline else { return records }
-        let load = lookup ?? { try await ReferencePaperLookup.metadata(for: $0, repository: repository) }
+        let load = lookup ?? { try await ReferencePaperLookup.metadata(for: $0, repository: repository, extracted: pdfMetadata[$0.id]) }
         let work = Task.detached(priority: .utility) {
             await process(records, repository: repository, lookup: load, progress: progress, onFailure: onFailure)
         }
-        guard let lease = try? NetworkAccess.gate.watch({ work.cancel() }) else { work.cancel(); return records }
-        defer { NetworkAccess.gate.release(lease) }
-        return await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+        let lease = try? NetworkAccess.gate.watch({ work.cancel() })
+        if lease == nil { work.cancel() }
+        defer { if let lease { NetworkAccess.gate.release(lease) } }
+        let result = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+        let pendingIDs = Set(result.filter { $0.citationKeyPending == true }.map(\.id))
+        guard !pendingIDs.isEmpty else { return result }
+        do {
+            let finished = try await Task.detached(priority: .utility) {
+                try repository.finishCitationLookups(pendingIDs)
+            }.value
+            if !finished.isEmpty, !Task.isCancelled { await progress(records.count, true) }
+            let byID = Dictionary(uniqueKeysWithValues: finished.map { ($0.id, $0) })
+            return result.map { byID[$0.id] ?? $0 }
+        } catch {
+            if !Task.isCancelled { await onFailure(error.localizedDescription) }
+            return result
+        }
     }
 
     private static func process(_ records: [ReferenceRecord], repository: ReferenceRepository,
                                 lookup: @escaping @Sendable (ReferenceRecord) async throws -> ReferenceRecord,
                                 progress: @escaping @Sendable (Int, Bool) async -> Void,
                                 onFailure: @escaping @Sendable (String) async -> Void) async -> [ReferenceRecord] {
+        guard !Task.isCancelled, !NetworkAccess.offline else { return records }
         let eligibleIndices = records.indices.filter { eligible(records[$0]) }
         let grouped = Dictionary(grouping: eligibleIndices) { index in
             let record = records[index]
@@ -171,7 +191,7 @@ enum ReferenceRecognition {
                     for index in outcome.indices {
                         let record = records[index]
                         do {
-                            if let change = try enrichment(record, with: data) { pending.append(change) }
+                            if let change = try enrichment(record, with: data, keyRule: repository.citationKeyRule) { pending.append(change) }
                         } catch { await onFailure(error.localizedDescription) }
                     }
                 }
@@ -184,7 +204,7 @@ enum ReferenceRecognition {
         return result
     }
 
-    private static func enrichment(_ record: ReferenceRecord, with data: ReferenceRecord) throws -> ReferenceCleanup.Change? {
+    private static func enrichment(_ record: ReferenceRecord, with data: ReferenceRecord, keyRule: ReferenceKeyRule) throws -> ReferenceCleanup.Change? {
         var next = try merged(record, with: data)
         if data.type != "book", canLookUpImportedPaperByTitle(record) {
             guard ReferencePaperLookup.matchesImportedPaper(record, with: data) else { return nil }
@@ -192,7 +212,8 @@ enum ReferenceRecognition {
                 next.fields["author"] = data.authors
             }
         }
-        guard next.fields != record.fields || next.type != record.type else { return nil }
+        next.key = keyRule.provisionalReplacement(for: next) ?? next.key
+        guard next.fields != record.fields || next.type != record.type || next.key != record.key else { return nil }
         return .init(before: record, after: next)
     }
 
@@ -218,7 +239,7 @@ enum ReferenceRecognition {
                 else {
                     guard attempted.insert(identifier).inserted else { return }
                     if let lookup { result = try await lookup(draft) }
-                    else { result = try await ReferencePaperLookup.pdfMetadata(draft, book: prepared.book, deadline: deadline) }
+                    else { result = try await ReferencePaperLookup.pdfMetadata(draft, book: prepared.book, bookDOI: prepared.bookDOI, deadline: deadline) }
                     fetched[identifier] = result
                 }
                 try Task.checkCancellation()
@@ -256,7 +277,7 @@ enum ReferenceRecognition {
     }
 
     private static func lookupKey(_ record: ReferenceRecord, doi: String, fallback: String) -> String {
-        archiveID(record).map { "arxiv:" + $0 } ?? record.fields["pii"].map { "pii:" + $0 }
+        archiveID(record).map { "arxiv:" + $0 } ?? record.fields["pii"].flatMap(ReferencePaperLookup.normalisePII).map { "pii:" + $0 }
             ?? (doi.hasPrefix("10.") ? "doi:" + doi : fallback)
     }
 
@@ -270,7 +291,7 @@ enum ReferenceRecognition {
                   let pdf = PDFDocument(data: bytes), !pdf.isLocked, pdf.pageCount > 0 else { return nil }
             let extraction = ReferencePDFMetadata.extract(pdf, fallback: url.deletingPathExtension().lastPathComponent)
             let digest = SourceDigest.hex(SHA256.hash(data: bytes))
-            return PreparedPDF(digest: digest, draft: extraction.draft, book: extraction.book)
+            return PreparedPDF(digest: digest, draft: extraction.draft, book: extraction.book, bookDOI: extraction.bookDOI)
         }
     }
 }

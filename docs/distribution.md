@@ -24,6 +24,6 @@ For a DMG installation, open the new DMG and choose **Install**. Save your work 
 brew upgrade --cask remile
 ```
 
-**Settings → General → Check for updates** opens a matching download when a newer stable release is available. It sends no document content or account credentials.
+**Settings → Appearance → Check for Updates** checks for a newer stable release and offers a matching download when available. It sends no document content or account credentials.
 
 [Open your first document](getting-started.md) · [Builds, signing and packages](details/distribution.md)

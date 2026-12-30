@@ -273,7 +273,7 @@ struct RemarkableConsent: View {
                 Button("Agree", action: agree).keyboardShortcut(.defaultAction)
             }
         }.fixedSize(horizontal: false, vertical: true).padding(RemileControl.rowSpacing * 2)
-            .frame(width: 440).font(theme.controlFont).foregroundStyle(theme.ink).tint(theme.accent)
+            .remileDialogSize(.decision).font(theme.controlFont).foregroundStyle(theme.ink).tint(theme.accent)
             .buttonStyle(RemileActionStyle())
     }
 }
@@ -282,7 +282,6 @@ struct RemarkableSetup: View {
     @StateObject private var model = RemarkableSetupModel()
     @AppStorage(RemarkableExtensionAccess.enabledKey) private var enabled = false
     @Environment(\.workspaceVisualTheme) private var theme
-    var width: CGFloat = 440
     let done: () -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: RemileControl.rowSpacing * 2) {
@@ -308,7 +307,7 @@ struct RemarkableSetup: View {
                     }.disabled(model.busy)
                 }.font(RemileType.caption)
             }
-        }.fixedSize(horizontal: false, vertical: true).padding(RemileControl.rowSpacing * 2).frame(width: width)
+        }.fixedSize(horizontal: false, vertical: true).padding(RemileControl.rowSpacing * 2).remileDialogSize(.decision)
             .font(theme.controlFont).foregroundStyle(theme.ink).tint(theme.accent)
             .buttonStyle(RemileActionStyle())
             .task { model.check() }.onChange(of: enabled) { _, value in if !value { model.cancel(); done() } }.onDisappear { model.cancel() }

@@ -43,15 +43,15 @@ struct PDFNotesPanel: View {
     }
 
     private var notes: some View {
-        ScrollViewReader { proxy in
+        let threads = session.visibleThreads
+        return ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    if session.visibleThreads.isEmpty && session.draftContext == nil {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if threads.isEmpty && session.draftContext == nil {
                         RemileEmptyState(session.noteQuery.isEmpty ? "No notes yet" : "No matching notes",
-                                         systemImage: "text.bubble",
                                          detail: session.noteQuery.isEmpty && canComment ? "Select text or add a note to this page." : nil)
                     }
-                    ForEach(session.visibleThreads) { thread in
+                    ForEach(threads) { thread in
                         VStack(alignment: .leading, spacing: 0) {
                             message(thread.root, hasReplies: !thread.replies.isEmpty)
                             ForEach(thread.replies) { reply in
@@ -59,14 +59,10 @@ struct PDFNotesPanel: View {
                                 message(reply).padding(.leading, 14)
                             }
                         }
-                        .background(theme.canvas, in: RoundedRectangle(cornerRadius: theme.controlRadius))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: theme.controlRadius)
-                                .strokeBorder(RemileStyle.ink.opacity(0.16)).allowsHitTesting(false)
-                        }
+                        if thread.id != threads.last?.id { WorkspaceRule(subdued: true).padding(.vertical, 8) }
                     }
                     if let context = session.draftContext,
-                       session.noteDraftTarget == nil || !session.visibleThreads.contains(where: containsDraft) {
+                       session.noteDraftTarget == nil || !threads.contains(where: containsDraft) {
                         composer(context).id("note-composer")
                     }
                 }
@@ -102,34 +98,26 @@ struct PDFNotesPanel: View {
         return VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 6) {
-                    Text(comment.author).font(RemileType.callout.weight(.semibold)).lineLimit(1)
+                    Text(authorName(comment)).font(RemileType.callout.weight(.semibold)).lineLimit(1)
                     Spacer(minLength: 0)
                     Button("Page \(comment.pageNumber)") { session.reveal(comment) }
                         .buttonStyle(RemileActionStyle(emphasis: .quiet)).remileHelp("Show note on the page")
                 }
                 if let parent = session.parentComment(of: comment) {
-                    Text("Reply to \(parent.author)").font(RemileType.small).foregroundStyle(RemileStyle.secondaryInk)
+                    Text("Reply to \(authorName(parent))").font(RemileType.small).foregroundStyle(RemileStyle.secondaryInk)
                         .lineLimit(1)
                 }
                 Text(comment.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 6) {
-                    if let date = comment.annotation.modificationDate {
-                        Text(date, format: .dateTime.day().month(.abbreviated).year())
-                            .font(RemileType.small).foregroundStyle(RemileStyle.secondaryInk)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        noteDate(comment)
+                        Spacer(minLength: 0)
+                        noteActions(comment, hasReplies: hasReplies)
+                    }.fixedSize(horizontal: true, vertical: false)
+                    VStack(alignment: .leading, spacing: 4) {
+                        noteDate(comment)
+                        HStack(spacing: 6) { noteActions(comment, hasReplies: hasReplies) }
                     }
-                    Spacer(minLength: 0)
-                    Button {
-                        session.beginReply(comment)
-                    } label: { SymbolLabel("Reply", systemImage: "arrowshape.turn.up.left") }
-                        .buttonStyle(RemileActionStyle(emphasis: .quiet))
-                        .disabled(!canComment || session.draftContext != nil)
-                    let canEdit = canComment && session.draftContext == nil
-                    RemileCommandMenu(title: "Note actions", iconOnly: true, commands: [
-                        .init(title: "Edit note", enabled: canEdit) { session.beginEditingNote(comment.annotation) },
-                        .init(title: comment.parent == nil && hasReplies ? "Delete thread" : "Delete note",
-                              enabled: canEdit, role: .destructive) { session.deleteAnnotation(comment) }
-                    ]) { SymbolIcon(systemName: "ellipsis") }
-                        .remileHelp("Edit or delete this note")
                 }
             }.font(RemileType.callout).padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -137,8 +125,33 @@ struct PDFNotesPanel: View {
                 .accessibilityAddTraits(selected ? .isSelected : [])
             if session.noteDraftTarget == comment.id, session.draftContext != nil {
                 WorkspaceRule()
-                composer("", author: comment.author).id("note-composer")
+                composer("", author: authorName(comment)).id("note-composer")
             }
         }.id(comment.id)
+    }
+
+    private func authorName(_ comment: PDFSession.Comment) -> String {
+        let name = comment.author.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? "Unknown author" : name
+    }
+
+    @ViewBuilder private func noteDate(_ comment: PDFSession.Comment) -> some View {
+        if let date = comment.annotation.modificationDate {
+            Text(date, format: .dateTime.day().month(.abbreviated).year())
+                .font(RemileType.small).foregroundStyle(RemileStyle.secondaryInk)
+        }
+    }
+
+    @ViewBuilder private func noteActions(_ comment: PDFSession.Comment, hasReplies: Bool) -> some View {
+        Button("Reply") { session.beginReply(comment) }
+            .buttonStyle(RemileActionStyle(emphasis: .quiet))
+            .disabled(!canComment || session.draftContext != nil)
+        let canEdit = canComment && session.draftContext == nil
+        RemileCommandMenu(title: "Note actions", iconOnly: true, commands: [
+            .init(title: "Edit note", enabled: canEdit) { session.beginEditingNote(comment.annotation) },
+            .init(title: comment.parent == nil && hasReplies ? "Delete thread" : "Delete note",
+                  enabled: canEdit, role: .destructive) { session.deleteAnnotation(comment) }
+        ]) { SymbolIcon(systemName: "ellipsis") }
+            .remileHelp("Edit or delete this note")
     }
 }

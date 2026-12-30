@@ -29,6 +29,17 @@ struct SymbolIcon: View {
     @Published var ask = true
     @Published var foreground = true
 }
+@MainActor final class NarrowPaneState: ObservableObject {
+    @Published var pane = false
+}
+struct NarrowPaneHost: View {
+    @ObservedObject var state: NarrowPaneState
+    var body: some View {
+        ReaderSplit(side: .trailing, minimum: 250, maximum: 340, minimumContent: 380,
+                    narrowPanePresented: $state.pane, label: "writer tools",
+                    pane: { Color.red }, content: { Color.blue })
+    }
+}
 struct PanePDF: NSViewRepresentable {
     let document: PDFDocument
     func makeNSView(context: Context) -> PDFView {
@@ -159,6 +170,25 @@ Task { @MainActor in
             checkSurfaceBoundary(in: window, side: .trailing, overlay: overlay, theme: theme)
         }
     }
+    let narrow = NarrowPaneState()
+    let narrowHost = NSHostingView(rootView: NarrowPaneHost(state: narrow))
+    window.setContentSize(NSSize(width: 500, height: 100)); window.contentView = narrowHost
+    narrowHost.frame.size = NSSize(width: 500, height: 100); narrowHost.layoutSubtreeIfNeeded()
+    @MainActor func centreIsRed() -> Bool {
+        narrowHost.layoutSubtreeIfNeeded()
+        guard let bitmap = narrowHost.bitmapImageRepForCachingDisplay(in: narrowHost.bounds) else { return false }
+        narrowHost.cacheDisplay(in: narrowHost.bounds, to: bitmap)
+        guard let colour = bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.deviceRGB) else { return false }
+        return colour.redComponent > colour.blueComponent
+    }
+    precondition(!centreIsRed(), "The compact writer starts with the document visible")
+    narrow.pane = true
+    let showed = await waitFor { centreIsRed() }
+    precondition(showed, "The inspector control shows the compact pane")
+    narrow.pane = false
+    let hid = await waitFor { !centreIsRed() }
+    precondition(hid, "The inspector control returns to the document")
+    print("Passed compact writer pane follows the shared selection")
     exit(0)
 }
 app.run()

@@ -116,20 +116,26 @@ struct OverleafSyncControl: View {
     let connection: OverleafConnection
     let connectionFailed: () -> Void
     let compact: Bool
+    let reviewFiles: () -> Void
     @ObservedObject private var live: OverleafOnlineWorkspace
     @State private var accounts = false
+    @State private var localCopyDetails: String?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
-    init(library: OverleafLibrary, project: TeXProject, connection: OverleafConnection, compact: Bool = false, connectionFailed: @escaping () -> Void = {}) {
+    init(library: OverleafLibrary, project: TeXProject, connection: OverleafConnection, compact: Bool = false, connectionFailed: @escaping () -> Void = {}, reviewFiles: @escaping () -> Void = {}) {
         self.library = library; self.project = project; self.connection = connection
-        self.compact = compact; self.connectionFailed = connectionFailed; live = project.liveWorkspace
+        self.compact = compact; self.connectionFailed = connectionFailed; self.reviewFiles = reviewFiles
+        live = project.liveWorkspace
     }
     var body: some View {
         let state = status
         let ink = state.warning ? RemileStyle.warning : RemileStyle.secondaryInk
         let drafts = live.recoveredDraftsDirectory
         let detail = drafts == nil ? state.detail : state.detail + " A local draft is available from the sync menu."
-        return RemileCommandMenu(title: "Overleaf sync", iconOnly: compact, commands: syncCommands(drafts: drafts)) {
+        let localCopyIssue = live.loadingLocalCopy ? live.issue : nil
+        let iconOnly = compact || !live.reviewableAttachmentPaths.isEmpty || localCopyIssue != nil
+        return RemileCommandMenu(title: "Overleaf sync", iconOnly: iconOnly,
+                                 commands: syncCommands(drafts: drafts, localCopyIssue: localCopyIssue)) {
             HStack(spacing: 4) {
                 if let icon = state.icon {
                     icon
@@ -138,7 +144,7 @@ struct OverleafSyncControl: View {
                         .frame(width: RemileControl.iconSlot, height: RemileControl.iconSlot)
                         .accessibilityHidden(true)
                 }
-                if !compact, let label = state.label { Text(label) }
+                if !iconOnly, let label = state.label { Text(label) }
             }
             .foregroundStyle(ink)
             .frame(minWidth: RemileControl.toolHit, minHeight: RemileControl.toolHit)
@@ -146,6 +152,7 @@ struct OverleafSyncControl: View {
         }
         .accessibilityLabel("Overleaf sync").accessibilityValue(detail)
         .remileHelp(detail)
+        .remileNotice("Couldn’t open local copy", message: $localCopyDetails)
         .fixedSize()
             .onAppear {
                 project.canReviewChanges = live.reviewDecisionsReady
@@ -174,15 +181,23 @@ struct OverleafSyncControl: View {
     private var offline: Bool { !library.hasNetwork || library.offlineMode || NetworkAccess.offline }
     private var needsReview: Bool { live.requiresGitReview && !live.loadingLocalCopy }
 
-    private func syncCommands(drafts: URL?) -> [RemileMenuCommand] {
-        let canSync = live.enabled && !live.connecting && !live.reviewing && !offline
+    private func syncCommands(drafts: URL?, localCopyIssue: String?) -> [RemileMenuCommand] {
+        let canSync = live.enabled && !live.connecting && !live.reviewing && !live.syncingFiles && !offline
             && (live.usesLiveSync || live.hasGitCheckout || live.canConnectGit)
         var commands: [RemileMenuCommand] = []
+        if let localCopyIssue {
+            commands.append(.init(title: "Show error details") { localCopyDetails = localCopyIssue })
+        }
         if needsReview {
             commands.append(.init(title: "Review changes", enabled: !live.connecting, action: reviewChanges))
         }
         commands.append(.init(title: live.canConnectGit ? "Connect Git" : "Sync now",
-                              enabled: canSync, startsGroup: needsReview) { Task { await live.retry(allowKeychainApproval: true) } })
+                              enabled: canSync, startsGroup: needsReview) {
+            Task {
+                await live.retry(allowKeychainApproval: true)
+                if !live.reviewableAttachmentPaths.isEmpty, live.connected, !live.syncingFiles { reviewFiles() }
+            }
+        })
         let held = live.heldSourcePaths
         if held.count == 1, let path = held.first {
             commands.append(.init(title: "Open held file") { project.visit(file: path) })
@@ -194,8 +209,7 @@ struct OverleafSyncControl: View {
         }
         commands.append(.init(title: "Overleaf projects", startsGroup: true) { library.openLibrary() })
         if !live.usesLiveSync { commands.append(.init(title: "Git token…") { accounts = true }) }
-        let browserTitle = live.hasLocalFileChanges ? "Manage files in Overleaf" : "Open in browser"
-        commands.append(.init(title: browserTitle, enabled: !NetworkAccess.offline) {
+        commands.append(.init(title: "Open in browser", enabled: !NetworkAccess.offline) {
             if !NetworkAccess.offline { openURL(connection.webURL) }
         })
         if let drafts { commands.append(.init(title: "Open recovered drafts") { NSWorkspace.shared.open(drafts) }) }
@@ -211,7 +225,7 @@ struct OverleafSyncControl: View {
         }
         if live.loadingLocalCopy {
             if let issue = live.issue {
-                return (SymbolIcon(systemName: "exclamationmark.icloud"), "Couldn’t open", issue, true)
+                return (SymbolIcon(systemName: "exclamationmark.icloud"), nil, issue, true)
             }
             return (nil, nil, "Opening the local project copy.", false)
         }
@@ -250,9 +264,16 @@ struct OverleafSyncControl: View {
             let detail = project.dirty ? "Saving edits on this Mac before syncing." : "Saved on this Mac. Waiting to sync with Overleaf."
             return (SymbolIcon(systemName: "icloud"), nil, detail, false)
         }
+        if live.hasQueuedFileChanges {
+            return (SymbolIcon(systemName: "icloud"), nil, "Saved on this Mac. Waiting to sync file changes with Overleaf.", false)
+        }
+        if !live.reviewableAttachmentPaths.isEmpty {
+            return (SymbolIcon(systemName: "exclamationmark.icloud"), "File changes to review",
+                    "Choose Sync now to check both copies.", true)
+        }
         if live.hasLocalFileChanges {
             return (SymbolIcon(systemName: "icloud.slash"), "Local file changes",
-                    "Some file changes are only on this Mac. Manage files in Overleaf or use Git sync.", true)
+                    "Some project files are only on this Mac. Open the project in Overleaf to manage them.", true)
         }
         if live.connected, let confirmation = live.lastConfirmedAt {
             return (SymbolIcon(systemName: "checkmark.icloud"), nil, "Synced with Overleaf. Last confirmed " + confirmation.formatted(date: .abbreviated, time: .shortened) + ".", false)
@@ -291,7 +312,7 @@ struct OverleafComparison: View {
                             overlaysBoundary: true, pane: { files }, content: { comparison(for: selected) })
                     .animation(reduceMotion ? nil : RemileMotion.panel, value: showsFiles)
             } else {
-                SymbolLabel("Everything matches", systemImage: "checkmark.circle.fill")
+                SymbolLabel("Everything matches", systemImage: "checkmark.circle")
                     .foregroundStyle(RemileStyle.success)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }

@@ -223,10 +223,16 @@ enum TeXMathEditing {
     }
 
     static func allowsAcronym(in text: NSString, caret: Int) -> Bool {
-        scan(text, caret: caret, preview: false, checkpoint: nil, plainText: true) != nil
+        scan(text, caret: caret, preview: false, checkpoint: nil, prose: .outsideGroups) != nil
     }
 
-    private static func scan(_ text: NSString, caret: Int, preview: Bool, checkpoint: Checkpoints.Ticket?, plainText: Bool = false) -> Formula? {
+    static func allowsProse(in text: NSString, caret: Int) -> Bool {
+        scan(text, caret: caret, preview: false, checkpoint: nil, prose: .includingGroups) != nil
+    }
+
+    private enum ProseScope { case outsideGroups, includingGroups }
+
+    private static func scan(_ text: NSString, caret: Int, preview: Bool, checkpoint: Checkpoints.Ticket?, prose: ProseScope? = nil) -> Formula? {
         guard caret >= 0, caret <= text.length else { return nil }
         var delimiter: Delimiter?
         var literalEnd: String?
@@ -293,7 +299,7 @@ enum TeXMathEditing {
                 if environment == active, !beginsEnvironment { literalEnd = nil }
                 return
             }
-            if plainText {
+            if prose == .outsideGroups {
                 if token == "{" || (token.hasPrefix("\\") && token.hasSuffix("{") && token != #"\{"# && environment == nil) { braceDepth += 1 }
                 if token == "}" { braceDepth = max(0, braceDepth - 1) }
             }
@@ -309,7 +315,7 @@ enum TeXMathEditing {
                 return
             }
 
-            if let environment, beginsEnvironment, literalEnvironments.contains(environment) || (plainText && environment == "comment") {
+            if let environment, beginsEnvironment, literalEnvironments.contains(environment) || (prose != nil && environment == "comment") {
                 literalEnd = environment
             } else if closesMath {
                 delimiter = nil
@@ -328,14 +334,14 @@ enum TeXMathEditing {
                 default:
                     if let environment, beginsEnvironment,
                        displayEnvironments.contains(environment) || (!preview && MathMarkup.mathEnvironments.contains(environment))
-                        || (plainText && otherMathEnvironments.contains(environment)) {
+                       || (prose != nil && otherMathEnvironments.contains(environment)) {
                         delimiter = Delimiter(end: "", start: start, display: true, environment: environment)
                     }
                 }
             }
         }
         if !Task.isCancelled { checkpoint?.record(added, preview: preview) }
-        if plainText {
+        if prose != nil {
             guard !Task.isCancelled, !excluded, literalEnd == nil, delimiter == nil, braceDepth == 0 else { return nil }
             return Formula(start: caret, source: "", display: false)
         }

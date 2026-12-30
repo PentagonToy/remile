@@ -10,6 +10,17 @@ enum AppleIntelligence {
         case unavailable(String)
         var errorDescription: String? { switch self { case .unavailable(let message): return message } }
     }
+    @MainActor private static var preparedForCompletion = false
+
+    @MainActor static func prepareForCompletion() {
+        #if canImport(FoundationModels)
+        if #available(macOS 26.0, *), !preparedForCompletion {
+            preparedForCompletion = true
+            LanguageModelSession().prewarm()
+        }
+        #endif
+    }
+
     static func status() -> Status {
         #if canImport(FoundationModels)
         if #available(macOS 26.0, *) {

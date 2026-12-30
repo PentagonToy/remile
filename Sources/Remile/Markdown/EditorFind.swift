@@ -191,11 +191,16 @@ struct EditorFindBar: View {
                 searchRow(width: geometry.size.width)
             }.frame(height: 40)
             if state.showsReplace {
-                HStack(spacing: RemileControl.spacing) {
-                    TextField("Replace with", text: $state.replacement).modifier(PreferenceFieldStyle()).accessibilityLabel("Replace with").onSubmit { state.replace(all: false) }
-                    Button("Replace") { state.replace(all: false) }.disabled(!state.canReplace)
-                    Button("Replace All") { state.replace(all: true) }.disabled(!state.canReplace || state.truncated)
-                }.padding(.horizontal, RemileControl.spacing).frame(height: 36)
+                GeometryReader { geometry in
+                    HStack(spacing: RemileControl.spacing) {
+                        TextField("Replace with", text: $state.replacement).modifier(PreferenceFieldStyle())
+                            .accessibilityLabel("Replace with").onSubmit { state.replace(all: false) }
+                            .frame(minWidth: 0, maxWidth: .infinity)
+                        Button("Replace") { state.replace(all: false) }.disabled(!state.canReplace).fixedSize()
+                        Button(geometry.size.width < 410 ? "All" : "Replace All") { state.replace(all: true) }
+                            .accessibilityLabel("Replace all").disabled(!state.canReplace || state.truncated).fixedSize()
+                    }.padding(.horizontal, RemileControl.spacing).frame(height: 36)
+                }.frame(height: 36)
             }
             if let error = state.error { Text(error).font(RemileType.small).foregroundStyle(RemileStyle.warning).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, RemileControl.spacing).frame(height: 24) }
         }.font(theme.controlFont).buttonStyle(RemileToolStyle()).foregroundStyle(RemileStyle.ink).tint(RemileStyle.ink).background(theme.toolbar)

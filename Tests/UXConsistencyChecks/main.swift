@@ -114,8 +114,9 @@ Task { @MainActor in
                 try await render(ReferenceWorkspace(model: readOnlyReferences, goHome: {}), name: "reference-read-only" + suffix, size: size, dark: dark)
                 try await render(ExtensionsWorkspace(references: references, showReference: {}), name: "extensions" + suffix, size: size, dark: dark)
                 try await render(WriterWorkspace(model: WriterModel(), goHome: {}), name: "writer" + suffix, size: size, dark: dark)
-                library.importSize = size
-                try await render(OverleafProjects(library: library, open: { _ in }, prepareRemoval: { _ in true }), name: "overleaf" + suffix, size: size, dark: dark)
+                let overleafImport = OverleafProjects(library: library, open: { _ in }, prepareRemoval: { _ in true })
+                    .environment(\.remileDialogViewport, size)
+                try await render(overleafImport, name: "overleaf" + suffix, size: size, dark: dark)
             }
             let wide = CGSize(width: 1920, height: 900)
             try await render(TeXWorkspace(project: project, close: {}), name: "latex-editor-1920-" + theme, size: wide, dark: dark, checksRuler: true)

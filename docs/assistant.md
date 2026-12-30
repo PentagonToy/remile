@@ -18,6 +18,10 @@ Under **AI assistance**, choose **GitHub Copilot** for **Word completion** or **
 
 For word completion, remile sends an excerpt of the active document to GitHub. [Find evidence](workspace/search.md#find-evidence-for-a-sentence) sends your sentence and batches of matching excerpts to GitHub. The two features can use different GitHub accounts, and each account's plan and usage limits apply. [Provider setup and request limits](details/assistant.md) · [GitHub Copilot terms](https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features#github-copilot) · [Copilot account policies](https://docs.github.com/en/copilot/how-tos/manage-your-account/manage-policies) · [Third-party notices](../THIRD_PARTY_NOTICES.md#github-copilot-word-completion)
 
+## Inline suggestions
+
+Writing suggestions appear at the caret in muted text. Press Tab to accept the next word or visible code suggestion, Option-Tab to accept the whole visible suggestion, or Escape to dismiss it. Your existing text stays in place. Choose the provider under **Settings → AI**.
+
 ## Ask about the page
 
 Open Ask while reading a PDF, Markdown file or search result. Enter a question and submit it. remile sends the question and selected document evidence to the chosen provider.

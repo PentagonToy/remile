@@ -2,6 +2,7 @@ import Foundation
 
 enum ShelterStorage {
     static let vaultPreference = "extensions.obsidian.vault"
+    static let vaultBookmarkPreference = "extensions.obsidian.vaultBookmark"
     // Obsidian Sync excludes dotfiles. Keep the marker in its default Markdown sync set.
     static let markerName = "Remile Shelter Vault.md"
     private static let markerText = Data("This folder is managed by remile Shelter.\n".utf8)
@@ -13,6 +14,14 @@ enum ShelterStorage {
     static func linkedVault(defaults: UserDefaults = .standard) -> URL? {
         guard let path = defaults.string(forKey: vaultPreference), path.hasPrefix("/") else { return nil }
         return URL(fileURLWithPath: path, isDirectory: true)
+    }
+
+    static func bookmarkedVault(defaults: UserDefaults = .standard) -> URL? {
+        guard let data = defaults.data(forKey: vaultBookmarkPreference),
+              let selected = StorageFileAccess.resolveFolderBookmark(data),
+              let linked = linkedVault(defaults: defaults),
+              selected.resolvingSymlinksInPath().standardizedFileURL.path == linked.standardizedFileURL.path else { return nil }
+        return selected
     }
 
     static func folder(defaults: UserDefaults = .standard) -> URL {
@@ -36,6 +45,11 @@ enum ShelterStorage {
     }
 
     static func prepareLink(to selected: URL, defaults: UserDefaults = .standard) throws -> URL {
+        let accessingSelected = selected.startAccessingSecurityScopedResource()
+        defer { if accessingSelected { selected.stopAccessingSecurityScopedResource() } }
+        let previous = bookmarkedVault(defaults: defaults)
+        let accessingPrevious = previous?.startAccessingSecurityScopedResource() == true
+        defer { if accessingPrevious { previous?.stopAccessingSecurityScopedResource() } }
         let vault = selected.resolvingSymlinksInPath().standardizedFileURL
         let target = vault.appendingPathComponent("remile", isDirectory: true)
         let original = folder(defaults: defaults).standardizedFileURL

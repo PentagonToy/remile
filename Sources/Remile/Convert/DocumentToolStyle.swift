@@ -45,13 +45,20 @@ struct DocumentToolFileHeader: View {
     let add: () -> Void
 
     var body: some View {
-        HStack(spacing: RemileControl.spacing) {
-            Text("Files").font(theme.panelHeadingFont).accessibilityAddTraits(.isHeader)
-            Text(count.formatted()).font(RemileType.caption.monospacedDigit()).foregroundStyle(RemileStyle.secondaryInk)
-            Spacer()
-            Button(action: add) { SymbolIcon(systemName: "plus") }
-                .buttonStyle(RemileToolStyle()).disabled(busy)
-                .accessibilityLabel("Add files").remileHelp("Add files…")
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: RemileControl.spacing) {
+                Text("Files").font(theme.panelHeadingFont).accessibilityAddTraits(.isHeader)
+                Text(count.formatted()).font(RemileType.caption.monospacedDigit()).foregroundStyle(RemileStyle.secondaryInk)
+                Spacer()
+                Button(action: add) { SymbolIcon(systemName: "plus") }
+                    .buttonStyle(RemileToolStyle()).disabled(busy)
+                    .accessibilityLabel("Add files").remileHelp("Add files…")
+            }
+            if count > 1 {
+                Text("Drag to reorder, or use the file’s menu.")
+                    .font(RemileType.caption).foregroundStyle(theme.secondaryInk)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(.horizontal, RemileControl.spacing)
         .accessibilityElement(children: .contain)

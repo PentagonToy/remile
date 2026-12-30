@@ -94,10 +94,15 @@ final class LibrarySearchTests: XCTestCase {
         model.findEvidence(using: waiting)
         XCTAssertTrue(model.exploring)
         XCTAssertEqual(model.resultIDs, hits)
-        try await Task.sleep(for: .milliseconds(40))
+        for _ in 0..<150 {
+            if case .some(.checking) = model.evidenceStage { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        if case .some(.checking) = model.evidenceStage {} else { XCTFail("Expected passage checking to be visible") }
         host.layoutSubtreeIfNeeded()
         XCTAssertTrue(findPDF(host) === preview)
         model.cancelExploration()
+        XCTAssertNil(model.evidenceStage)
         XCTAssertFalse(model.exploring)
         XCTAssertTrue(model.hasSubmittedSearch)
         XCTAssertEqual(model.resultRevealID, reveal)

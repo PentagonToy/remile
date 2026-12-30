@@ -295,7 +295,12 @@ struct WriterSurface: NSViewRepresentable {
             shapeViews[object.id] = view; view.frame = object.bounds.insetBy(dx: -12, dy: -12); view.needsDisplay = true
         }
     }
-    func textDidBeginEditing(_ notification: Notification) { if let view = notification.object as? NSTextView { model.activeText = view; model.choose(nil) } }
+    func textDidBeginEditing(_ notification: Notification) {
+        guard let view = notification.object as? NSTextView else { return }
+        model.activeText = view
+        model.choose(nil)
+        EditorAssistance.prepareForEditing()
+    }
     func textViewDidChangeSelection(_ notification: Notification) {
         if let view = notification.object as? NSTextView {
             model.activeText = view; model.reflectStyle(view); assistance.selectionChanged(view)
@@ -354,6 +359,11 @@ struct WriterSurface: NSViewRepresentable {
         completionCanvas?.scheduleCompletion(in: self)
         completionCanvas?.checkCompletedWord(in: self)
     }
+    override func keyDown(with event: NSEvent) {
+        if completionCanvas?.assistance.acceptWholeSuggestion(event, in: self) == true { return }
+        super.keyDown(with: event)
+    }
+
     func acceptCompletion() -> Bool { completionCanvas?.assistance.accept(self) == true }
     override func insertTab(_ sender: Any?) {
         if !acceptCompletion() { super.insertTab(sender) }

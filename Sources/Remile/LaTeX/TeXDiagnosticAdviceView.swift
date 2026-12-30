@@ -21,8 +21,14 @@ struct TeXDiagnosticAdviceView: View {
                 HStack {
                     SymbolLabel("AI help", systemImage: "sparkles").font(RemileType.callout.weight(.semibold))
                     Spacer()
-                    if state.busy { RemileProgress().controlSize(.small); Button("Cancel") { state.cancel() } }
+                    if state.busy { Button("Cancel") { state.cancel() } }
                     else { Button(state.advice == nil ? "Ask ChatGPT" : "Ask again") { request() }.disabled(project.compiling || usage.active || usage.reason != nil).remileHelp(usage.reason ?? "Send error summaries to the selected ChatGPT model") }
+                }
+                if state.busy {
+                    HStack(spacing: RemileControl.spacing) {
+                        RemileProgress().controlSize(.small).accessibilityHidden(true)
+                        Text("Asking ChatGPT…").font(RemileType.caption).foregroundStyle(.secondary)
+                    }
                 }
                 if let advice = state.advice {
                     TeXDiagnosticAdviceContent(advice: advice, model: state.model)

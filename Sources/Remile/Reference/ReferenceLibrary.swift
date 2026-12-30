@@ -41,6 +41,9 @@ enum ReferenceDuplicates {
         func root(_ i: Int) -> Int { var x = i; while parent[x] != x { parent[x] = parent[parent[x]]; x = parent[x] }; return x }
         for (i, record) in active.enumerated() {
             var keys = record.attachments.map { "pdf:" + $0.sha256 }
+            if record.type == "book", let isbn = ReferenceBookLookup.isbn(record.fields["isbn"] ?? "") {
+                keys.append("isbn:" + isbn)
+            }
             for field in ["doi", "url"] {
                 if let raw = record.fields[field] {
                     let doi = normaliseDOI(raw)

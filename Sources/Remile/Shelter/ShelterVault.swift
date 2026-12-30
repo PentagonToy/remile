@@ -25,6 +25,7 @@ final class ShelterVault: ObservableObject {
     private let defaults: UserDefaults
     private var operation: Task<Void, Never>?
     private var refreshQueued = false
+    private var vaultAccess: (bookmark: Data, url: URL)?
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -32,6 +33,19 @@ final class ShelterVault: ObservableObject {
             if ShelterStorage.linkedVault(defaults: defaults) != nil {
                 try ShelterStorage.requireAvailable(defaults: defaults)
             }
+        }
+    }
+
+    deinit { vaultAccess?.url.stopAccessingSecurityScopedResource() }
+
+    private func restoreVaultAccess() {
+        let bookmark = defaults.data(forKey: ShelterStorage.vaultBookmarkPreference)
+        if let vaultAccess, vaultAccess.bookmark == bookmark,
+           vaultAccess.url.resolvingSymlinksInPath().standardizedFileURL.path == ShelterStorage.linkedVault(defaults: defaults)?.standardizedFileURL.path { return }
+        vaultAccess?.url.stopAccessingSecurityScopedResource()
+        vaultAccess = nil
+        if let bookmark, let url = ShelterStorage.bookmarkedVault(defaults: defaults), url.startAccessingSecurityScopedResource() {
+            vaultAccess = (bookmark, url)
         }
     }
 
@@ -91,6 +105,7 @@ final class ShelterVault: ObservableObject {
 
     func refreshForAutomation() async throws -> URL {
         guard !isOperating else { throw Failure("Wait for Shelter to finish its current operation.") }
+        restoreVaultAccess()
         try ShelterStorage.requireAvailable(defaults: defaults)
         let root = folder
         let current = try await scan(root)
@@ -257,10 +272,21 @@ final class ShelterVault: ObservableObject {
             if sources.contains(where: { self.affectedNote($0) != nil }) { try self.flushBeforeChangingFile() }
             try await self.apply(sources, root: root) { source in
                 let openNote = self.affectedNote(source)
-                try FileManager.default.trashItem(at: source, resultingItemURL: nil)
+                let moved = try await NSWorkspace.shared.recycle([source])
+                guard !moved.isEmpty else { throw Failure("Shelter couldn’t move “\(source.lastPathComponent)” to the Trash.") }
                 if openNote != nil { self.reader.close() }
             }
         }
+    }
+
+    func showInFinder(_ items: [Item]) {
+        let urls = items.map { item in
+            switch item {
+            case .note(let note): note.url
+            case .folder(let path): folder.appendingPathComponent(path, isDirectory: true)
+            }
+        }
+        if !urls.isEmpty { NSWorkspace.shared.activateFileViewerSelecting(urls) }
     }
 
     func checkedSources(_ items: [Item], root: URL) throws -> [URL] {
@@ -269,11 +295,11 @@ final class ShelterVault: ObservableObject {
         return sources
     }
 
-    private func apply<Element>(_ items: [Element], root: URL, change: (Element) throws -> Void) async throws {
+    private func apply<Element>(_ items: [Element], root: URL, change: (Element) async throws -> Void) async throws {
         var completed = 0
         do {
             for item in items {
-                try change(item)
+                try await change(item)
                 completed += 1
             }
         } catch {
@@ -317,6 +343,7 @@ final class ShelterVault: ObservableObject {
             completion?("Wait for Shelter to finish its current operation.")
             return
         }
+        restoreVaultAccess()
         let folder = self.folder
         busy = true
         error = nil

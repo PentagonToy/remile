@@ -316,7 +316,7 @@ struct MarkdownPreview: View {
             if rendering.showsWebPreview {
                 MarkdownCanvas(model: rendering, dark: colorScheme == .dark, scale: scale, wide: wide, serif: serif)
             } else if source.isEmpty, rendering.message == nil {
-                RemileEmptyState("Nothing to preview", systemImage: "doc.text")
+                RemileEmptyState("Nothing to preview")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 Color.clear.accessibilityHidden(true)

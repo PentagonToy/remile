@@ -117,10 +117,15 @@ struct RemileDropdownPanel<Content: View>: NSViewRepresentable {
             position(panel, host: host, in: parent, anchor: anchor, edge: edge)
         }
 
+        static func visibleFrame(for window: NSWindow, at location: NSPoint? = nil) -> NSRect {
+            let screen = location.flatMap { point in NSScreen.screens.first { $0.frame.contains(point) } }
+            return (screen ?? window.screen)?.visibleFrame ?? window.frame
+        }
+
         private func position(_ panel: Panel, host: NSHostingView<AnyView>, in parent: NSWindow, anchor: NSView, edge: Edge) {
             let button = contextLocation.map { NSRect(origin: $0, size: .zero) }
                 ?? parent.convertToScreen(anchor.convert(anchorRect ?? anchor.bounds, to: nil))
-            let screen = parent.screen?.visibleFrame ?? parent.frame
+            let screen = Self.visibleFrame(for: parent, at: contextLocation)
             let size = host.fittingSize
             let below = button.minY - size.height - 2
             let above = button.maxY + 2

@@ -32,7 +32,7 @@ struct MarkdownWorkspace: View {
     @AppStorage("editor.showExternalEdits") private var showExternalEdits = false
     @AppStorage("editor.focusMode") private var focusMode = false
     @AppStorage("markdown.livePreview") private var livePreview = true
-    @AppStorage("markdown.fontSize") private var fontSize = 18.0
+    @AppStorage("markdown.fontSize") private var fontSize = EditorSourceEditing.defaultMarkdownFontSize
     @AppStorage("reader.markdownSerif") private var serif = false
     @Environment(\.workspaceForeground) private var workspaceForeground
     @Environment(\.workspaceVisualTheme) private var theme
@@ -50,10 +50,10 @@ struct MarkdownWorkspace: View {
         @Published var mode: Mode
         @Published var references = false
         @Published var outline = false
-        @Published var expanded = true
         @Published var settings = false
         @Published var printing = false
         @Published var ask = false
+        @Published var compactSplitSource = true
         @Published var paneReset = UUID()
         @Published var error: String?
         init(mode: Mode) { self.mode = mode }
@@ -85,6 +85,7 @@ struct MarkdownWorkspace: View {
             WorkspaceRule()
             ReaderSplit(sizing: .outline, isPresented: presentation.outline, animatesResizing: false, minimum: 180, maximum: 300, minimumContent: 580, label: "outline", revealToken: presentation.paneReset.uuidString, paneSurface: RemileStyle.sidebar,
                         contentSurface: presentation.mode == .read ? RemileStyle.background : lineNumbers ? RemileStyle.editorBar : RemileStyle.surface,
+                        dividerToolbars: presentation.mode == .split ? (DocumentTabMetrics.height, DocumentTabMetrics.height) : (0, 0),
                         overlaysBoundary: true,
                         pane: {
                 outlinePanel.opacity(presentation.outline ? 1 : 0)
@@ -178,6 +179,9 @@ struct MarkdownWorkspace: View {
     }
     private func find(_ action: NSTextFinder.Action) {
         if presentation.mode == .read { presentation.mode = .edit }
+        if presentation.mode == .split && (action == .showFindInterface || action == .showReplaceInterface) {
+            presentation.compactSplitSource = true
+        }
         editor.find(action)
     }
     private var workspaceShortcuts: [RemileMenuCommand] {
@@ -257,11 +261,16 @@ struct MarkdownWorkspace: View {
         HStack(spacing: RemileControl.spacing) {
                 if let notesToggle { notesToggle }
                 if let title {
-                    Text(title).font(theme.controlFont.weight(.semibold)).lineLimit(1).remileHelp(title)
+                    Text(title).font(RemileType.documentTitle).lineLimit(1).truncationMode(.middle).remileHelp(title)
                 } else {
-                    Text("Markdown").font(RemileType.heading)
+                    Text("Markdown").font(RemileType.documentTitle).lineLimit(1)
                 }
-                Button { presentation.outline.toggle() } label: { SymbolIcon(systemName: "list.bullet.indent") }.remileHelp("Show document outline").accessibilityLabel("Document outline")
+                Button { presentation.outline.toggle() } label: {
+                    SymbolIcon(systemName: "list.bullet.indent")
+                        .foregroundStyle(presentation.outline ? theme.accent : theme.ink)
+                }
+                .remileHelp(presentation.outline ? "Hide outline" : "Show outline").accessibilityLabel("Document outline")
+                .accessibilityAddTraits(presentation.outline ? .isSelected : [])
                 if !liveFormatting && compact {
                     RemileMenuPicker(title: "Document mode", value: presentation.mode.rawValue, selection: $presentation.mode,
                                      options: Mode.allCases, label: \.rawValue).fixedSize()
@@ -292,22 +301,32 @@ struct MarkdownWorkspace: View {
     }
     private var outlinePanel: some View {
         VStack(spacing: 0) {
-            DisclosureGroup("Outline", isExpanded: $presentation.expanded) { EmptyView() }.font(RemileType.callout.weight(.semibold)).padding(12)
-            if presentation.expanded {
-                if preview.sections.isEmpty { Text("No headings in this file").font(RemileType.small).foregroundStyle(.secondary).padding(12) }
-                else { ScrollView {
+            HStack {
+                Text("Outline").font(RemileType.callout.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button { presentation.outline = false } label: { SymbolIcon(systemName: "xmark") }
+                    .buttonStyle(RemileToolStyle()).accessibilityLabel("Close outline").remileHelp("Close outline")
+            }.padding(.horizontal, 12).frame(height: DocumentTabMetrics.height).background(theme.toolbar)
+            WorkspaceRule()
+            if preview.sections.isEmpty {
+                Text("No headings in this file").font(RemileType.small).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                Spacer(minLength: 0)
+            } else {
+                ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {
                         ForEach(preview.sections, id: \.number) { section in
                             Button { editor.reveal(line: section.line); preview.reveal(section: section.number) } label: {
-                                Text(section.title).font(RemileType.callout).lineLimit(2).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading).padding(10)
-                            }.buttonStyle(.plain)
+                                Text(section.title).font(RemileType.callout.weight(section.level == 1 ? .semibold : .regular))
+                                    .lineLimit(2).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.leading, CGFloat(section.level - 1) * 10 + 10).padding(.trailing, 10).padding(.vertical, 7)
+                                    .contentShape(Rectangle())
+                            }.buttonStyle(RemilePressStyle()).modifier(RemilePointerFeedback())
                         }
                     }.padding(4)
-                } }
+                }.scrollBounceBehavior(.basedOnSize)
             }
-            if !presentation.expanded || preview.sections.isEmpty { Spacer(minLength: 0) }
         }.frame(maxHeight: .infinity, alignment: .top).background(RemileStyle.sidebar)
-            .animation(reduceMotion ? nil : RemileMotion.disclosure, value: presentation.expanded)
     }
     private var documentContent: some View {
         ReaderSplit(side: .trailing, isPresented: presentation.ask, animatesResizing: false, initial: 330, minimum: 240, maximum: 420, minimumContent: 280, preferPaneWhenNarrow: true, label: "Markdown Ask", revealToken: presentation.paneReset.uuidString, paneSurface: theme.pane, overlaysBoundary: true, pane: {
@@ -330,25 +349,33 @@ struct MarkdownWorkspace: View {
             case .edit:
                 editorView.modifier(RemileNavigationContent()).transition(RemileMotion.arrival)
             case .split:
-                ReaderSplit(sizing: .equal, minimum: 280, maximum: .greatestFiniteMagnitude, minimumContent: 280,
-                            preferPaneWhenNarrow: true, label: "Markdown editor", revealToken: presentation.paneReset.uuidString,
-                            paneSurface: RemileStyle.surface, contentSurface: RemileStyle.background,
-                            dividerToolbars: (DocumentTabMetrics.height, DocumentTabMetrics.height),
-                            dividerToolbarFocus: (workspaceForeground && focusedPane == .source, workspaceForeground && focusedPane == .preview),
-                            overlaysBoundary: true,
-                            pane: { splitPane(.source) { editorView } },
-                            content: { splitPane(.preview) { previewView } })
-                    .modifier(RemileNavigationContent()).transition(RemileMotion.arrival)
+                GeometryReader { geometry in
+                    let compact = geometry.size.width < 280 + 280 + ReaderSplit<EmptyView, EmptyView>.handleWidth
+                    ReaderSplit(sizing: .equal, minimum: 280, maximum: .greatestFiniteMagnitude, minimumContent: 280,
+                                preferPaneWhenNarrow: true, narrowPanePresented: $presentation.compactSplitSource,
+                                label: "Markdown editor", revealToken: presentation.paneReset.uuidString,
+                                paneSurface: RemileStyle.surface, contentSurface: RemileStyle.background,
+                                dividerToolbars: (DocumentTabMetrics.height, DocumentTabMetrics.height),
+                                dividerToolbarFocus: (workspaceForeground && focusedPane == .source, workspaceForeground && focusedPane == .preview),
+                                overlaysBoundary: true,
+                                pane: { splitPane(.source, compact: compact) { editorView } },
+                                content: { splitPane(.preview, compact: compact) { previewView } })
+                }.modifier(RemileNavigationContent()).transition(RemileMotion.arrival)
             }
         }.animation(reduceMotion ? nil : RemileMotion.navigation, value: presentation.mode)
     }
 
-    private func splitPane<Content: View>(_ pane: DocumentPane, @ViewBuilder content: () -> Content) -> some View {
+    private func splitPane<Content: View>(_ pane: DocumentPane, compact: Bool, @ViewBuilder content: () -> Content) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 3) {
                 Text(pane == .source ? "Source" : "Preview").font(theme.controlFont.weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 4)
+                if compact {
+                    Button(pane == .source ? "Preview" : "Source") {
+                        presentation.compactSplitSource = pane != .source
+                    }.accessibilityLabel(pane == .source ? "Show preview" : "Show source")
+                }
                 if pane == .source {
                     formatMenu
                     findButton
@@ -357,7 +384,7 @@ struct MarkdownWorkspace: View {
                 } else {
                     Button { preview.revealSource() } label: { SymbolIcon(systemName: "arrow.left") }
                         .disabled(!preview.showsWebPreview).accessibilityLabel("Show preview selection in source").remileHelp("Show preview selection in source")
-                    ReaderZoomControls(zoom: zoom, text: true)
+                    ReaderZoomControls(zoom: zoom, text: true, compact: compact)
                     if !livePreview {
                         Button(action: render) { SymbolIcon(systemName: "arrow.clockwise") }
                             .accessibilityLabel("Refresh preview").remileHelp("Refresh preview")

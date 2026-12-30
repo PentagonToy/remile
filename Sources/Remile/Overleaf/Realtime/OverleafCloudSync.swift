@@ -17,6 +17,11 @@ import Foundation
     private let makeChannel: () -> any OverleafLiveChannel
     private let authenticate: (UUID) async throws -> Void
     private let mayStart: () -> Bool
+    typealias AttachmentWriter = (OverleafConnection, String, String, String, Data?) async throws -> Void
+    private let writeAttachment: AttachmentWriter
+    private var publishingFiles = false
+    private var fileWriteRetryAt = Date.distantPast
+    private(set) var fileChangeIssue: String?
     private let loadAttachments: (Set<String>, OverleafConnection) async throws -> [String: Data]
     private let notify: () -> Void
     private let journal: URL
@@ -54,13 +59,15 @@ import Foundation
     private(set) var issue: String?
     private(set) var recoveredDraftsDirectory: URL?
     private(set) var lastConfirmedAt: Date?
-    private(set) var hasLocalFileChanges = false
+    private(set) var localFileChangePaths: [String] = []
+    private(set) var hasQueuedFileChanges = false
+    var hasLocalFileChanges: Bool { !localFileChangePaths.isEmpty }
     var reconnecting: Bool { reconnectTask != nil }
-    var syncingFiles: Bool { updatingTree || attachmentTask != nil }
+    var syncingFiles: Bool { updatingTree || attachmentTask != nil || publishingFiles }
     var heldSourcePaths: [String] { heldSources.keys.compactMap { paths[$0] }.sorted() }
-    var hasAttachmentsToCheck: Bool { !remoteAttachmentDigests.isEmpty }
+    var hasAttachmentsToCheck: Bool { hasQueuedFileChanges || !remoteAttachmentDigests.isEmpty }
     var safeToSwitch: Bool {
-        connected && attachmentTree == nil && !updatingTree && pending == 0 && project?.dirty == false && project?.fileRevision == fileRevision
+        connected && attachmentTree == nil && !publishingFiles && !updatingTree && pending == 0 && project?.dirty == false && project?.fileRevision == fileRevision
     }
 
     func confirmsSource(_ source: String, document: String, path: String) -> Bool {
@@ -72,11 +79,14 @@ import Foundation
          authenticate: @escaping (UUID) async throws -> Void = { try await OverleafWebIdentity.restore($0) },
          mayStart: @escaping () -> Bool = { true },
          loadAttachments: @escaping (Set<String>, OverleafConnection) async throws -> [String: Data] = OverleafLiveDownload.attachments,
+         writeAttachment: @escaping AttachmentWriter = {
+             try await OverleafReviewWrite.writeAttachment($0, entity: $1, folder: $2, name: $3, bytes: $4)
+         },
          notify: @escaping () -> Void) {
         self.project = project; self.library = library; self.connection = connection
         self.makeChannel = makeChannel ?? { OverleafLiveSocket(project: connection.projectID, profile: connection.profileID) }
         self.authenticate = authenticate; self.mayStart = mayStart; self.notify = notify
-        self.loadAttachments = loadAttachments
+        self.loadAttachments = loadAttachments; self.writeAttachment = writeAttachment
         journal = library.directory.appendingPathComponent("CloudWebSocket", isDirectory: true)
     }
 
@@ -166,7 +176,7 @@ import Foundation
     private func snapshots(for documents: [String], channel: any OverleafLiveChannel) async throws -> [String: OverleafLive.Snapshot] {
         try await withThrowingTaskGroup(of: (String, OverleafLive.Snapshot).self) { group in
             var remaining = documents.makeIterator()
-            for _ in 0..<4 {
+            for _ in 0..<DocumentWorkerPool.limit {
                 guard let item = remaining.next() else { break }
                 group.addTask { (item, try await channel.join(item)) }
             }
@@ -186,7 +196,8 @@ import Foundation
             let localPaths = Set(project.treeFiles).union(project.treeFolders)
             updateLocalFileStatus(project)
             // Extra local files need a status update, but don't invalidate open server documents.
-            if remoteFilePaths.isSubset(of: localPaths) { fileRevision = project.fileRevision }
+            let deletions = ((try? OverleafFileChanges.read(project.root)) ?? [:]).filter { $0.value.after == nil }.keys
+            if remoteFilePaths.subtracting(deletions).isSubset(of: localPaths) { fileRevision = project.fileRevision }
         }
         notify()
         guard connected, !updatingTree, sender == nil, activePath == nil, let project,
@@ -208,13 +219,11 @@ import Foundation
         let root = project.root, expected = remoteAttachmentDigests, attempt = epoch, scan = UUID()
         let cached = force ? [:] : localAttachments
         attachmentScan = scan
-        let worker = Task.detached(priority: .utility) {
-            try OverleafLiveAttachmentScan.scan(paths: expected.keys.sorted(), root: root, cached: cached)
-        }
-        let measured = try? await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+        let measured = try? await OverleafLiveAttachmentScan.scan(paths: expected.keys.sorted(), root: root, cached: cached)
         guard let measured, !Task.isCancelled, epoch == attempt, attachmentScan == scan, project.root == root,
               remoteAttachmentDigests == expected else { return }
-        let changed = localAttachments.mapValues(\.digest) != measured.mapValues(\.digest)
+        let changed = localAttachments.count != measured.count ||
+            measured.contains { localAttachments[$0.key]?.digest != $0.value.digest }
         localAttachments = measured
         updateLocalFileStatus(project)
         if connected, changed {
@@ -225,10 +234,163 @@ import Foundation
         notify()
     }
 
+    var reviewableAttachmentPaths: [String] {
+        localFileChangePaths.filter { remoteAttachmentDigests[$0] != nil }
+    }
+
+    func reviewAttachment(_ path: String) async throws -> OverleafFileChanges.Review {
+        guard connected, !syncingFiles, let project, let tree,
+              let file = try tree.files().first(where: { $0.value.path == path && $0.value.kind == .file }) else {
+            throw OverleafGit.Failure("This file is unavailable. Reconnect to Overleaf and try again.")
+        }
+        let attempt = epoch, root = project.root
+        let target = try TeXFileSystem.url(path, root: root)
+        let local = try OverleafFileChanges.localContents(target)
+        let queued = try OverleafFileChanges.read(root)[path]
+        guard let remote = try await loadAttachments([path], connection)[path] else {
+            throw OverleafSourceFiles.Failure.uncertain
+        }
+        try check(attempt)
+        guard !syncingFiles, try self.tree?.files()[file.key] == file.value,
+              try OverleafFileChanges.localContents(target) == local,
+              try OverleafFileChanges.read(root)[path] == queued else { throw OverleafSourceFiles.Failure.stale }
+        return .init(path: path, entity: file.key, local: local, overleaf: remote, queued: queued)
+    }
+
+    func resolveAttachment(_ review: OverleafFileChanges.Review, useLocal: Bool) async throws {
+        try await resolveAttachment(.init(path: review.path, revision: review.fingerprint().revision, keep: useLocal ? .local : .overleaf))
+    }
+
+    func resolveAttachment(_ decision: OverleafFileChanges.Resolution) async throws {
+        guard let project, let channel = socket else { throw OverleafSourceFiles.Failure.stale }
+        let attempt = epoch, root = project.root, path = decision.path
+        let review = try await reviewAttachment(path)
+        let fingerprint = try await review.fingerprint()
+        guard fingerprint.revision == decision.revision else {
+            throw OverleafGit.Failure("This file changed during review. Check the new copies.")
+        }
+        try check(attempt)
+        guard !syncingFiles, project.root == root,
+              try OverleafFileChanges.read(root)[path] == review.queued else { throw OverleafSourceFiles.Failure.stale }
+        let useLocal = decision.keep == .local
+        guard let tree, try tree.files()[review.entity]?.path == path else { throw OverleafSourceFiles.Failure.stale }
+        let target = try TeXFileSystem.url(path, root: root)
+        if useLocal {
+            guard try OverleafFileChanges.localContents(target) == review.local else { throw OverleafSourceFiles.Failure.stale }
+            _ = try OverleafDraft.keepRecoveryCopy(path: path, contents: review.overleaf, root: root)
+            try OverleafFileChanges.set(.init(before: fingerprint.overleaf, after: fingerprint.local), at: path, root: root)
+            updateLocalFileStatus(project)
+        } else {
+            if let local = review.local { _ = try OverleafDraft.keepRecoveryCopy(path: path, contents: local, root: root) }
+            try StorageFileAccess.replace(target, with: review.overleaf) { coordinated in
+                guard try OverleafFileChanges.localContents(coordinated) == review.local else {
+                    throw OverleafSourceFiles.Failure.stale
+                }
+            }
+            try OverleafFileChanges.set(nil, at: path, root: root)
+            project.attachmentContentsChanged()
+            try await updateTree(tree, channel: channel, attempt: attempt, refreshedFiles: [review.entity],
+                                 downloaded: [path: review.overleaf])
+        }
+        recoveredDraftsDirectory = try OverleafDraft.recoveredCopies(root)
+        fileChangeIssue = nil
+        fileWriteRetryAt = .distantPast
+        notify()
+    }
+
+    func publishLocalFileChanges() async {
+        guard connected, !syncingFiles, !Task.isCancelled, Date() >= fileWriteRetryAt,
+              let project, let tree, activePath == nil, !project.dirty else { return }
+        let root = project.root, attempt = epoch
+        let queued: [String: OverleafFileChanges.Change]
+        do { queued = try OverleafFileChanges.read(root) }
+        catch { fileChangeIssue = error.localizedDescription; notify(); return }
+        hasQueuedFileChanges = !queued.isEmpty
+        guard !queued.isEmpty else {
+            if fileChangeIssue != nil { fileChangeIssue = nil; notify() }
+            return
+        }
+        publishingFiles = true
+        notify()
+        defer {
+            publishingFiles = false
+            if let remaining = try? OverleafFileChanges.read(root) { hasQueuedFileChanges = !remaining.isEmpty }
+            notify()
+        }
+        var blocked: [String] = []
+        do {
+            let remote = try tree.files()
+            let byPath = Dictionary(uniqueKeysWithValues: remote.map { ($0.value.path, $0.key) })
+            for (path, change) in queued.sorted(by: { $0.key < $1.key }) {
+                try check(attempt)
+                guard treeUpdate == nil else { return }
+                let target = try TeXFileSystem.url(path, root: root)
+                let id = byPath[path]
+                var current: Data?
+                if let id {
+                    guard remote[id]?.kind == .file else { blocked.append(path); continue }
+                    current = try await loadAttachments([path], connection)[path]
+                    guard current != nil else { throw OverleafSourceFiles.Failure.uncertain }
+                }
+                try check(attempt)
+                guard attachmentTree == nil, !updatingTree,
+                      try OverleafFileChanges.read(root)[path] == change,
+                      try self.tree?.files().first(where: { $0.value.path == path })?.key == id else { continue }
+                let bytes = try OverleafFileChanges.localContents(target)
+                let localDigest = try bytes.map(OverleafLiveAttachmentScan.digest)
+                guard change.matchesLocal(localDigest) else {
+                    if localDigest == change.before {
+                        try OverleafFileChanges.set(nil, at: path, root: root)
+                    } else { blocked.append(path) }
+                    continue
+                }
+                switch change.compare(remote: try current.map(OverleafLiveAttachmentScan.digest)) {
+                case .confirmed:
+                    if let id, let current, let activeTree = self.tree {
+                        guard let channel = socket else { throw CancellationError() }
+                        try await updateTree(activeTree, channel: channel, attempt: attempt, refreshedFiles: [id],
+                                             downloaded: [path: current])
+                    }
+                    guard try OverleafFileChanges.read(root)[path] == change else { continue }
+                    try OverleafFileChanges.set(nil, at: path, root: root)
+                case .conflict:
+                    blocked.append(path)
+                case .send:
+                    guard let id, let folder = tree.parent(of: id) else { blocked.append(path); continue }
+                    try await writeAttachment(connection, id, folder, target.lastPathComponent, bytes)
+                    try check(attempt)
+                    // Rejoin for the authoritative tree. An acknowledged request alone does not clear the journal.
+                    await close(error: nil, attempt: attempt)
+                    publishingFiles = false
+                    await start()
+                    return
+                }
+            }
+            fileChangeIssue = blocked.first.map { "Check the Overleaf version of “\($0)”. Your local change is kept." }
+            if !blocked.isEmpty { fileWriteRetryAt = Date().addingTimeInterval(30) }
+            await checkLocalAttachments(force: true)
+        } catch is CancellationError {
+            return
+        } catch {
+            fileWriteRetryAt = Date().addingTimeInterval(30)
+            fileChangeIssue = error.localizedDescription
+            // A dropped reply might follow a completed write. Rejoin before considering another write.
+            if connected, epoch == attempt {
+                await close(error: nil, attempt: attempt)
+                publishingFiles = false
+                await start()
+            }
+        }
+    }
+
     private func updateLocalFileStatus(_ project: TeXProject) {
         let localPaths = Set(project.treeFiles).union(project.treeFolders)
-        hasLocalFileChanges = localPaths != remoteFilePaths
-            || remoteAttachmentDigests.contains { localAttachments[$0.key]?.digest != $0.value }
+        if let queued = try? OverleafFileChanges.read(project.root) { hasQueuedFileChanges = !queued.isEmpty }
+        guard let remoteFilePaths else { return }
+        let changedAttachments = remoteAttachmentDigests.keys.filter {
+            localAttachments[$0]?.digest != remoteAttachmentDigests[$0]
+        }
+        localFileChangePaths = localPaths.symmetricDifference(remoteFilePaths).union(changedAttachments).sorted()
     }
 
     func finishPendingEdits() async {
@@ -459,6 +621,7 @@ import Foundation
         let previous = try tree?.files() ?? [:]
         let previousDigests = tree?.attachmentDigests ?? [:]
         let current = try next.files()
+        let queued = try OverleafFileChanges.read(project.root)
         guard current.values.contains(where: \.text), current.values.filter(\.text).count <= 256 else {
             throw OverleafLiveWire.Failure.changedTree
         }
@@ -527,15 +690,20 @@ import Foundation
             guard let digest = downloadedDigests[path] ?? previousDigests[id] else { throw OverleafLiveWire.Failure.changedTree }
             attachmentDigests[id] = digest
             attachmentPaths[path] = digest
-            guard let data = receivedAttachments[path] else { continue }
+            guard let data = receivedAttachments[path], queued[path] == nil else { continue }
             let present = project.treeFiles.contains(path)
             let firstBaseline = previousDigests[id] == nil && (tree == nil || previous[id] == file)
             let unchangedRemote = previous[id]?.path == path && previousDigests[id] == digest
             // Learning or rechecking the same remote file must not replace an existing local edit.
             if present, firstBaseline || unchangedRemote { continue }
+            if present, let previousID = oldByPath[path], let baseline = previousDigests[previousID],
+               let local = try OverleafFileChanges.localContents(TeXFileSystem.url(path, root: project.root)) {
+                let localDigest = try OverleafLiveAttachmentScan.digest(local)
+                if localDigest != baseline && localDigest != digest { continue }
+            }
             pathsToWrite.insert(path); filesToWrite[path] = data
         }
-        for file in previous.values where file.kind != .folder && !currentPaths.contains(file.path) {
+        for file in previous.values where file.kind != .folder && !currentPaths.contains(file.path) && queued[file.path] == nil {
             pathsToWrite.insert(file.path)
         }
 
@@ -686,9 +854,30 @@ import Foundation
 
     func reconnect() async {
         reconnectAttempts = 0
-        if let socket, connected, attachmentTree != nil { startAttachments(channel: socket, attempt: epoch) }
-        else if connected { await checkLocalAttachments(force: true) }
-        else { await start() }
+        fileWriteRetryAt = .distantPast
+        await publishLocalFileChanges()
+        guard connected, let socket else { await start(); return }
+        if attachmentTree != nil {
+            startAttachments(channel: socket, attempt: epoch)
+            await attachmentTask?.value
+            return
+        }
+        let attempt = epoch
+        await checkLocalAttachments(force: true)
+        guard connected, epoch == attempt, !Task.isCancelled, attachmentTree == nil, let tree else { return }
+
+        // A web upload can change the bytes without a file event reaching this editor.
+        let changed = Set(localFileChangePaths)
+        guard !changed.isEmpty, let files = try? tree.files() else { return }
+        let ids = files.compactMap { id, file in
+            file.attachment && changed.contains(file.path) ? id : nil
+        }
+        guard !ids.isEmpty else { return }
+        attachmentIDs.formUnion(ids)
+        attachmentTree = tree
+        attachmentRevision = UUID()
+        startAttachments(channel: socket, attempt: attempt)
+        await attachmentTask?.value
     }
 
     func stop() async { await close(error: nil, attempt: epoch) }

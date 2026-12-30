@@ -12,7 +12,8 @@ A local workspace for PDF, Markdown and LaTeX documents.
 - **Writer** — Write paged documents, edit supported DOCX content and export a PDF copy.
 - **Markdown** — Write in Edit, read the rendered document, or keep both together in Split.
 - **PDF** — Read and annotate PDFs in bottom tabs, present pages in Slide View and find matching passages across your local library.
-- **LaTeX** — Edit in source tabs with project path completion, drop folders into Files and compile to PDF.
+- **Surf** — Find papers online, collect available PDFs in a tray and use library access when needed. See [Surf](docs/workspace-layout.md#find-papers-with-surf).
+- **LaTeX** — Edit project files with path completion, drop folders into Files and compile to PDF.
 - **Overleaf** — Browse your account and download projects as needed. Edit them in the LaTeX workspace with automatic Git synchronisation in Online mode. Comments and suggestions connect separately.
 - **Extensions** — Read selected reMarkable folders over SSH or import local Zotero libraries into Reference. See [setup and limits](docs/extensions.md).
 - **Reference** — Keep citations and PDFs together. Review duplicates, lock citation keys and reuse attachments across matching records. See [Reference](docs/reference.md).
@@ -88,7 +89,7 @@ https://github.com/user-attachments/assets/f48412c2-8361-43cb-8dfb-abd2ef87d3e8
 
 remile. is a native Swift application. It uses Sparkle for in-app updates.
 
-Sources live in `Sources/Remile`. `tools/prepare_app.sh` builds and packages `remile.app`. Set `REMILE_BUILD_DIRECTORY` to an external output directory.
+Sources live in `Sources/Remile`. `tools/prepare_app.sh` builds and packages `remile.app`. Set `REMILE_BUILD_DIRECTORY` to an external output directory. Packaged apps use Remile's public service contact for Unpaywall; set `REMILE_UNPAYWALL_CONTACT_EMAIL` to override it when packaging.
 
 Use a full Xcode installation for XCTest. Command Line Tools alone do not include it. Run the standard tests with an external build directory:
 

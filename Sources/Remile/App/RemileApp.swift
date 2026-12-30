@@ -252,15 +252,13 @@ private struct HomeCommands: Commands {
             }.keyboardShortcut("s", modifiers: [.command, .shift]).disabled(!hasReadableDocument)
         }
         CommandGroup(after: .saveItem) {
-            Button(model.showsEditor && model.texProject != nil ? "Close Tab" : "Close Document") {
+            Button("Close Document") {
                 if model.showsLibraryDocument { model.closeLibraryDocument() }
                 else if model.closesWithDocument, model.showsEditor {
-                    if model.texProject?.closeSelectedFileTab() != true { NSApp.keyWindow?.performClose(nil) }
+                    NSApp.keyWindow?.performClose(nil)
                 }
                 else if model.showsEditor, model.writer != nil { model.closeWriter() }
-                else if model.showsEditor, let project = model.texProject {
-                    if !project.closeSelectedFileTab() { model.closeTeXEditor() }
-                }
+                else if model.showsEditor, model.texProject != nil { model.closeTeXEditor() }
                 else if model.showsEditor, model.reader.url != nil { model.reader.close() }
                 else { NSApp.keyWindow?.performClose(nil) }
             }.keyboardShortcut("w")

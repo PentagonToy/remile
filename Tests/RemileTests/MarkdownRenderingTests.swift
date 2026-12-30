@@ -105,6 +105,7 @@ final class MarkdownRenderingTests: XCTestCase {
         }
         XCTAssertEqual(SearchMarkdown.headings("\n \t\n# First\nText").map(\.line), [2])
         XCTAssertEqual(SearchMarkdown.headings("Intro\n# First\n~~~\n## Hidden\n~~~\n## Second").map(\.line), [0, 1, 5])
+        XCTAssertEqual(SearchMarkdown.headings("Intro\n# First\n~~~\n## Hidden\n~~~\n## Second\n###### Deep").map(\.level), [1, 1, 2, 6])
     }
 
     func testMathPasteNormalisesExplicitDelimitersAndPreservesCode() {

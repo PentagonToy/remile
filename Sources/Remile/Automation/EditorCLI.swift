@@ -177,6 +177,16 @@ import PDFKit
                 request.show = flags.contains("--show")
                 request.target = option("--target").flatMap(UUID.init(uuidString:))
                 if request.action == "read" { request.sourceExcerpt = sourceExcerpt }
+                if request.action == "resolve-files", let path = option("--source-file") {
+                    let file = URL(fileURLWithPath: path)
+                    let info = try file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+                    guard info.isRegularFile == true, (info.fileSize ?? Int.max) <= 256_000 else {
+                        throw Failure("Use a regular JSON file smaller than 256 KB.")
+                    }
+                    let data = try Data(contentsOf: file)
+                    guard data.count <= 256_000 else { throw Failure("Use a JSON file smaller than 256 KB.") }
+                    request.overleafFileChoices = try JSONDecoder().decode([OverleafFileChanges.Resolution].self, from: data)
+                }
                 return try await send(request)
             case "reference":
                 if positionals.first == "recognise" {
@@ -185,6 +195,8 @@ import PDFKit
                     return try await send(request)
                 }
                 return emit(try ReferenceCLI.response(parsed))
+            case "surf":
+                return emit(try await SurfCLI.response(parsed))
             case "library-search":
                 let query = positionals.joined(separator: " ")
                 _ = try LibraryIndex.queryTerms(query)
@@ -335,13 +347,38 @@ import PDFKit
         "overleaf show --id overleaf:PROJECT_ID [--connection UUID] [--target UUID]",
         "overleaf open --id overleaf:PROJECT_ID [--connection UUID] [--target UUID] [--show]",
         "overleaf read --id overleaf:PROJECT_ID --file relative.tex [--connection UUID] [--target UUID] [--start-line N | --find TEXT [--before N]] [--lines N]",
+        "overleaf file-conflicts --id overleaf:PROJECT_ID [--connection UUID] [--target UUID] [--file project-relative-path]",
+        "overleaf resolve-files --id overleaf:PROJECT_ID [--connection UUID] [--target UUID] --source-file /absolute/choices.json",
         "overleaf review --id overleaf:PROJECT_ID [--connection UUID] [--target UUID] [--format json|markdown|bundle] [--output /absolute/new-file]",
         "review [/absolute/project] [--run|--stop|--clear|--criteria] [--file relative.tex] [--format markdown|json] [--output /absolute/new-file] (run/clear/stop use the running app)",
         "help [COMMAND [ACTION] | --find \"task words\"]",
         "version",
         "documents",
         "diagnostics",
-        "reference recognise --id UUID --expected-revision UUID | storage | passages --id UUID | save-passage --id UUID --attachment UUID --expected-sha256 HASH --page N --start UTF16 --length UTF16 | evidence --id UUID --attachment UUID [--page N] | suggest (--library UUID | --libraries UUID,UUID) [--query text] [--context sentence] [--limit 1..50] | citation --id UUID [--kind latex|markdown] | libraries | list [--library UUID] [--query text] [--sort title|author|publication|year|publisher|key|type|added] [--order asc|desc] [--limit 1..200] [--offset N] [--trash] | show --id UUID | export [--library UUID] [--id UUID] [--output /absolute/new.bib] | import --library UUID --source-file /absolute/file.pdf|file.bib | collect --library UUID --source-file /absolute/file.pdf | update|attach --id UUID --expected-revision UUID --source-file /absolute/file | detach --id UUID --expected-revision UUID --attachment UUID | trash|restore|regenerate-key --id UUID --expected-revision UUID",
+        "reference libraries",
+        "reference storage",
+        "reference list [--library UUID] [--query text] [--sort title|author|publication|year|publisher|key|type|added] [--order asc|desc] [--limit 1..200] [--offset N] [--trash]",
+        "reference show --id UUID",
+        "reference export [--library UUID] [--id UUID] [--output /absolute/new.bib]",
+        "reference suggest (--library UUID | --libraries UUID,UUID) [--query text] [--context sentence] [--limit 1..50]",
+        "reference citation --id UUID [--kind latex|markdown]",
+        "reference evidence --id UUID --attachment UUID [--page N]",
+        "reference passages --id UUID",
+        "reference save-passage --id UUID --attachment UUID --expected-sha256 HASH --page N --start UTF16 --length UTF16",
+        "reference import --library UUID --source-file /absolute/file.pdf|file.bib",
+        "reference collect --library UUID --source-file /absolute/file.pdf",
+        "surf search --query TITLE|DOI|ARXIV_ID",
+        "surf download --query DOI|ARXIV_ID|ARTICLE_URL|PDF_URL --folder /absolute/existing-folder",
+        "reference import-review [--library UUID] [--limit 1..200] [--offset N]",
+        "reference keep-import --id UUID --expected-revision UUID",
+        "reference merge-import --id UUID --expected-revision UUID --into UUID --expected-base-revision UUID",
+        "reference recognise --id UUID --expected-revision UUID",
+        "reference update --id UUID --expected-revision UUID --source-file /absolute/record.bib",
+        "reference attach --id UUID --expected-revision UUID --source-file /absolute/file.pdf",
+        "reference detach --id UUID --expected-revision UUID --attachment UUID",
+        "reference trash --id UUID --expected-revision UUID",
+        "reference restore --id UUID --expected-revision UUID",
+        "reference regenerate-key --id UUID --expected-revision UUID",
         "library-search \"question or keywords\" [--no-boost] [--offset N] [--limit N]",
         "pdf-regions /absolute/document.pdf [--page N] [--tables] [--region ID --output /absolute/new.png|new.tsv|new.md --expected-sha256 HASH]",
         "pdf-read [/absolute/document.pdf] [--page N] [--find text] [--render /absolute/new.png]",
@@ -490,6 +527,10 @@ import PDFKit
         .init(title: "Manage extensions", topic: "extensions list", example: "remile extensions list", keywords: "enable disable connect plugins zotero obsidian copilot remarkable overleaf configuration status"),
         .init(title: "Turn off GitHub Copilot", topic: "extensions set", example: "remile extensions set --id copilot --state off", keywords: "disable extension completions stop"),
         .init(title: "Turn on configured GitHub Copilot", topic: "extensions set", example: "remile extensions set --id copilot --state on", keywords: "enable reactivate resume extension completions"),
+        .init(title: "Find research in Surf", topic: "surf search", example: "remile surf search --query 'turbulent combustion'", keywords: "research paper title arxiv doi preprint publication surf"),
+        .init(title: "Download a public PDF", topic: "surf download", example: "remile surf download --query arXiv:2508.14085 --folder /absolute/papers", keywords: "surf paper open access download pdf save arxiv doi"),
+        .init(title: "Review imported references", topic: "reference import-review", example: "remile reference import-review", keywords: "pdf papers missing metadata year duplicate imports reference queue"),
+        .init(title: "Review Overleaf file conflicts", topic: "overleaf file-conflicts", example: "remile overleaf file-conflicts --id overleaf:PROJECT_ID", keywords: "sync review conflicting local remote attachment copies"),
         .init(title: "Check how to enable Overleaf live sync", topic: "extensions show", example: "remile extensions show --id overleaf-live-sync --format text", keywords: "activate experimental connection acknowledge extension"),
         .init(title: "Open GitHub Copilot settings", topic: "extensions open", example: "remile extensions open --id copilot --show", keywords: "AI enable sign in connect configure provider"),
         .init(title: "Connect an Obsidian vault", topic: "extensions connect", example: "remile extensions connect --id obsidian --vault /absolute/vault", keywords: "link Shelter notes folder extension"),
@@ -665,7 +706,8 @@ import PDFKit
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: input.path)
         let waitsForProjectRename = request.operation == "rename" && request.kind == "project"
         let timeout: TimeInterval = request.operation == "rendered-export" && request.file != nil ? TeXConfiguration.current.timeLimitSeconds + 15 :
-            (request.operation == "overleaf" && request.action == "review") || request.operation == "add-files" ? 120 :
+            (request.operation == "overleaf" && ["review", "file-conflicts", "resolve-files"].contains(request.action ?? ""))
+                || request.operation == "add-files" ? 120 :
             waitsForProjectRename || ["library-search", "reference-recognise"].contains(request.operation) ? 60 : 10
         let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
         while ContinuousClock.now < deadline {

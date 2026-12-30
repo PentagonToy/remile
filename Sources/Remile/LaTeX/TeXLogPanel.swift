@@ -48,18 +48,28 @@ struct TeXLogPanel: View {
             }
             filters(total: all.count, grouped: grouped).padding(10)
             if tab == .terminal {
-                ScrollView {
-                    Text(project.log.isEmpty ? "No compilation yet" : project.log)
-                        .font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(14)
+                if project.log.isEmpty {
+                    if project.compiling {
+                        RemileProgress("Waiting for build output…", layout: .stacked)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        RemileEmptyState(project.compileFailed ? "No build output" : "No compilation yet")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                } else {
+                    ScrollView {
+                        Text(project.log).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(14)
+                    }
                 }
+            } else if project.compiling && entries.isEmpty {
+                PreferenceProgress("Compiling…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if entries.isEmpty {
+                RemileEmptyState(project.log.isEmpty && all.isEmpty && !project.compileFailed ? "No compilation yet" : tab.emptyMessage)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 6) {
-                        if entries.isEmpty {
-                            Text(project.compiling ? "Compiling…" : project.log.isEmpty ? "No compilation yet" : tab.emptyMessage)
-                                .foregroundStyle(.secondary).padding(16)
-                        }
                         ForEach(entries) { entry in
                             TeXDiagnosticRow(project: project, entry: entry, checkFirst: entry.id == firstError?.id) { tab = .terminal }
                         }
@@ -106,7 +116,12 @@ struct TeXLogPanel: View {
         return ViewThatFits(in: .horizontal) {
             RemileSegmentedControl(title: "Build output", selection: $tab, options: Tab.allCases, label: label)
                 .frame(minWidth: 380)
-            RemileMenuPicker(title: "Build output", value: label(tab), selection: $tab, options: Tab.allCases, label: label)
+            VStack(spacing: RemileControl.spacing) {
+                RemileSegmentedControl(title: "Build diagnostics", selection: $tab,
+                                       options: [.all, .errors, .warnings], label: label)
+                RemileSegmentedControl(title: "Build details", selection: $tab,
+                                       options: [.info, .terminal], label: label)
+            }
         }
     }
 }

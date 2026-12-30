@@ -43,16 +43,34 @@ struct ReviewComposer<Options: View>: View {
                 Text(message).font(RemileType.small).foregroundStyle(problem == nil ? RemileStyle.secondaryInk : RemileStyle.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            HStack {
-                Button("Cancel", action: cancel).buttonStyle(RemileActionStyle(emphasis: .quiet)).disabled(submitting)
-                Spacer(minLength: 4)
-                if submitting { RemileProgress().controlSize(.small).accessibilityLabel("Sending reply") }
-                Button(submitTitle, action: submit)
-                    .buttonStyle(RemileActionStyle(emphasis: .primary))
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(submitting || unavailable != nil || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .remileHelp(submitTitle + " (⌘Return)")
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    cancelButton
+                    Spacer(minLength: 4)
+                    if submitting { submissionProgress }
+                    submitButton
+                }.fixedSize(horizontal: true, vertical: false).frame(maxWidth: .infinity)
+                VStack(alignment: .trailing, spacing: RemileControl.spacing) {
+                    if submitting { submissionProgress }
+                    RemileActionRow { cancelButton; submitButton }
+                }
             }
         }.padding(12)
+    }
+
+    private var cancelButton: some View {
+        Button("Cancel", action: cancel).buttonStyle(RemileActionStyle(emphasis: .quiet)).disabled(submitting)
+    }
+
+    private var submitButton: some View {
+        Button(submitTitle, action: submit)
+            .buttonStyle(RemileActionStyle(emphasis: .primary))
+            .keyboardShortcut(.return, modifiers: .command)
+            .disabled(submitting || unavailable != nil || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .remileHelp(submitTitle + " (⌘Return)")
+    }
+
+    private var submissionProgress: some View {
+        RemileProgress().controlSize(.small).accessibilityLabel("Sending reply")
     }
 }

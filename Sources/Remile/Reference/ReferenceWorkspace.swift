@@ -9,6 +9,7 @@ struct ReferenceWorkspace: View {
     @ObservedObject var model: ReferenceModel
     let goHome: (() -> Void)?
     var openPDF: (URL, Int) -> Void = { _, _ in }
+    var findPDFsInSurf: (([ReferenceRecord]) -> Void)?
     @StateObject private var state = Presentation()
     @StateObject private var remarkable = RemarkableExtensionModel()
     @StateObject private var zotero = ZoteroExtensionModel()
@@ -19,6 +20,7 @@ struct ReferenceWorkspace: View {
         @Published var paneReset = UUID()
         @Published var editor: Entry?
         @Published var cleanup = false
+        @Published var importReview: RemileDialogSize?
         @Published var metadata: MetadataSelection?
         @Published var paperSearch = false
         @Published var paperTarget: ReferenceRecord?
@@ -30,6 +32,8 @@ struct ReferenceWorkspace: View {
         @Published var hoveredRecord: UUID?
         @Published var harbourTarget = false
         @Published var previewTarget = false
+        // Tracking the visible row must not invalidate the entire workspace on every scroll.
+        var listPosition: UUID?
         @Published var widths = ReferenceColumnWidths.decode(UserDefaults.standard.string(forKey: ReferenceColumnWidths.preference) ?? "{}")
         var widthStarts: [String: Double] = [:]
         @Published var settings = false
@@ -47,6 +51,8 @@ struct ReferenceWorkspace: View {
     @FocusState private var namingLibrary: Bool
     @FocusState private var referenceListFocused: Bool
     @FocusState private var referenceSearchFocused: Bool
+    private struct ScrollRequest: Identifiable { let id = UUID(); let target: UUID }
+    @State private var referenceScrollRequest: ScrollRequest?
     @AppStorage(ReferenceColumnWidths.preference) private var savedWidths = "{}"
     @AppStorage(ReferenceColumn.preference) private var columnSource = ReferenceColumn.defaults
     @AppStorage("reference.libraryExpanded") private var libraryExpanded = true
@@ -79,7 +85,7 @@ struct ReferenceWorkspace: View {
     }
 
     private func toolbar(compact: Bool) -> some View {
-        WorkspaceCommandBar {
+        WorkspaceCommandBar(emphasized: false) {
             if let goHome { WorkspaceBackButton(title: "Back to Home", action: goHome) }
             if compact {
                 Button { librariesPresented.toggle() } label: {
@@ -99,6 +105,7 @@ struct ReferenceWorkspace: View {
                     .onSubmit {
                         if let first = model.items.first {
                             model.select(first.id, extending: false, range: false)
+                            revealReference(first.id)
                             referenceListFocused = true
                         }
                     }
@@ -181,23 +188,27 @@ struct ReferenceWorkspace: View {
                 }
             }
         }
-        .onChange(of: model.query) { compactDetail = false }
+        .onChange(of: model.query) { compactDetail = false; state.importReview = nil }
         .onChange(of: model.selectedLibrary) { resetScopePresentation() }
         .onChange(of: model.showingTrash) { resetScopePresentation() }
     }
 
     private func resetScopePresentation() {
         compactDetail = false
+        state.importReview = nil
         librariesPresented = false
+        state.listPosition = model.selected
+        if let selected = model.selected { revealReference(selected) }
     }
 
     private var referenceContent: some View {
-        GeometryReader { geometry in
+        let queueCount = model.importReviewItems.count
+        return GeometryReader { geometry in
             let compact = geometry.size.width < 750
             let showingDetail = compact && compactDetail && model.selection != nil
             ZStack {
                 VStack(spacing: 0) {
-                    listHeading(compact: compact)
+                    listHeading(compact: compact, queueCount: queueCount)
                     if compact {
                         list(compact: true)
                     } else {
@@ -217,15 +228,35 @@ struct ReferenceWorkspace: View {
         }
     }
 
-    private func listHeading(compact: Bool) -> some View {
+    private func listHeading(compact: Bool, queueCount: Int) -> some View {
         let detailsShown = !compact && inspectorVisible && !model.items.isEmpty
+        let missing = findPDFsInSurf.map { _ in
+            papersMissingPDFs(model.items.filter { model.selectedIDs.contains($0.id) })
+        } ?? []
         return VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Text(scopeTitle).font(RemileType.heading).lineLimit(1).accessibilityAddTraits(.isHeader)
+                Text(scopeTitle).font(theme.panelHeadingFont).lineLimit(1).accessibilityAddTraits(.isHeader)
                 Text("\(model.items.count)").font(RemileType.caption).monospacedDigit()
                     .foregroundStyle(RemileStyle.secondaryInk).fixedSize()
                     .accessibilityLabel("\(model.items.count) references")
                 Spacer(minLength: 4)
+                if queueCount > 0 && !model.repository.isReadOnly {
+                    Button {
+                        referenceListFocused = false
+                        referenceSearchFocused = false
+                        state.importReview = queueCount == 1 ? .management : .splitBrowser
+                    } label: {
+                        Text("Import review · \(queueCount)").monospacedDigit()
+                    }.buttonStyle(RemileActionStyle())
+                }
+                if let findPDFsInSurf, !missing.isEmpty, !model.showingTrash {
+                    Button(missing.count == 1 ? "Find PDF" : "Find \(missing.count) PDFs") { findPDFsInSurf(missing) }
+                    .buttonStyle(RemileActionStyle())
+                    .disabled(model.busy)
+                    .accessibilityLabel("Find PDFs in Surf")
+                    .accessibilityValue(missing.count == 1 ? "1 reference" : "\(missing.count) references")
+                    .remileHelp("Find PDFs for the selected references in Surf")
+                }
                 if compact && !model.items.isEmpty { compactSort }
                 Button {
                     if compact {
@@ -236,12 +267,12 @@ struct ReferenceWorkspace: View {
                         inspectorVisible.toggle()
                     }
                 } label: {
-                    SymbolLabel(detailsShown ? "Collapse" : "Details", systemImage: "sidebar.right")
+                    Text(detailsShown ? "Hide details" : "Details")
                 }.buttonStyle(RemileToolStyle())
                     .disabled(compact ? model.selection == nil : model.items.isEmpty)
-                    .accessibilityLabel(detailsShown ? "Collapse reference details" : "Show reference details")
+                    .accessibilityLabel(detailsShown ? "Hide reference details" : "Show reference details")
                     .accessibilityValue(detailsShown ? "Shown" : "Hidden")
-                    .remileHelp(detailsShown ? "Collapse reference details" : "Show reference details")
+                    .remileHelp(detailsShown ? "Hide reference details" : "Show reference details")
             }.padding(.horizontal, 16).padding(.vertical, 4)
             WorkspaceRule()
         }
@@ -268,9 +299,9 @@ struct ReferenceWorkspace: View {
                     Button {
                         compactDetail = false
                         referenceListFocused = true
-                    } label: { SymbolLabel("Collapse", systemImage: "chevron.left") }
+                    } label: { SymbolLabel("Back to references", systemImage: "chevron.left") }
                     .buttonStyle(RemileToolStyle())
-                    .accessibilityLabel("Collapse reference details")
+                    .accessibilityLabel("Back to references")
                     Spacer()
                 }.padding(.horizontal, 12).padding(.vertical, 4)
                 WorkspaceRule()
@@ -279,9 +310,6 @@ struct ReferenceWorkspace: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(theme.pane)
-        .overlay(alignment: .leading) {
-            if !compact { WorkspaceRule(vertical: true) }
-        }
     }
 
     var body: some View {
@@ -322,13 +350,24 @@ struct ReferenceWorkspace: View {
                     Text(remarkable.busy ? remarkable.phase : zotero.phase).font(RemileType.caption)
                     Spacer()
                     Button("Cancel") { remarkable.cancel(); zotero.cancel() }
+                        .buttonStyle(RemileActionStyle())
                 }.padding(8).background(theme.toolbar)
             }
             if let notice = model.notice {
-                HStack { Text(notice).font(RemileType.caption); Spacer(); Button("Dismiss") { model.notice = nil } }.padding(10)
+                HStack {
+                    Text(notice).font(RemileType.caption)
+                    Spacer()
+                    Button("Dismiss") { model.notice = nil }.buttonStyle(RemileActionStyle(emphasis: .quiet))
+                }.padding(10)
             }
             if let error = model.error {
-                HStack { Text(error).font(RemileType.caption).foregroundStyle(RemileStyle.warning).textSelection(.enabled); Spacer(); Button { model.error = nil } label: { SymbolIcon(systemName: "xmark") }.buttonStyle(.plain).accessibilityLabel("Dismiss message") }.padding(10).background(theme.toolbar)
+                HStack {
+                    Text(error).font(RemileType.caption).foregroundStyle(RemileStyle.warning).textSelection(.enabled)
+                    Spacer()
+                    Button { model.error = nil } label: { SymbolIcon(systemName: "xmark") }
+                        .buttonStyle(RemileCompactToolStyle())
+                        .accessibilityLabel("Dismiss message").remileHelp("Dismiss message")
+                }.padding(10).background(theme.toolbar)
             }
         }.focusedSceneValue(\.workspaceActions, WorkspaceActions(restorePanes: { state.paneReset = UUID() },
             find: find, findAllowsReplace: false, findAllowsSelection: false))
@@ -371,6 +410,14 @@ struct ReferenceWorkspace: View {
             .remileModal(presented: showRemarkable) { size in
                 RemarkableConnection(model: remarkable, references: model, availableSize: size,
                                      showReference: {}, close: { showRemarkable = false })
+            }
+            .remileModal(presented: state.importReview != nil) { viewport in
+                if let size = state.importReview {
+                    ReferenceImportReviewPane(model: model, items: model.importReviewItems, size: size, viewport: viewport,
+                                              close: { state.importReview = nil },
+                                              edit: { state.editor = Entry(record: $0) },
+                                              reviewDuplicates: { state.duplicateReview = DuplicateGroup(records: $0) })
+                }
             }
             .remileSheet(item: $state.connectingLibrary) { library in ReferenceLinkReview(model: model, library: library) }
             .remileSheet(item: $state.attachments) { record in ReferenceAttachments(model: model, recordID: record.id) }
@@ -428,11 +475,9 @@ struct ReferenceWorkspace: View {
             SymbolIcon(systemName: indicator.symbol).foregroundStyle(indicator.color).accessibilityHidden(true)
             Text(notice.message).font(RemileType.callout)
                 .fixedSize(horizontal: false, vertical: true)
-            Button { model.importNotice = nil } label: {
-                SymbolIcon(systemName: "xmark")
-                    .frame(width: RemileControl.toolHit, height: RemileControl.toolHit)
-                    .contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityLabel("Dismiss import message")
+            Button { model.importNotice = nil } label: { SymbolIcon(systemName: "xmark") }
+                .buttonStyle(RemileCompactToolStyle())
+                .accessibilityLabel("Dismiss import message").remileHelp("Dismiss import message")
         }
         .padding(.leading, 14)
         .padding(.trailing, 8)
@@ -519,7 +564,7 @@ struct ReferenceWorkspace: View {
                                             Spacer()
                                             Text(String(model.allRecords.count)).font(RemileType.caption)
                                                 .foregroundStyle(allSelected ? RemileStyle.ink : RemileStyle.secondaryInk)
-                                        }.padding(10).background(allSelected ? RemileStyle.sidebarSelection : .clear,
+                                        }.padding(ReferenceSidebarDisclosure.inset).background(allSelected ? RemileStyle.sidebarSelection : .clear,
                                                                  in: RoundedRectangle(cornerRadius: theme.controlRadius)).contentShape(Rectangle())
                                     }.buttonStyle(.plain).accessibilityAddTraits(allSelected ? .isSelected : [])
                                     ForEach(localLibraries) { library in
@@ -542,29 +587,29 @@ struct ReferenceWorkspace: View {
                                             Spacer()
                                             Text(String(model.trashRecords.count)).font(RemileType.caption)
                                                 .foregroundStyle(model.showingTrash ? RemileStyle.ink : RemileStyle.secondaryInk)
-                                        }.padding(10).background(model.showingTrash ? RemileStyle.sidebarSelection : .clear,
+                                        }.padding(ReferenceSidebarDisclosure.inset).background(model.showingTrash ? RemileStyle.sidebarSelection : .clear,
                                                                  in: RoundedRectangle(cornerRadius: theme.controlRadius)).contentShape(Rectangle())
                                     }.buttonStyle(.plain).accessibilityAddTraits(model.showingTrash ? .isSelected : []).contextMenu {
-                                        Button("Empty Trash…", systemImage: "trash", role: .destructive) { state.deletion = .trash }
+                                        Button(role: .destructive) { state.deletion = .trash } label: { SymbolLabel("Empty Trash…", systemImage: "trash") }
                                             .disabled(model.busy || !model.canEmptyTrash)
                                     }
                                     if model.showingTrash {
                                         ForEach(model.deletedLibraries) { library in
-                                            SymbolLabel(library.name, systemImage: "folder").padding(8)
+                                            SymbolLabel(library.name, systemImage: "folder").padding(ReferenceSidebarDisclosure.inset)
                                                 .frame(maxWidth: .infinity, alignment: .leading).foregroundStyle(.secondary)
                                                 .contentShape(Rectangle())
                                                 .accessibilityAction(named: "Restore") { model.restoreLibrary(library.id) }
                                                 .contextMenu {
-                                                    Button("Restore", systemImage: "arrow.uturn.backward") { model.restoreLibrary(library.id) }
+                                                    Button { model.restoreLibrary(library.id) } label: { SymbolLabel("Restore", systemImage: "arrow.uturn.backward") }
                                                 }
                                         }
                                     }
                                 }
                             }.font(RemileType.callout).padding(ReferenceSidebarDisclosure.inset)
                         }.scrollContentGutter().frame(maxWidth: .infinity, alignment: .leading)
-                            .contextMenu { Button("Add library…", systemImage: "folder.badge.plus") { addLibrary() } }
+                            .contextMenu { Button { addLibrary() } label: { SymbolLabel("Add library…", systemImage: "folder.badge.plus") } }
                     }.frame(maxHeight: .infinity)
-                        .contextMenu { Button("Add library…", systemImage: "folder.badge.plus") { addLibrary() } }
+                        .contextMenu { Button { addLibrary() } label: { SymbolLabel("Add library…", systemImage: "folder.badge.plus") } }
                     ReferenceHarbour(
                         size: CGSize(width: harbourWidth, height: model.showingTrash ? 0 : harbourHeight),
                         bottomInset: harbourBottomInset,
@@ -612,14 +657,14 @@ struct ReferenceWorkspace: View {
         return Group {
         if state.renamingLibrary?.id == library.id { libraryNameField }
         else { Button { model.selectLibrary(library.id) } label: {
-            HStack { SymbolLabel(library.name, systemImage: library.source == "remarkable" ? "scribble.variable" : (library.parentID == nil ? "tray.full" : "folder")).lineLimit(1); Spacer(minLength: 2); Text(String(count)).font(RemileType.caption).foregroundStyle(selected ? RemileStyle.ink : RemileStyle.secondaryInk) }
-                .padding(10).background(selected ? RemileStyle.sidebarSelection : .clear,
+            HStack { SymbolLabel(library.name, systemImage: library.source == "remarkable" ? "scribble.variable" : (library.parentID == nil ? "tray.full" : "folder"), artwork: library.source == "remarkable" ? .remarkableScribble : nil).lineLimit(1); Spacer(minLength: 2); Text(String(count)).font(RemileType.caption).foregroundStyle(selected ? RemileStyle.ink : RemileStyle.secondaryInk) }
+                .padding(ReferenceSidebarDisclosure.inset).background(selected ? RemileStyle.sidebarSelection : .clear,
                                         in: RoundedRectangle(cornerRadius: theme.controlRadius)).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : []).accessibilityAction(named: "Rename") { renameLibrary(library) }
         }
         }.contextMenu {
-            Button("Rename…", systemImage: "square.and.pencil") { renameLibrary(library) }
-            if library.parentID == nil { Button("Add collection…", systemImage: "folder.badge.plus") { addLibrary(parent: library.id) } }
+            Button { renameLibrary(library) } label: { SymbolLabel("Rename…", systemImage: "square.and.pencil") }
+            if library.parentID == nil { Button { addLibrary(parent: library.id) } label: { SymbolLabel("Add collection…", systemImage: "folder.badge.plus") } }
             if library.source == "remarkable" {
                 Divider()
                 Button("Update library") { remarkable.updateLibrary(library, python: RemarkableRuntime.python, to: model) }.disabled((count == 0 && library.remarkableFolders?.isEmpty != false) || library.remarkableFolders?.isEmpty == true || remarkable.busy || zotero.busy || !remarkableEnabled)
@@ -633,18 +678,20 @@ struct ReferenceWorkspace: View {
                 Button("Update library") { zotero.updateLibrary(library, to: model) }.disabled(zotero.busy || remarkable.busy)
             }
             Divider()
-            Button("Copy as BibTeX", systemImage: "doc.on.clipboard") {
+            Button {
                 model.copy(model.contents(library.id).filter { $0.trashed == nil })
-            }.disabled(count == 0)
-            Button("Export as BibTeX…", systemImage: "square.and.arrow.up") {
+            } label: { SymbolLabel("Copy as BibTeX", systemImage: "doc.on.clipboard") }.disabled(count == 0)
+            Button {
                 model.export(model.contents(library.id).filter { $0.trashed == nil })
-            }.disabled(count == 0)
+            } label: { SymbolLabel("Export as BibTeX…", systemImage: "square.and.arrow.up") }.disabled(count == 0)
             Button(library.parentID == nil ? "Copy library ID" : "Copy collection ID") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(library.id.uuidString, forType: .string)
             }
             Divider()
-            Button(library.parentID == nil ? "Delete library…" : "Delete collection…", systemImage: "trash", role: .destructive) { state.deletion = .library(library) }
+            Button(role: .destructive) { state.deletion = .library(library) } label: {
+                SymbolLabel(library.parentID == nil ? "Delete library…" : "Delete collection…", systemImage: "trash")
+            }
         }.disabled(model.busy)
     }
     private var emptyReferenceTitle: String {
@@ -656,10 +703,7 @@ struct ReferenceWorkspace: View {
     private var emptyReferenceList: some View {
         let searching = !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return VStack(spacing: 12) {
-            SymbolIcon(systemName: searching ? "magnifyingglass" : model.showingTrash ? "trash" : "books.vertical",
-                       slot: RemileSymbol.emptySlot, pointSize: RemileSymbol.emptySize)
-                .foregroundStyle(RemileStyle.accent).accessibilityHidden(true)
-            Text(searching ? "No matching references" : emptyReferenceTitle).font(RemileType.heading)
+            Text(searching ? "No matching references" : emptyReferenceTitle).font(theme.panelHeadingFont)
             if !model.showingTrash && !searching {
                 if model.repository.isReadOnly {
                     Text("Enable editing to add references.").font(RemileType.callout).foregroundStyle(.secondary)
@@ -693,7 +737,9 @@ struct ReferenceWorkspace: View {
                             WorkspaceRule()
                             referenceRows(widths: fitted)
                         }.frame(width: max(geometry.size.width, titleWidth + others + overhead), height: geometry.size.height)
+                            .background(ReferenceHorizontalScrollPolicy().frame(width: 0, height: 0))
                     }
+                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 }.coordinateSpace(name: "reference.columns")
             }
         }.frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
@@ -720,14 +766,17 @@ struct ReferenceWorkspace: View {
                             if widths == nil { WorkspaceRule() }
                         }.id(record.id)
                     }
-                }.padding(10).scrollContentGutter()
+                }.scrollTargetLayout().padding(10).scrollContentGutter()
             }
-            .onAppear { if let id = model.selected { scroll.scrollTo(id) } }
-            .onChange(of: referenceListFocused) { _, focused in
-                if focused, let id = model.selected { scroll.scrollTo(id) }
+            .scrollPosition(id: Binding(get: { state.listPosition }, set: { state.listPosition = $0 }))
+            .onAppear {
+                if let id = state.listPosition ?? model.selected {
+                    state.listPosition = id
+                    scroll.scrollTo(id)
+                }
             }
-            .onChange(of: model.selected) { _, id in
-                if referenceListFocused, let id { scroll.scrollTo(id) }
+            .onChange(of: referenceScrollRequest?.id) { _, _ in
+                if let target = referenceScrollRequest?.target { scroll.scrollTo(target) }
             }
             .focusable()
             .focused($referenceListFocused)
@@ -735,7 +784,8 @@ struct ReferenceWorkspace: View {
             .accessibilityLabel("Reference list")
             .onKeyPress(keys: [.upArrow, .downArrow], phases: [.down, .repeat]) { press in
                 let modified = press.modifiers.intersection([.command, .control, .option, .shift])
-                guard modified.isEmpty, model.moveSelection(down: press.key == .downArrow) != nil else { return .ignored }
+                guard modified.isEmpty, let id = model.moveSelection(down: press.key == .downArrow) else { return .ignored }
+                scroll.scrollTo(id)
                 return .handled
             }
             .onKeyPress(keys: [.return], phases: .down) { press in
@@ -750,11 +800,17 @@ struct ReferenceWorkspace: View {
         referenceSearchFocused = true
     }
 
+    private func revealReference(_ id: UUID) {
+        state.listPosition = id
+        referenceScrollRequest = ScrollRequest(target: id)
+    }
+
     private func find(_ action: NSTextFinder.Action) {
         switch action {
         case .showFindInterface: focusReferenceSearch()
         case .nextMatch, .previousMatch:
-            if model.moveSelection(down: action == .nextMatch) != nil {
+            if let id = model.moveSelection(down: action == .nextMatch) {
+                revealReference(id)
                 if !compactDetail { referenceListFocused = true }
             } else { focusReferenceSearch() }
         default: break
@@ -824,6 +880,14 @@ struct ReferenceWorkspace: View {
             addReadActions(record, to: menu)
             menu.addItem(.separator())
         }
+        if let findPDFsInSurf {
+            let missing = papersMissingPDFs(chosen)
+            if !missing.isEmpty {
+                ReferenceContextMenu.add("Find PDFs in Surf", to: menu, symbol: "doc.text.magnifyingglass") {
+                    findPDFsInSurf(missing)
+                }
+            }
+        }
         addBibTeXActions(chosen, to: menu)
         menu.addItem(.separator())
         if chosen.count == 1 {
@@ -842,6 +906,10 @@ struct ReferenceWorkspace: View {
             addCitationKeyLocks(chosen, to: menu)
         }
         return menu
+    }
+
+    private func papersMissingPDFs(_ records: [ReferenceRecord]) -> [ReferenceRecord] {
+        records.filter { $0.attachments.isEmpty && !SurfSearch.opensAtSource($0) }
     }
 
     private func addBibTeXActions(_ records: [ReferenceRecord], to menu: NSMenu) {
@@ -929,7 +997,7 @@ struct ReferenceWorkspace: View {
         HStack(spacing: Self.columnSpacing) {
             Color.clear.frame(width: 22, height: 1)
             columnCells(nil, widths: widths)
-        }.frame(minHeight: 34)
+        }.frame(height: DocumentTabMetrics.height)
     }
     @ViewBuilder private func columnCells(_ record: ReferenceRecord?, widths: [String: Double]) -> some View {
         let columns = ReferenceColumn.visible(columnSource)
@@ -956,11 +1024,11 @@ struct ReferenceWorkspace: View {
                         ViewThatFits(in: .horizontal) {
                             columnHeading(column.label, chevron: chevron).fixedSize()
                             if short != column.label { columnHeading(short, chevron: chevron).fixedSize() }
-                            Text(short).lineLimit(1)
+                            columnHeading(short, chevron: chevron)
                         }
                         .fontWeight(sorted ? .semibold : .regular)
                         .foregroundStyle(sorted ? RemileStyle.accent : RemileStyle.secondaryInk)
-                        .frame(maxWidth: .infinity, minHeight: 34, alignment: column == .title ? .leading : .center)
+                        .frame(maxWidth: .infinity, minHeight: DocumentTabMetrics.height, alignment: column == .title ? .leading : .center)
                         .contentShape(Rectangle())
                     }.buttonStyle(.plain)
                         .accessibilityLabel(column.label)
@@ -1009,7 +1077,10 @@ struct ReferenceWorkspace: View {
     }
     @ViewBuilder private var preview: some View {
         if let record = model.selection {
-            ReferencePreview(record: record, model: model, openPDF: openPDF, addFiles: { model.chooseFiles(target: record) }, removeFiles: { removeAttachments(record) }).id(record.id)
+            ReferencePreview(record: record, model: model, openPDF: openPDF,
+                             addFiles: { model.chooseFiles(target: record) },
+                             removeFiles: { removeAttachments(record) },
+                             editDetails: { model.error = nil; state.editor = Entry(record: record) }).id(record.id)
                 .overlay(Rectangle().strokeBorder(RemileStyle.accent.opacity(state.previewTarget ? 0.8 : 0), lineWidth: 2).allowsHitTesting(false))
                 .onDrop(of: [UTType.fileURL.identifier], isTargeted: $state.previewTarget) { receive($0, target: record, pdfOnly: true) }
         } else {
@@ -1017,4 +1088,48 @@ struct ReferenceWorkspace: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity).background(theme.pane)
         }
     }
+}
+
+/// Keep deliberate horizontal scrolling, but avoid sideways elastic movement.
+private struct ReferenceHorizontalScrollPolicy: NSViewRepresentable {
+    final class Marker: NSView {
+        private weak var configured: NSScrollView?
+        private var previousElasticity: NSScrollView.Elasticity?
+        private var previousPredominantAxis: Bool?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            configure()
+        }
+        override func viewWillMove(toSuperview newSuperview: NSView?) {
+            if newSuperview == nil { restore() }
+            super.viewWillMove(toSuperview: newSuperview)
+        }
+        func configure() {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.window != nil, let scroll = self.enclosingScrollView else { return }
+                if self.configured !== scroll {
+                    self.restore()
+                    self.configured = scroll
+                    self.previousElasticity = scroll.horizontalScrollElasticity
+                    self.previousPredominantAxis = scroll.usesPredominantAxisScrolling
+                }
+                scroll.horizontalScrollElasticity = .none
+                scroll.usesPredominantAxisScrolling = true
+            }
+        }
+        func restore() {
+            if let configured {
+                if let previousElasticity { configured.horizontalScrollElasticity = previousElasticity }
+                if let previousPredominantAxis { configured.usesPredominantAxisScrolling = previousPredominantAxis }
+            }
+            configured = nil
+            previousElasticity = nil
+            previousPredominantAxis = nil
+        }
+    }
+    func makeNSView(context: Context) -> Marker { Marker() }
+    func updateNSView(_ view: Marker, context: Context) { view.configure() }
+    static func dismantleNSView(_ view: Marker, coordinator: ()) { view.restore() }
 }

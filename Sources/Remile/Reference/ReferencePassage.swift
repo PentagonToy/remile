@@ -56,8 +56,8 @@ enum ReferencePassages {
         }
     }
 
-    private static func save(recordID: UUID, attachmentID: UUID, expectedSHA256: String, page: Int,
-                             repository: ReferenceRepository, resolve: (String) throws -> NSRange) throws -> ReferencePassage {
+    static func save(recordID: UUID, attachmentID: UUID, expectedSHA256: String, page: Int,
+                     repository: ReferenceRepository, resolve: (String) throws -> NSRange) throws -> ReferencePassage {
         let loaded = try ReferenceEvidence.attachment(recordID: recordID, attachmentID: attachmentID, repository: repository)
         guard loaded.attachment.sha256 == expectedSHA256 else { throw ReferenceFailure("The PDF changed. Open the source again.") }
         guard let document = PDFDocument(data: loaded.data), !document.isLocked, document.allowsCopying, page > 0, page <= document.pageCount, let text = document.page(at: page - 1)?.string else { throw ReferenceFailure("Choose text on a readable PDF page.") }
@@ -69,7 +69,10 @@ enum ReferencePassages {
         let passage = ReferencePassage(id: UUID(), reference: recordID, attachment: attachmentID, sha256: expectedSHA256, page: page, start: range.location, length: range.length, text: quote, created: Date())
         return try repository.withLibraryLock {
             try Task.checkCancellation()
-            guard let current = try ReferenceEvidence.active(repository).first(where: { $0.id == recordID }), current.revision == loaded.record.revision, current.attachments.contains(where: { $0.matches(attachmentID) && $0.sha256 == expectedSHA256 }) else { throw ReferenceFailure("The reference changed. Open the source again.") }
+            guard let current = try ReferenceEvidence.active(repository).first(where: { $0.id == recordID }),
+                  current.attachments.contains(where: { passage.matches($0) }) else {
+                throw ReferenceFailure("The reference changed. Open the source again.")
+            }
             var saved = try read(recordID: recordID, repository: repository)
             if let existing = saved.first(where: { $0.attachment == attachmentID && $0.sha256 == expectedSHA256 && $0.page == page && $0.start == range.location && $0.length == range.length }) { return existing }
             guard saved.count < 200 else { throw ReferenceFailure("This reference already has 200 saved passages.") }

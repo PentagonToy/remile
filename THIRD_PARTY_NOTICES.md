@@ -6,11 +6,10 @@ The root [MIT licence](LICENSE) covers remile. source code. It does not replace 
 
 | Material | Origin | Licence and changes |
 | --- | --- | --- |
+| Custom symbol templates | [EasySymbols](https://github.com/icodesign/EasySymbols) | Generated from the artwork listed in `design/icons/runtime.txt` and `design/extra-symbols.json` using EasySymbols 0.1.0, Apache-2.0, copyright © 2026 Lance Wang. Notices for the original artwork remain applicable. The generator is not bundled. |
 | Fixed English stopword list, `SearchLexicon.swift` | scikit-learn 1.9.1 `ENGLISH_STOP_WORDS` | BSD-3-Clause, copyright © 2007–2026 the scikit-learn developers. Additional question scaffolding words are local. No Python or scikit-learn runtime is shipped. Full notice: [SEARCH-WORDS.txt](others/licences/SEARCH-WORDS.txt), also copied into the app. |
 | ChatGPT icon, `others/symbols/providers/chatgpt.svg` | [OpenCode provider icon](https://github.com/anomalyco/opencode/blob/dev/packages/ui/src/assets/icons/provider/openai.svg) | MIT, copyright © 2025 opencode. The SVG path matches the inspected upstream asset. The view box is fitted to the existing path, and the app renders it in the theme’s primary text colour. |
-| Shelter rocket, `others/symbols/actions/shelter-rocket.svg` | [Phosphor Rocket via Open Symbols](https://github.com/OrchardKit/open-symbols/blob/main/phosphor/symbols/rocket.svg) | MIT, copyright © 2023 Phosphor Icons. Uses the Regular-S outline in a view box optically centred for a 20 pt slot. Full notice: [PHOSPHOR-LICENSE.txt](others/licences/PHOSPHOR-LICENSE.txt), also copied into the app. |
 | Equation sigma, `others/symbols/actions/equation-sigma.svg` | [Phosphor Sigma via Open Symbols](https://github.com/OrchardKit/open-symbols/blob/main/phosphor/symbols/sigma.svg) | MIT, copyright © 2023 Phosphor Icons. Uses the Regular-S outline with an optically centred view box. The app includes the same [Phosphor notice](others/licences/PHOSPHOR-LICENSE.txt). |
-| Home document format icons, `others/symbols/documents/` | [Phosphor via Open Symbols](https://github.com/OrchardKit/open-symbols/tree/main/phosphor/symbols) | MIT, copyright © 2023 Phosphor Icons. Uses the Regular-S outlines for `file-pdf`, `file-md` and `file-doc` in 20 pt slots. `file-tex` combines outlines from `file-txt` and `file-vue`. The app includes the [Phosphor licence](others/licences/PHOSPHOR-LICENSE.txt). |
 | Vault stone, `others/symbols/actions/vault-stone.svg` | [Hugeicons Stone via Open Symbols](https://opensymbols.dev/hugeicons/stone) | MIT, copyright © 2025 Hugeicons. The app uses the Regular-S outline with a centred view box and theme tint. The [full MIT notice](others/licences/HUGEICONS-LICENSE.txt) is included in the app. |
 
 The complete upstream MIT notice is retained in [CHATGPT-LICENSE.txt](others/licences/CHATGPT-LICENSE.txt) and copied into the application bundle. OpenAI owns the ChatGPT name and mark. The asset’s software licence does not grant ownership of the mark. See [OpenAI’s brand guidelines](https://openai.com/brand/). The mark uses a monochrome appearance without the app’s gold tint. Retaining the MIT notice and using monochrome rendering do not settle all trademark permission or placement requirements.
@@ -68,7 +67,7 @@ The extension downloads the unmodified Microsoft Copilot SDK 2.0.16 runtime for 
 
 The optional extension downloads GitHub’s unmodified [Copilot Language Server 1.578.0](https://github.com/github/copilot-language-server-release/releases/tag/1.578.0) directly from GitHub after an explicit setup action. It checks the SHA-256 digest for the selected Mac architecture before unpacking. The server stays outside the remile bundle. GitHub lists the server package as MIT. Its complete [upstream MIT notice](others/licences/COPILOT-LANGUAGE-SERVER.txt) accompanies the app and downloaded runtime. The archive’s own files stay with the runtime.
 
-GitHub Copilot uses GitHub’s device sign-in flow and published language-server protocol. While Copilot word completion is on, remile sends a bounded excerpt from the active document and its file identifier to the language server to request the current word’s completion. remile identifies the connection by its product name and uses the generic Hugeicons robot symbol for its control. The GitHub Logo Policy applies separately from the server’s software licence. [Language Server protocol](https://github.com/github/copilot-language-server-release#communication-protocol) · [Copilot terms](https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features#github-copilot) · [Account policies](https://docs.github.com/en/copilot/how-tos/manage-your-account/manage-policies) · [GitHub Logo Policy](https://docs.github.com/en/site-policy/other-site-policies/github-logo-policy)
+GitHub Copilot uses GitHub’s device sign-in flow and published language-server protocol. While Copilot word completion is on, remile sends a bounded excerpt from the active document and its file identifier to the language server to request the current word’s completion. remile identifies the connection by its product name and an original pilot-headset glyph. The GitHub Logo Policy applies separately from the server’s software licence. [Language Server protocol](https://github.com/github/copilot-language-server-release#communication-protocol) · [Copilot terms](https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features#github-copilot) · [Account policies](https://docs.github.com/en/copilot/how-tos/manage-your-account/manage-policies) · [GitHub Logo Policy](https://docs.github.com/en/site-policy/other-site-policies/github-logo-policy)
 
 ### Integration artwork and boundaries
 
@@ -77,7 +76,7 @@ GitHub Copilot uses GitHub’s device sign-in flow and published language-server
 | GitHub Copilot | Product name and Hugeicons’ `robot-01` icon. Published protocol with a separate GitHub runtime download. | [GitHub Logo Policy](https://docs.github.com/en/site-policy/other-site-policies/github-logo-policy) |
 | Apple Intelligence | The native `apple.intelligence` symbol identifies inference through Apple’s Foundation Models. | [SF Symbols guidance](https://developer.apple.com/design/human-interface-guidelines/sf-symbols) |
 | reMarkable | Product name and generic handwriting SF Symbol. Device SSH and separately downloaded local conversion tools. | [Developer Mode](https://developer.remarkable.com/documentation/developer-mode) |
-| Zotero | Product name and a text “Z” in remile’s own typography. Authored Swift client for the documented local API. | [Zotero trademark terms](https://www.zotero.org/support/terms/trademark) |
+| Zotero | Product name and a remile-drawn Z and bookmark. Authored Swift client for the documented local API. | [Zotero trademark terms](https://www.zotero.org/support/terms/trademark) |
 | Overleaf | Product name and native leaf SF Symbol in current releases. Documented Git source sync. Review’s private web interface remains a separate terms question. | [Overleaf logos](https://www.overleaf.com/for/partners/logos) and [service terms](https://www.overleaf.com/legal) |
 
 ## ChatGPT account connection
@@ -92,7 +91,7 @@ From 0.2.4, Review web access is disabled until enabled in the Review panel and 
 
 ## Hugeicons
 
-remile uses the Regular-S outline of [robot-01](https://github.com/OrchardKit/open-symbols/blob/main/hugeicons/symbols/robot-01.svg) via Open Symbols, centred for toolbar use in `others/symbols/providers/copilot-bot.svg`.
+remile uses the Hugeicons stone symbol for the vault action, as listed above.
 
 ```text
 MIT License
@@ -120,7 +119,7 @@ SOFTWARE.
 
 ## Lucide icons
 
-remile uses the Regular-S outlines of [book-plus](https://github.com/OrchardKit/open-symbols/blob/main/lucide/symbols/book-plus.svg) and [pencil-sparkles](https://github.com/OrchardKit/open-symbols/blob/main/lucide/symbols/pencil-sparkles.svg) from Lucide via Open Symbols, centred for toolbar use.
+remile uses the Regular-S outline of [book-plus](https://github.com/OrchardKit/open-symbols/blob/main/lucide/symbols/book-plus.svg) from Lucide via Open Symbols, centred for toolbar use.
 
 ```text
 ISC License

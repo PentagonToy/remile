@@ -7,7 +7,7 @@ struct WorkspaceSwitcher: View {
     @State private var showsChoices = false
 
     private enum Destination: String {
-        case home = "Home", search = "Search", reference = "Reference", overleaf = "Overleaf Library"
+        case home = "Home", search = "Search", surf = "Surf", reference = "Reference", overleaf = "Overleaf Library"
         case shelter = "Shelter", extensions = "Extensions", editor = "Resume Editor", reader = "Resume Reading"
         case closeEditor = "Close Editor Document", closeReader = "Close Reading Document"
         case settings = "Settings", guide = "User Guide"
@@ -53,7 +53,7 @@ struct WorkspaceSwitcher: View {
         if libraryReader.url != nil { documents.append(.reader) }
         if model.hasEditor { documents.append(.closeEditor) }
         if libraryReader.url != nil { documents.append(.closeReader) }
-        return [[.home, .search, .reference, .overleaf, .shelter, .extensions], documents, [.settings, .guide]]
+        return [[.home, .search, .surf, .reference, .overleaf, .shelter, .extensions], documents, [.settings, .guide]]
             .filter { !$0.isEmpty }
     }
 
@@ -62,6 +62,7 @@ struct WorkspaceSwitcher: View {
         switch destination {
         case .home: model.showWorkspace(.home)
         case .search: model.showWorkspace(.search)
+        case .surf: model.showWorkspace(.surf)
         case .reference: model.showWorkspace(.reference)
         case .overleaf: model.showOverleafLibrary()
         case .shelter: model.showWorkspace(.shelter)

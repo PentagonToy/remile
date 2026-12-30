@@ -134,6 +134,16 @@ func controlHeights(theme: WorkspaceVisualTheme, dark: Bool) -> [String: CGFloat
     })
 }
 
+@MainActor
+func preferenceRowHeight(width: CGFloat, theme: WorkspaceVisualTheme) -> CGFloat {
+    let host = NSHostingView(rootView: LabeledContent("Default document location") {
+        Text("A long folder name")
+    }.labeledContentStyle(PreferenceValueStyle())
+        .environment(\.workspaceVisualTheme, theme).font(theme.controlFont)
+        .frame(width: width).fixedSize(horizontal: false, vertical: true))
+    return host.fittingSize.height
+}
+
 func luminance(_ colour: NSColor) -> Double {
     let colour = colour.usingColorSpace(.sRGB)!
     let channels = [colour.redComponent, colour.greenComponent, colour.blueComponent].map { $0 <= 0.04045 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4) }
@@ -174,10 +184,10 @@ Task { @MainActor in
                     }
                     if theme == .pop {
                         let inks: [(String, Color, Color)] = [
-                            ("home-progress", RemilePop.onCobalt, RemilePop.homeCanvas),
                             ("headline", RemilePop.headline, theme.surface),
-                            ("new-document", theme.primaryInk, RemileStyle.adaptive(RemilePalette.popCyan)),
-                            ("pdf-tools", theme.primaryInk, RemileStyle.adaptive(RemilePalette.popRose)),
+                            ("home-status", RemilePop.onCobalt, RemilePop.homeCanvas),
+                            ("home-new-document", theme.primaryInk, RemileStyle.adaptive(RemilePalette.popCyan)),
+                            ("home-pdf-tools", theme.primaryInk, RemileStyle.adaptive(RemilePalette.popRose)),
                         ]
                         for (name, ink, background) in inks {
                             let value = contrast(NSColor(ink), NSColor(background))
@@ -246,6 +256,8 @@ Task { @MainActor in
             heights[dark ? "dark-retro" : "light-retro"] = retroHeights
             heights[dark ? "dark-pop" : "light-pop"] = popHeights
             for theme in WorkspaceVisualTheme.allCases {
+                precondition(preferenceRowHeight(width: 170, theme: theme) > preferenceRowHeight(width: 480, theme: theme),
+                             "A narrow preference row must stack its label and value")
                 for compact in [false, true] {
                     let width = compact ? 560.0 : 760.0
                     let host = NSHostingView(rootView: ControlSpecimen(compact: compact)

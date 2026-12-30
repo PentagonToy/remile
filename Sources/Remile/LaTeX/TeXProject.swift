@@ -11,7 +11,6 @@ import UniformTypeIdentifiers
     var currentPreviewLocation: (() -> TeXSync.PDFLocation?)?
     @Published var overleafReview: OverleafReviewSnapshot?
     let overleafReply = OverleafReplyDraft()
-    @Published var referenceForCitation: ReferenceRecord?
     @Published var showsAssistant = false
     @Published var canReviewChanges = false
     @Published var overleafEditingLocked = false
@@ -138,25 +137,6 @@ import UniformTypeIdentifiers
     }
 
     @Published private(set) var openFiles: [String] = []
-    @discardableResult func closeSelectedFileTab() -> Bool {
-        guard openFiles.count > 1 else { return false }
-        closeFileTab(selected); return true
-    }
-    func cycleFileTab(forward: Bool) {
-        guard openFiles.count > 1, let index = openFiles.firstIndex(of: selected) else { return }
-        selected = openFiles[(index + (forward ? 1 : openFiles.count - 1)) % openFiles.count]
-    }
-    func closeFileTab(_ file: String) {
-        guard openFiles.count > 1, let index = openFiles.firstIndex(of: file) else { return }
-        openFiles.remove(at: index)
-        if selected == file { selected = openFiles[min(index, openFiles.count - 1)] }
-    }
-    func moveFileTab(_ file: String, to target: String, after: Bool) {
-        guard file != target, openFiles.contains(file), openFiles.contains(target) else { return }
-        var next = openFiles.filter { $0 != file }
-        guard let index = next.firstIndex(of: target) else { return }
-        next.insert(file, at: index + (after ? 1 : 0)); openFiles = next; selected = file
-    }
     @Published var main: String {
         didSet {
             if oldValue != main {
@@ -1095,16 +1075,57 @@ import UniformTypeIdentifiers
 
     private func fileTreeFailure(_ message: String) -> TeXFileSystem.Failure { .init(errorDescription: message) }
 
+    func canReplaceAttachment(_ path: String) -> Bool {
+        connected && treeFiles.contains(path) && !OverleafSourceFiles.source(path)
+    }
+
+    func replaceAttachment(_ path: String, with source: URL) throws {
+        guard canReplaceAttachment(path), !compiling, !overleafEditingLocked, !liveWorkspace.syncingFiles else {
+            throw fileTreeFailure("Wait for the project to finish its current operation.")
+        }
+        let target = try TeXFileSystem.url(path, root: root)
+        guard source.pathExtension.lowercased() == target.pathExtension.lowercased(),
+              let replacement = try liveDiskContents(at: source),
+              let previous = try liveDiskContents(at: target) else {
+            throw fileTreeFailure("Choose a regular file of the same type.")
+        }
+        guard previous != replacement else { return }
+        _ = try OverleafDraft.keepRecoveryCopy(path: path, contents: previous, root: root)
+        liveWorkspace.noteRecoveredFiles(at: try OverleafDraft.recoveredCopies(root))
+        try withLiveAttachmentChange(path, previous: previous, replacement: replacement) {
+            try StorageFileAccess.replace(target, with: replacement) { coordinated in
+                guard try self.liveDiskContents(at: coordinated) == previous else {
+                    throw OverleafSourceFiles.Failure.stale
+                }
+            }
+        }
+        attachmentContentsChanged()
+    }
+
+    private func withLiveAttachmentChange(_ path: String, previous: Data, replacement: Data?, apply: () throws -> Void) throws {
+        guard liveWorkspace.usesLiveSync else { try apply(); return }
+        let prior = try OverleafFileChanges.read(root)[path]
+        let before = try prior?.before ?? OverleafLiveAttachmentScan.digest(previous)
+        let after = try replacement.map(OverleafLiveAttachmentScan.digest)
+        try OverleafFileChanges.set(.init(before: before, after: after), at: path, root: root)
+        do { try apply() }
+        catch {
+            try OverleafFileChanges.set(prior, at: path, root: root)
+            throw error
+        }
+    }
+
     func trash(_ path: String) { trash([path]) }
     func trash(_ paths: [String]) {
         guard !paths.isEmpty else { return }
         do {
             let selected = try planTrash(paths)
-            let alert = NSAlert()
-            alert.messageText = selected.count == 1 ? "Move “\((selected[0] as NSString).lastPathComponent)” to Trash?" : "Move \(selected.count) items to Trash?"
-            if connected { alert.informativeText = "Also deleted from Overleaf." }
-            alert.addButton(withTitle: "Move to Trash"); alert.addButton(withTitle: "Cancel")
-            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            let title = selected.count == 1
+                ? "Move “\((selected[0] as NSString).lastPathComponent)” to Trash?"
+                : "Move \(selected.count) items to Trash?"
+            let deletesRemotely = connected && (!liveWorkspace.usesLiveSync || selected.allSatisfy(canReplaceAttachment))
+            let message = deletesRemotely ? "Also removed from Overleaf once synced." : ""
+            guard RemilePrompt.confirm(title, action: "Move to Trash", message: message, destructive: true) else { return }
             _ = try trashFiles(selected)
         } catch { message = error.localizedDescription }
     }
@@ -1127,7 +1148,16 @@ import UniformTypeIdentifiers
             do {
                 let removed = files.filter { $0 == path || $0.hasPrefix(path + "/") }
                 for file in removed { captureHistory(file: file) }
-                try FileManager.default.trashItem(at: TeXFileSystem.url(path, root: root), resultingItemURL: nil)
+                let target = try TeXFileSystem.url(path, root: root)
+                if liveWorkspace.usesLiveSync, canReplaceAttachment(path), let previous = try liveDiskContents(at: target) {
+                    _ = try OverleafDraft.keepRecoveryCopy(path: path, contents: previous, root: root)
+                    liveWorkspace.noteRecoveredFiles(at: try OverleafDraft.recoveredCopies(root))
+                    try withLiveAttachmentChange(path, previous: previous, replacement: nil) {
+                        try FileManager.default.trashItem(at: target, resultingItemURL: nil)
+                    }
+                } else {
+                    try FileManager.default.trashItem(at: target, resultingItemURL: nil)
+                }
                 for file in removed {
                     updateBuffer(file, to: nil); original.removeValue(forKey: file); pendingHistory.remove(file)
                     editMarkStore.remove(for: root.appendingPathComponent(file))
@@ -1471,6 +1501,30 @@ import UniformTypeIdentifiers
         Task { @MainActor [weak self] in
             do { try await Task.detached { try TeXSourceSnapshot.export(root: root, buffers: buffers, to: output) }.value; self?.message = "Source archive exported." }
             catch { self?.message = error.localizedDescription }
+        }
+    }
+    func exportSubmissionCopy(report: @escaping (String) -> Void) {
+        guard submission.isCurrent(for: self), let bundle = submission.bundle, !submission.running else {
+            report("Run Submission check again before exporting."); return
+        }
+        let panel = NSSavePanel(); panel.allowedContentTypes = [.zip]; panel.nameFieldStringValue = displayName + "-submission.zip"
+        guard panel.runModal() == .OK, let output = panel.url else { return }
+        guard !FileManager.default.fileExists(atPath: output.path) else { report("Choose a new file name for the submission copy."); return }
+        guard submission.isCurrent(for: self), buffers[bundle.file] == nil,
+              !FileManager.default.fileExists(atPath: root.appendingPathComponent(bundle.file).path) else {
+            report("Project files changed. Run Submission check again before exporting."); return
+        }
+        let root = root
+        let files: [String: String] = {
+            var value = buffers; value[main] = bundle.main; value[bundle.file] = bundle.support; return value
+        }()
+        Task { @MainActor in
+            do {
+                try await Task.detached {
+                    try TeXSourceSnapshot.export(root: root, buffers: files, to: output, mode: .embeddedCheck, expectedFiles: bundle.files)
+                }.value
+                report("Submission copy exported.")
+            } catch { report(error.localizedDescription) }
         }
     }
     var canSync: Bool { build != nil && !syncing && !compiling }

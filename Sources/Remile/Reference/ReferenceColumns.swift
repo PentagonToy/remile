@@ -27,7 +27,7 @@ enum ReferenceColumn: String, CaseIterable, Identifiable {
             let fields = [ReferenceKind.webpage, .manual].contains(ReferenceKind.classify(record))
                 ? ["journal", "booktitle", "publisher", "organization"] : ["journal", "booktitle", "publisher"]
             return fields.compactMap { record.fields[$0] }.map(ReferenceText.display).first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? ""
-        case .key: return record.citationKey
+        case .key: return record.availableCitationKey
         case .type: return ReferenceKind.classify(record).label
         case .added: return record.created.formatted(date: .abbreviated, time: .omitted)
         }
@@ -37,7 +37,10 @@ enum ReferenceColumn: String, CaseIterable, Identifiable {
 enum ReferenceExport {
     static let abstractPreference = "reference.exportAbstract"
     static func bibtex(_ records: [ReferenceRecord], includeAbstract: Bool = UserDefaults.standard.bool(forKey: abstractPreference)) throws -> String {
-        try ReferenceBibTeX.export(records.map { record in var copy = record; if !includeAbstract { copy.fields.removeValue(forKey: "abstract") }; return copy })
+        guard !records.contains(where: { $0.citationKeyPending == true }) else {
+            throw ReferenceFailure("Finish the reference metadata or set a citation key first.")
+        }
+        return try ReferenceBibTeX.export(records.map { record in var copy = record; if !includeAbstract { copy.fields.removeValue(forKey: "abstract") }; return copy })
     }
 }
 

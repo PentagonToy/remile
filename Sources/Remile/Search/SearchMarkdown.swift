@@ -2,7 +2,7 @@ import Foundation
 
 struct SearchMarkdown {
     struct Section: Sendable { let number: Int; let line: Int; let title: String; let source: String }
-    struct Heading: Sendable, Equatable { let number: Int; let line: Int; let title: String }
+    struct Heading: Sendable, Equatable { let number: Int; let line: Int; let title: String; let level: Int }
     static func read(_ url: URL) throws -> String {
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
         guard data.count <= 8_000_000, let source = String(data: data, encoding: .utf8) else { throw CocoaError(.fileReadInapplicableStringEncoding) }
@@ -36,7 +36,7 @@ struct SearchMarkdown {
     }
 
     private static func headings(in lines: [String]) -> [Heading] {
-        var starts: [(Int, String)] = [], fence: String?
+        var starts: [(Int, String, Int)] = [], fence: String?
         var hasIntroduction = false
         for (index, raw) in lines.enumerated() {
             let line = raw.trimmingCharacters(in: .whitespaces)
@@ -51,12 +51,12 @@ struct SearchMarkdown {
                 continue
             }
             if isHeading {
-                starts.append((index, String(line.dropFirst(hashes)).trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "#")))))
+                starts.append((index, String(line.dropFirst(hashes)).trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "#"))), hashes))
             }
         }
-        if hasIntroduction, starts.first?.0 != 0 { starts.insert((0, "Introduction"), at: 0) }
+        if hasIntroduction, starts.first?.0 != 0 { starts.insert((0, "Introduction", 1), at: 0) }
         return starts.enumerated().map { index, start in
-            Heading(number: index + 1, line: start.0, title: start.1)
+            Heading(number: index + 1, line: start.0, title: start.1, level: start.2)
         }
     }
 }

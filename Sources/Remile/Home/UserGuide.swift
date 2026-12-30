@@ -128,7 +128,7 @@ struct UserGuide: View {
                 ExternalLink("Full documentation", destination: URL(string: "https://pentagontoy.github.io/remile/")!)
                     .disabled(network.offline)
             }.font(RemileType.small).padding(.horizontal, 14).padding(.vertical, 8)
-        }.font(RemileType.control).frame(width: 700, height: 620).background(theme.canvas)
+        }.font(RemileType.control).remileDialogSize(.browser, height: 620).background(theme.canvas)
             .onChange(of: state.topic) { _, _ in copiedHelp = false }
     }
 
@@ -168,7 +168,9 @@ struct UserGuide: View {
         Label {
             Text(topic.rawValue)
         } icon: {
-            if let symbol = topic.symbol { SymbolIcon(systemName: symbol) }
+            if let symbol = topic.symbol {
+                SymbolIcon(systemName: symbol, artwork: topic == .pdf ? .pdf : topic == .latex ? .latex : nil)
+            }
             else { ActionArtwork(.shelter) }
         }
     }

@@ -2,7 +2,7 @@
 
 Run `remile --help --find "edit note"` to find examples by task, or `remile help --find "edit note"` for the same results in JSON. Use `remile --help` for the command list and `remile reference detach --help` for an action's options. In the app, open **User guide → Command line** to copy the bundled help command.
 
-Commands return JSON by default. Pass `--json` to keep JSON when requesting rendered text or terminal help. A rendered-text request without `--json` prints the text directly. `remile version` reports the application version.
+Commands return JSON by default. Pass `--json` before the command, before its action or path, or after its options to keep JSON when requesting rendered text or terminal help. A rendered-text request without `--json` prints the text directly. `remile version` reports the application version.
 
 For a focused edit, list paths with `files` or `shelter list`, then read the match with `--find TEXT --lines 12`. Reuse the revision from that response to preview the edit with `--dry-run`.
 
@@ -91,7 +91,7 @@ remile library-search "combustion" --no-boost --limit 5
 remile pdf-read /absolute/paper.pdf --page 12
 ```
 
-Take the path and page number from the search response. `pdf-read` returns text without changing the editor. Search reports `searchScope` as `main-text` or `all-text`, following Settings → Advanced → Search.
+Take the path and page number from the search response. `pdf-read` returns text without changing the editor. Search reports `searchScope` as `main-text` or `all-text`, following Settings → Search.
 
 ### Add a paper and obtain its citation
 
@@ -112,6 +112,18 @@ remile overleaf read --id overleaf:PROJECT_ID --file main.tex
 ```
 
 Check the reported local sync state before making changes. These reads do not pull, publish or confirm a fresh remote snapshot. Open the app to connect and review changes.
+
+### Review Overleaf file conflicts
+
+With the project open and Live Sync connected, use `overleaf file-conflicts` to list files waiting for review. Add `--file` to read the current revision, sizes and text previews where available. To apply several choices together, pass a JSON array to `resolve-files`. Each object has a `path`, the returned `revision` and a `keep` value of `local` or `overleaf`.
+
+```sh
+remile overleaf file-conflicts --id overleaf:PROJECT_ID
+remile overleaf file-conflicts --id overleaf:PROJECT_ID --file figures/plot.pdf
+remile overleaf resolve-files --id overleaf:PROJECT_ID --source-file /absolute/choices.json
+```
+
+The response lists applied paths. If a reviewed file changed or a transfer failed, check `failedPath` and review the current copies before trying that file again. Local choices use the same upload queue as the editor.
 
 ### Find and edit a Shelter note
 
@@ -178,7 +190,7 @@ remile save --target TARGET_UUID
 remile compile --target TARGET_UUID --wait
 ```
 
-`edit` supports Writer, LaTeX and Markdown buffers. A literal `--find` must match exactly once. Use `--start` with an optional `--length` for an explicit UTF-16 range. Omit the length to insert at the offset and use `--replace ''` to delete the selected text. Use `--find=--literal` or `--replace=--literal` for a value that starts with `--`. The response reports hashes, whether the text changed and the edited range. Dry runs use the same checks and leave the editor buffer untouched. Applied edits support Undo and keep the active file and tabs in place. In Writer, omit `--file` and choose a range of text outside inline objects. New text inherits formatting at the start of the range, and untouched text keeps its formatting. A Writer dry run reports the current document revision as `sha256` and the proposed plain text hash as `proposedTextSHA256`.
+`edit` supports Writer, LaTeX and Markdown buffers. A literal `--find` must match exactly once. Use `--start` with an optional `--length` for an explicit UTF-16 range. Omit the length to insert at the offset and use `--replace ''` to delete the selected text. Use `--find=--literal` or `--replace=--literal` for a value that starts with `--`. The response reports hashes, whether the text changed and the edited range. Dry runs use the same checks and leave the editor buffer untouched. Applied edits support Undo and keep the active file in place. In Writer, omit `--file` and choose a range of text outside inline objects. New text inherits formatting at the start of the range, and untouched text keeps its formatting. A Writer dry run reports the current document revision as `sha256` and the proposed plain text hash as `proposedTextSHA256`.
 
 For whole-buffer replacements, use `remile replace --target TARGET_UUID --file main.tex --source-file /absolute/revised-main.tex --expected-sha256 HASH`. The in-app Reference picker is available when a citation and its bibliography need to be updated together.
 
@@ -231,6 +243,12 @@ These commands run independently of the application window. Output paths identif
 
 Combine accepts PDFs together or Markdown files together. Markdown output uses `.md`. Compression and PDF combination preserve their input files.
 
+## Surf
+
+`remile surf search --query "paper title"` returns matching titles, authors, publication, year and available identifiers. The search also accepts a DOI or arXiv identifier.
+
+`remile surf download --query arXiv:2508.14085 --folder /absolute/existing-folder` verifies and saves a PDF using the same lookup as the Surf tray. Select a DOI or arXiv identifier from the search results. If you enabled [OpenAlex downloads](workspace-layout.md#find-papers-with-surf), the CLI can use the saved key and incur charges. When a browser route is available instead, the command returns its URL and exits with status 1. Access depends on the publisher and your institution's subscription.
+
 ## Reference library
 
 `reference libraries` lists stable library/collection identities and parent IDs. `reference list [--library UUID] [--query text] [--limit 1..200] [--offset N] [--trash]` returns bounded bibliographic metadata with stable record IDs and revisions. `reference show --id UUID` returns fields, attachment paths and BibTeX. `reference export [--library UUID] [--id UUID] [--output /absolute/new.bib]` exports active records across all libraries unless scoped. Citation keys must be unique in the exported set. The output file must be new. These commands use the shared local catalogue without a running editor or model request. See [Reference](reference.md) for the native workspace and fixed citation-key formats.
@@ -243,6 +261,9 @@ Reference writes use the same transaction service as the native workspace:
 | --- | --- |
 | `reference collect --library UUID --source-file /path/document.pdf` | Save a PDF using local metadata and the same duplicate checks as Search |
 | `reference import --library UUID --source-file /path/records.bib` | Import BibTeX or a PDF into an explicit library or collection |
+| `reference import-review [--library UUID] [--limit N] [--offset N]` | List PDF imports with missing metadata or possible duplicates, with revision tokens |
+| `reference keep-import --id UUID --expected-revision UUID` | Keep the current metadata or leave a possible duplicate separate |
+| `reference merge-import --id UUID --expected-revision UUID --into UUID --expected-base-revision UUID` | Merge an import into the chosen duplicate, keeping its citation key and both records’ PDFs |
 | `reference recognise --id UUID --expected-revision UUID` | Fill missing metadata by DOI, arXiv ID, ISBN or title through the running app. Preserves existing fields |
 | `reference update --id UUID --expected-revision UUID --source-file /path/record.bib` | Replace metadata from one BibTeX entry, preserving the citation key and an omitted abstract |
 | `reference attach --id UUID --expected-revision UUID --source-file /path/paper.pdf` | Attach a managed PDF |
@@ -321,7 +342,7 @@ remile trash --project /absolute/manuscript --file archive.tex --dry-run
 | `open /path/document --show` or `open --id local:UUID --show` | Open a document or project |
 | `resolve --id local:UUID` | Find the current path of a saved local document |
 | `files [--folder FOLDER] [--query TEXT] [--limit N] [--offset N] [--target UUID]` | List or filter the open project's files and folders |
-| `move --file PATH --to NEW_PATH` or `move --file PATH [--file PATH ...] --into FOLDER` | Move project items and update open tabs. Use `--dry-run` to preview |
+| `move --file PATH --to NEW_PATH` or `move --file PATH [--file PATH ...] --into FOLDER` | Move project items and update the selected file path. Use `--dry-run` to preview |
 | `trash --file PATH [--file PATH ...] [--dry-run]` | Move project items to the macOS Trash |
 | `mkdir --folder FOLDER` | Create a folder in the open project |
 | `add-files /absolute/input [/absolute/more ...] [--into FOLDER]` | Copy files or folders into the open project |
@@ -353,7 +374,7 @@ remile trash --project /absolute/manuscript --file archive.tex --dry-run
 | `review --criteria` | Read the bundled review criteria and question instructions |
 | `review [/path/project] [--format markdown\|json] [--output /path/new-questions.md]` | Read or export saved manuscript questions and source evidence |
 | `history` | Read project checkpoints and tool markers |
-| `select --file relative.tex` | Show a source file in the editor and open its tab if needed |
+| `select --file relative.tex` | Show a source file in the editor |
 | `rename --file relative.tex --name NEW` | Rename a project file |
 | `rename --kind project --name NEW` | Rename the project |
 
@@ -376,7 +397,7 @@ Word and Markdown contain editable text extracted from the rendered pages. PDF l
 
 ## Source tools
 
-`transform --action strip-notes|embed-bibliography|restore-bibliography|toggle-comment|indent|outdent --file relative.tex` returns a proposal and its source fingerprint. Add `--apply --expected-sha256 HASH` to apply it without opening a tab. Restore requires the original `.bib` files and an intact block embedded by remile with recovery markers. Comment and indentation actions accept UTF-16 `--start` and `--length` offsets.
+`transform --action strip-notes|embed-bibliography|restore-bibliography|toggle-comment|indent|outdent --file relative.tex` returns a proposal and its source fingerprint. Add `--apply --expected-sha256 HASH` to apply it without changing the selected file. Restore requires the original `.bib` files and an intact block embedded by remile with recovery markers. Comment and indentation actions accept UTF-16 `--start` and `--length` offsets.
 
 Bibliography embedding prepares classic BibTeX output. Submission comparison runs local pdfLaTeX on the current and hypothetical embedded sources in separate snapshots. It returns a log for each result and reports source changes during the check as `sourceChanged`.
 

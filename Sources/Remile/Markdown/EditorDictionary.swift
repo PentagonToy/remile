@@ -122,6 +122,7 @@ struct EditorDictionaryRow: View {
 }
 
 struct EditorDictionarySettings: View {
+    @Environment(\.workspaceVisualTheme) private var theme
     @AppStorage(EditorDictionary.preference) private var stored = ""
     @RemileDismiss private var dismiss
     @State private var draft = ""
@@ -131,11 +132,9 @@ struct EditorDictionarySettings: View {
         let dictionary = EditorDictionary(stored)
         let updated = dictionary.adding(draft)
         VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("Personal Dictionary").font(RemileType.heading)
-                Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
-            }
+            Text("Personal dictionary").font(theme.dialogHeadingFont).accessibilityAddTraits(.isHeader)
+            Text("Saved automatically.")
+                .font(RemileType.caption).foregroundStyle(theme.secondaryInk)
             HStack {
                 TextField("Add a term", text: $draft)
                     .focused($draftFocused)
@@ -144,31 +143,35 @@ struct EditorDictionarySettings: View {
                         if updated != nil { EditorDictionaryStore.shared.change(draft); draft = "" }
                     }
                 Button("Add") { if updated != nil { EditorDictionaryStore.shared.change(draft); draft = "" } }
+                    .buttonStyle(RemileActionStyle(emphasis: .primary))
                     .disabled(updated == nil)
             }
-            if dictionary.words.isEmpty {
-                Text("No terms saved").font(RemileType.caption).foregroundStyle(RemileStyle.secondaryInk)
-            } else {
-                ScrollView {
-                    VStack(spacing: 4) {
-                        ForEach(dictionary.words, id: \.self) { word in
-                            HStack {
-                                Text(word).textSelection(.enabled)
-                                Spacer()
-                                Button {
-                                    EditorDictionaryStore.shared.change(word, remove: true)
-                                } label: { SymbolIcon(systemName: "minus.circle") }
-                                    .buttonStyle(RemileCompactToolStyle())
-                                    .accessibilityLabel("Remove " + word)
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                        }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 4) {
+                    if dictionary.words.isEmpty {
+                        Text("No terms saved").font(RemileType.caption).foregroundStyle(RemileStyle.secondaryInk)
                     }
-                }
-                .frame(maxHeight: 220)
+                    ForEach(dictionary.words, id: \.self) { word in
+                        HStack {
+                            Text(word).textSelection(.enabled)
+                            Spacer()
+                            Button {
+                                EditorDictionaryStore.shared.change(word, remove: true)
+                            } label: { SymbolIcon(systemName: "minus.circle") }
+                                .buttonStyle(RemileCompactToolStyle())
+                                .accessibilityLabel("Remove " + word)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            HStack {
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
         }
-        .padding(20).frame(width: 440).background(RemileStyle.background)
+        .padding(20).remileDialogSize(.form, height: 340)
+        .font(theme.controlFont).buttonStyle(RemileActionStyle()).background(theme.surface)
     }
 }

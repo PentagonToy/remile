@@ -3,7 +3,7 @@ import SwiftUI
 /// The editor and app settings present the same preferences.
 struct MarkdownSettingsForm: View {
     @AppStorage("markdown.lineNumbers") private var numbers = true
-    @AppStorage("markdown.fontSize") private var size = 18.0
+    @AppStorage("markdown.fontSize") private var size = EditorSourceEditing.defaultMarkdownFontSize
     @AppStorage("markdown.spellcheck") private var spelling = true
     @AppStorage("markdown.livePreview") private var live = true
     @AppStorage("markdown.autoPair") private var autoPair = true

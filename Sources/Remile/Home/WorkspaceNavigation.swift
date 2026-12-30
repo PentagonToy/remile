@@ -40,6 +40,7 @@ struct WorkspaceNavigation: View {
             navigationDivider.padding(.horizontal, 7)
             destination(.home, "Home", symbol: "house", showsLabel: showsCoreLabels)
             destination(.search, "Search", symbol: "magnifyingglass", showsLabel: showsCoreLabels).tourTarget("search")
+            destination(.surf, "Surf", symbol: "water.waves", showsLabel: showsCoreLabels).tourTarget("surf")
             destination(.reference, "Reference", symbol: "books.vertical", showsLabel: showsCoreLabels).tourTarget("reference")
             item("Overleaf", showsLabel: showsOtherLabels, selected: overleaf.browsing || showsOverleafEditor, action: model.showOverleaf) { OverleafMark() }.tourTarget("overleaf")
             item("Shelter", showsLabel: showsOtherLabels, selected: model.showsShelter,
@@ -50,7 +51,7 @@ struct WorkspaceNavigation: View {
             if model.hasEditor {
                 item(model.texProject == nil ? (model.writer == nil ? "Document" : "Writer") : "Editor",
                      showsLabel: showsOtherLabels, selected: model.showsEditor && !showsOverleafEditor, action: model.resumeEditor) {
-                    if model.texProject != nil { SymbolIcon(systemName: "chevron.left.forwardslash.chevron.right") }
+                    if model.texProject != nil { SymbolIcon(systemName: "chevron.left.forwardslash.chevron.right", artwork: .latexProject) }
                     else if model.writer != nil { SymbolIcon(systemName: "text.alignleft") }
                     else { SymbolIcon(systemName: "square.and.pencil") }
                 }
@@ -59,7 +60,7 @@ struct WorkspaceNavigation: View {
             }
             if libraryReader.url != nil {
                 item(libraryReader.url?.pathExtension.lowercased() == "pdf" ? "PDF" : "Reading", showsLabel: showsOtherLabels, selected: model.showsLibraryDocument, action: model.resumeLibraryDocument) {
-                    SymbolIcon(systemName: "doc.richtext")
+                    SymbolIcon(systemName: "doc.richtext", artwork: libraryReader.url.flatMap { HomeDocumentKind(url: $0, overleaf: false).artwork })
                 }
                 .accessibilityIdentifier("workspace.libraryDocument")
                 .contextMenu { Button("Close Document", action: model.closeLibraryDocument) }
@@ -78,7 +79,9 @@ struct WorkspaceNavigation: View {
     private func destination(_ destination: HomeModel.Page, _ title: String, symbol: String, showsLabel: Bool = true) -> some View {
         item(title, showsLabel: showsLabel,
              selected: !model.showsEditor && !model.showsLibraryDocument && !overleaf.browsing && model.page == destination,
-             action: { model.activateWorkspace(destination) }) { SymbolIcon(systemName: symbol) }
+             action: { model.activateWorkspace(destination) }) {
+            SymbolIcon(systemName: symbol, pointSize: destination == .surf ? RemileSymbol.navigationSurfSize : RemileSymbol.size)
+        }
     }
 
     private func item<Icon: View>(_ title: String, showsLabel: Bool = true, selected: Bool = false,
@@ -92,7 +95,8 @@ struct WorkspaceNavigation: View {
             : RemileControl.toolHit
         return Button(action: action) {
             HStack(spacing: labelGap) {
-                icon().frame(width: RemileControl.iconSlot).foregroundStyle(theme == .pop ? labelColor : selected ? theme.accent : theme.secondaryInk)
+                icon().scaleEffect(RemileSymbol.navigationScale).frame(width: RemileControl.iconSlot)
+                    .foregroundStyle(theme == .pop ? labelColor : selected ? theme.accent : theme.secondaryInk)
                 if showsLabel { Text(title).lineLimit(1) }
             }
             .font(theme.controlFont.weight(selected ? .semibold : .regular))

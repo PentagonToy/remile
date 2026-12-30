@@ -22,19 +22,22 @@ final class WelcomeTourProgress: ObservableObject {
         let title: String
         let detail: String
         let symbol: String?
+        var codeExample: String? = nil
     }
     static let steps = [
-        Step(target: "open", title: "Resume your work",
-             detail: "Open a file or choose Continue beside your latest document.", symbol: "folder"),
-        Step(target: "search", title: "Find a passage",
-             detail: "Press Return for keyword matches. Use Find evidence to check a sentence.",
+        Step(target: "open", title: "Open a document",
+             detail: "Choose a file or drop it here. Use Continue to reopen your latest document.", symbol: "folder"),
+        Step(target: "search", title: "Search your library",
+             detail: "Add folders to index PDFs and Markdown. Enter keywords to find passages.",
              symbol: "sparkle.magnifyingglass"),
-        Step(target: "reference", title: "Cite a source",
-             detail: "Save a result to Reference, then type \\cite{ in your LaTeX source.",
-             symbol: "books.vertical"),
-        Step(target: "overleaf", title: "Reply in context",
-             detail: "Choose Reply in Overleaf Review or beside a note in a PDF.",
-             symbol: "arrowshape.turn.up.left"),
+        Step(target: "surf", title: "Find papers",
+             detail: "Search by title or DOI, then add papers to the tray.", symbol: "water.waves"),
+        Step(target: "reference", title: "Manage references",
+             detail: "Import PDFs or BibTeX. In LaTeX, type inside the braces:",
+             symbol: "books.vertical", codeExample: "\\cite{}"),
+        Step(target: "overleaf", title: "Work on Overleaf projects",
+             detail: "Connect your account, then open a project to edit and compile it.",
+             symbol: "leaf"),
         Step(target: "shelter", title: "Keep a note",
              detail: "Open Shelter and choose New note. Your edits save as you write.",
              symbol: nil),
@@ -95,6 +98,12 @@ final class WelcomeTourProgress: ObservableObject {
                     else { ActionArtwork(.shelter) }
                 }.font(RemileType.heading).contentTransition(.opacity)
                 Text(item.detail).font(RemileType.callout).contentTransition(.opacity)
+                if let example = item.codeExample {
+                    Text(verbatim: example).font(.system(.callout, design: .monospaced))
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(theme.pane, in: RoundedRectangle(cornerRadius: theme.controlRadius))
+                        .accessibilityLabel("Backslash cite, open brace, close brace")
+                }
             }
             .fixedSize(horizontal: false, vertical: true)
             .animation(reduceMotion ? nil : RemileMotion.feedback, value: state.step)

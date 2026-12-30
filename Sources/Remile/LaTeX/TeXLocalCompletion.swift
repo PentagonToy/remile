@@ -25,12 +25,15 @@ actor TeXLocalCompletion {
     private static let comments = try! NSRegularExpression(pattern: #"(?m)((?<!\\)(?:\\\\)*)%[^\r\n]*"#)
     private static let labelPattern = try! NSRegularExpression(pattern: #"\\label\{([^{}\n]+)\}"#)
     // Keep established snippets available when the TeX installation cannot be read.
+    private static let colorCommands = [#"\color{}"#, #"\textcolor{}{}"#, #"\colorbox{}{}"#]
     private static let packageFallbacks = [
         "mhchem": [#"\ce{}"#, #"\pu{}"#],
         "siunitx": [#"\num{}"#, #"\unit{}"#, #"\qty{}{}"#, #"\SI{}{}"#, #"\si{}"#],
         "acronym": [#"\ac{}"#, #"\acp{}"#, #"\acs{}"#, #"\acl{}"#, #"\acf{}"#],
+        "xcolor": colorCommands,
+        "color": colorCommands,
     ]
-    private static let packages = ["amsmath", "amssymb", "amsthm", "mathtools", "graphicx", "hyperref", "cleveref", "geometry", "fontenc", "inputenc", "babel", "polyglossia", "fontspec", "unicode-math", "biblatex", "natbib", "booktabs", "array", "tabularx", "longtable", "xcolor", "tikz", "pgfplots", "subcaption", "caption", "float", "enumitem", "microtype", "listings", "minted", "url", "csquotes", "setspace"] + packageFallbacks.keys
+    private static let packages = ["amsmath", "amssymb", "amsthm", "mathtools", "graphicx", "hyperref", "cleveref", "geometry", "fontenc", "inputenc", "babel", "polyglossia", "fontspec", "unicode-math", "biblatex", "natbib", "booktabs", "array", "tabularx", "longtable", "tikz", "pgfplots", "subcaption", "caption", "float", "enumitem", "microtype", "listings", "minted", "url", "csquotes", "setspace"] + packageFallbacks.keys
     private static let classes = ["article", "report", "book", "letter", "beamer", "memoir", "scrartcl", "scrreprt", "scrbook", "standalone"]
 
     func context(_ source: String, selection: NSRange, file: String, paths: [String], buffers: [String: String], main: String? = nil, checkpoint: TeXMathEditing.Checkpoints.Ticket? = nil) -> EditorCompletion.Context? {
@@ -104,7 +107,10 @@ actor TeXLocalCompletion {
             let package = String(file.dropLast(4))
             for template in Self.packageFallbacks[package] ?? [] { add(template, detail: package + " package") }
         }
-        let generic = EditorCompletion.context(source, selection: selection, tex: true, checkpoint: checkpoint)
+        let limit = 12
+        let usage = TeXCommandRanking.nearbyUsage(in: text, excluding: range)
+        let generic = EditorCompletion.context(source, selection: selection, tex: true, checkpoint: checkpoint,
+                                               commandLimit: limit, commandUsage: usage)
         let builtinNames = Set((generic?.items ?? []).map { EditorCompletion.commandName($0.label) })
         let installed = prefix.utf16.count >= 3 ? packageDefinitions() : []
         guard !Task.isCancelled else { return nil }
@@ -121,8 +127,8 @@ actor TeXLocalCompletion {
         }
         let candidates = projectItems + remaining
         let inMath = generic?.inMath ?? EditorCompletion.mathPreference(for: candidates, in: text, caret: range.location, checkpoint: checkpoint)
-        let items = EditorCompletion.orderedCommands(candidates, matching: prefix, inMath: inMath)
-        return items.isEmpty ? nil : .init(range: range, items: Array(items.prefix(12)))
+        let items = EditorCompletion.orderedCommands(candidates, matching: prefix, inMath: inMath, usage: usage)
+        return items.isEmpty ? nil : .init(range: range, items: Array(items.prefix(limit)))
     }
 
     private func packageDefinitions() -> [(file: String, definitions: TeXCompletionDefinitions)] {

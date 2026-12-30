@@ -40,6 +40,12 @@ import Foundation
                 home = destination
             }
             if request.opensWindow { home?.resumeEditor() }
+            if request.action == "file-conflicts" || request.action == "resolve-files" {
+                guard let live = home?.texProject?.liveWorkspace, live.usesLiveSync, live.connected else {
+                    throw Failure("Open the project with Live Sync connected to review file changes.")
+                }
+                return try await fileReview(request, live: live)
+            }
             if request.action == "review" {
                 return await OverleafReviewCommands.handle(connection: connection, root: root, project: home?.texProject, format: request.kind, output: request.output, library: library)
             }
@@ -113,6 +119,34 @@ import Foundation
             }
             return result
         } catch { return ["ok": false, "error": error.localizedDescription] }
+    }
+
+    private static func fileReview(_ request: EditorBridge.Request, live: OverleafOnlineWorkspace) async throws -> [String: Any] {
+        let paths = live.reviewableAttachmentPaths
+        if request.action == "resolve-files" {
+            guard let choices = request.overleafFileChoices, !choices.isEmpty, choices.count <= 100 else {
+                throw Failure("Provide between 1 and 100 reviewed choices.")
+            }
+            let result = await live.resolveAttachments(choices)
+            var reply: [String: Any] = ["ok": result.error == nil, "schema": 1, "applied": result.applied]
+            if let error = result.error { reply["error"] = error }
+            if let path = result.failedPath { reply["failedPath"] = path }
+            return reply
+        }
+        guard let path = request.file else { return ["ok": true, "schema": 1, "files": paths] }
+        guard paths.contains(path) else { throw Failure("Choose a path from overleaf file-conflicts.") }
+        let review = try await live.reviewAttachment(path)
+        let revision = try await review.fingerprint().revision
+        var reply: [String: Any] = ["ok": true, "schema": 1, "path": path, "revision": revision,
+                                    "localBytes": review.local.map(\.count) as Any? ?? NSNull(),
+                                    "overleafBytes": review.overleaf.count]
+        if OverleafAttachmentPreviews.textFile(path) {
+            let limit = 48_000
+            reply["localText"] = review.local.map { String(decoding: $0.prefix(limit), as: UTF8.self) } as Any? ?? NSNull()
+            reply["overleafText"] = String(decoding: review.overleaf.prefix(limit), as: UTF8.self)
+            reply["textTruncated"] = (review.local?.count ?? 0) > limit || review.overleaf.count > limit
+        }
+        return reply
     }
 
     nonisolated static func readSaved(

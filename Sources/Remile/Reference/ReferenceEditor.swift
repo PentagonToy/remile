@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ReferenceEditor: View {
+    @State private var enteredKey = ""
     @Environment(\.workspaceVisualTheme) private var visualTheme
     @ObservedObject var model: ReferenceModel
     let existing: Bool
@@ -18,19 +19,29 @@ struct ReferenceEditor: View {
         _state = StateObject(wrappedValue: Presentation(record: record, citation: citation))
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack { Text(existing ? "Edit reference" : "Add reference").font(.title2.weight(.semibold)); Spacer(); Button("Cancel") { dismiss() }.buttonStyle(RemileActionStyle()).keyboardShortcut(.cancelAction) }
+        VStack(spacing: 0) {
+            WorkspaceCommandBar {
+                RemileDialogTitle(existing ? "Edit reference" : "Add reference")
+                Spacer(minLength: RemileControl.spacing)
+            }
             RemileSegmentedControl(title: "Entry", selection: Binding(get: { state.citationMode }, set: selectMode),
                                    options: [false, true], label: { $0 ? "BibTeX" : "Details" })
+                .padding(.horizontal, 20).padding(.vertical, 12)
+            WorkspaceRule(subdued: true)
             if state.citationMode {
-                TextEditor(text: $state.citation).font(.system(size: 13, design: .monospaced)).frame(minHeight: 250).scrollContentBackground(.hidden).padding(8).background(RemileStyle.surface, in: RoundedRectangle(cornerRadius: visualTheme.cardRadius))
-                Text("Edit one BibTeX entry.").font(RemileType.caption).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 8) {
+                    TextEditor(text: $state.citation).font(.system(size: 13, design: .monospaced)).frame(maxHeight: .infinity).scrollContentBackground(.hidden).padding(8).background(RemileStyle.surface, in: RoundedRectangle(cornerRadius: visualTheme.cardRadius))
+                    Text("Edit one BibTeX entry.").font(RemileType.caption).foregroundStyle(.secondary)
+                }.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView { Form {
                     TextField("Title", text: field("title"))
                     TextField("Authors", text: field("author"), prompt: Text("Separate names with and"))
                     TextField("Year", text: field("year"))
-                    if existing { TextField("Citation key", text: $state.draft.key) }
+                    if existing {
+                        if state.draft.citationKeyPending == true { TextField("Citation key", text: $enteredKey, prompt: Text("Metadata needed")) }
+                        else { TextField("Citation key", text: $state.draft.key) }
+                    }
                     else { LabeledContent("Citation key", value: ReferenceKeyRule.current.key(for: state.draft)).font(RemileType.caption) }
                     TextField("Journal / book", text: field("journal"))
                     DisclosureGroup("Publication details") {
@@ -54,22 +65,30 @@ struct ReferenceEditor: View {
                                          options: ReferenceKind.allCases, label: \.label)
                     }
                     if ReferenceKind.classify(state.draft) == .other { TextField("BibTeX type", text: $state.draft.type) }
-                }.modifier(PreferenceFieldStyle()) }.frame(maxHeight: 430)
+                }.modifier(PreferenceFieldStyle()) }.padding(20).frame(maxHeight: .infinity)
             }
-            if let error = state.error { Text(error).foregroundStyle(RemileStyle.warning).font(RemileType.callout) }
-            if let error = model.error { Text(error).foregroundStyle(RemileStyle.warning).font(RemileType.callout) }
-            HStack {
-                Spacer()
-                if model.busy { RemileProgress().controlSize(.small) }
+            RemileActionBar {
+                VStack(alignment: .leading, spacing: 4) {
+                    if let error = state.error { Text(error) }
+                    if let error = model.error { Text(error) }
+                }.foregroundStyle(RemileStyle.warning).font(RemileType.caption)
+                    .fixedSize(horizontal: false, vertical: true)
+            } actions: {
+                if model.busy { RemileProgress().controlSize(.small).accessibilityLabel("Updating Reference") }
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .buttonStyle(RemileActionStyle(emphasis: .quiet)).keyboardShortcut(.cancelAction)
                 Button("Save") { save() }.buttonStyle(RemileActionStyle(emphasis: .primary)).keyboardShortcut(.defaultAction).disabled(model.busy)
             }
-        }.padding(24).frame(width: 560).background(RemileStyle.background).tint(RemileStyle.accent)
+        }.remileDialogSize(.form, height: 510).background(RemileStyle.background).tint(RemileStyle.accent)
     }
     private func field(_ name: String) -> Binding<String> { Binding(get: { state.draft.fields[name] ?? "" }, set: { state.draft.fields[name] = $0 }) }
     private func selectMode(_ citationMode: Bool) {
         guard citationMode != state.citationMode else { return }
         do {
-            if citationMode { state.citation = try ReferenceBibTeX.export([state.draft]) }
+            if citationMode {
+                guard state.draft.citationKeyPending != true else { throw ReferenceFailure("Finish the reference metadata or set a citation key first.") }
+                state.citation = try ReferenceBibTeX.export([state.draft])
+            }
             else { state.draft = try ReferenceBibTeX.applying(state.citation, to: state.draft) }
             state.error = nil; state.citationMode = citationMode
         } catch { state.error = error.localizedDescription }
@@ -78,6 +97,9 @@ struct ReferenceEditor: View {
         do {
             if state.citationMode {
                 state.draft = try ReferenceBibTeX.applying(state.citation, to: state.draft)
+            }
+            if state.draft.citationKeyPending == true, !enteredKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                state.draft.key = enteredKey.trimmingCharacters(in: .whitespacesAndNewlines)
             }
             guard !state.draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, state.draft.fields["title"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else { throw ReferenceFailure("Add a title before saving.") }
             _ = try ReferenceBibTeX.export([state.draft]); state.error = nil

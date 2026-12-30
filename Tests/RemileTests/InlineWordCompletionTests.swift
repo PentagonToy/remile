@@ -65,6 +65,7 @@ final class InlineWordCompletionTests: XCTestCase {
         defer { defaults.setVolatileDomain(original, forName: UserDefaults.argumentDomain); usage.online = wasOnline }
         let frame = NSRect(x: 0, y: 0, width: 650, height: 300)
         let view = NSTextView(frame: frame)
+        view.textContainer?.replaceLayoutManager(EditorSpellingLayout())
         view.font = .systemFont(ofSize: 15)
         let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -100,9 +101,9 @@ final class InlineWordCompletionTests: XCTestCase {
             XCTAssertEqual(view.string, leading + " " + values + trailing)
             editor.cancel()
         }
-        XCTAssertFalse(InlineWordCompletion.canCompleteProse(after: "Use $800 + 900", latex: true))
-        XCTAssertFalse(InlineWordCompletion.canCompleteProse(after: #"\begin{align} x &= x +"#, latex: true))
-        XCTAssertTrue(InlineWordCompletion.canCompleteProse(after: leading + trailing, latex: true))
+        XCTAssertNil(InlineWordCompletion.proseContext(after: "Use $800 + 900", latex: true))
+        XCTAssertNil(InlineWordCompletion.proseContext(after: #"\begin{align} x &= x +"#, latex: true))
+        XCTAssertNotNil(InlineWordCompletion.proseContext(after: leading + trailing, latex: true))
     }
 
     func testLocalMatchingPrefersTheLongestMatchingPhrase() {
@@ -210,6 +211,335 @@ final class InlineWordCompletionTests: XCTestCase {
         XCTAssertNil(wordOnly.proseSuffix(from: "use filtered"))
     }
 
+    @MainActor func testAppleAndCopilotShareProsePreviewAndAcceptance() async throws {
+        _ = NSApplication.shared
+        let defaults = UserDefaults.standard
+        let original = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        let usage = AIUsage.shared
+        let wasOnline = usage.online
+        usage.online = true
+        defer { defaults.setVolatileDomain(original, forName: UserDefaults.argumentDomain); usage.online = wasOnline }
+        for useCopilot in [false, true] {
+            var fixture = original
+            fixture[EditorAssistance.inlinePreference] = true
+            fixture[CopilotExtension.activationPreference] = useCopilot
+            fixture[CopilotExtension.preference] = useCopilot
+            fixture[NetworkAccessGate.preference] = false
+            defaults.setVolatileDomain(fixture, forName: UserDefaults.argumentDomain)
+            let assistance = EditorAssistance(copilot: { context, _, _ in
+                .init(text: context.prefix?.prefix == "mod" ? "el" : "flow is steady", accepted: { _ in })
+            }, appleCompletion: { completion, _, _ in completion.prefix == "mod" ? "el" : "flow is steady" })
+            let frame = NSRect(x: 0, y: 0, width: 650, height: 300)
+            let view = NSTextView(frame: frame)
+            view.font = .monospacedSystemFont(ofSize: 15, weight: .regular)
+            let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = view
+            defer { assistance.cancel(); window.close() }
+            let before = "\\begin{itemize}\n  \\item The "
+            view.string = before + "\n\\end{itemize}"
+            XCTAssertTrue(window.makeFirstResponder(view))
+            view.setSelectedRange(NSRange(location: before.utf16.count, length: 0))
+            assistance.schedule(view, file: nil, latex: true)
+            for _ in 0..<150 where !view.subviews.contains(where: { ($0 as? NSTextField)?.stringValue == "flow is steady" }) {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            let ghost = try XCTUnwrap(view.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "flow is steady" })
+            XCTAssertFalse(ghost.drawsBackground)
+            XCTAssertTrue(assistance.accept(view))
+            XCTAssertEqual(view.string, before + "flow\n\\end{itemize}")
+            XCTAssertTrue(assistance.accept(view, whole: true))
+            XCTAssertEqual(view.string, before + "flow is steady\n\\end{itemize}")
+            let middle = "The resutls show the mod"
+            let trailing = " in the test."
+            view.string = middle + trailing
+            view.setSelectedRange(NSRange(location: middle.utf16.count, length: 0))
+            assistance.schedule(view, file: nil, latex: true)
+            for _ in 0..<150 where !view.subviews.contains(where: { ($0 as? NSTextField)?.stringValue == "el" }) {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            XCTAssertTrue(view.subviews.contains { ($0 as? NSTextField)?.stringValue == "el" })
+            XCTAssertTrue(assistance.accept(view))
+            XCTAssertEqual(view.string, "The resutls show the model" + trailing)
+        }
+    }
+
+    @MainActor func testEditorShowsBothProvidersAsWrappedGhosts() async throws {
+        _ = NSApplication.shared
+        let defaults = UserDefaults.standard
+        let original = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        let usage = AIUsage.shared
+        let wasOnline = usage.online
+        usage.online = true
+        defer { defaults.setVolatileDomain(original, forName: UserDefaults.argumentDomain); usage.online = wasOnline }
+        let suggestion = #"flow remains \emph{steady} across \ac{LES} cases"#
+        for useCopilot in [false, true] {
+            var fixture = original
+            fixture[EditorAssistance.inlinePreference] = true
+            fixture[CopilotExtension.activationPreference] = useCopilot
+            fixture[CopilotExtension.preference] = useCopilot
+            fixture[NetworkAccessGate.preference] = false
+            defaults.setVolatileDomain(fixture, forName: UserDefaults.argumentDomain)
+            let assistance = EditorAssistance(copilot: { _, _, _ in .init(text: suggestion, accepted: { _ in }) },
+                                              appleCompletion: { _, _, _ in suggestion })
+            let editor = MarkdownEditorController(assistance: assistance)
+            editor.texTheme = .remile
+            let scroll = editor.makeView()
+            let frame = NSRect(x: 0, y: 0, width: 420, height: 300)
+            let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = scroll
+            defer { editor.suspend(); window.close() }
+            let before = "The objective is to\n\\begin{itemize}\n    \\item The "
+            let after = "\n\\end{itemize}\nThe next paragraph stays."
+            editor.update(before + after, size: 14, serif: false, document: "test.tex")
+            let view = try XCTUnwrap(editor.textView as? MarkdownSourceTextView)
+            XCTAssertTrue(window.makeFirstResponder(view))
+            view.setSelectedRange(NSRange(location: before.utf16.count, length: 0))
+            view.suggestAtCaret()
+            for _ in 0..<150 where view.subviews.compactMap({ $0 as? NSTextField }).isEmpty {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            let fields = view.subviews.compactMap { $0 as? NSTextField }.sorted { $0.frame.minY < $1.frame.minY }
+            XCTAssertGreaterThan(fields.count, 1)
+            XCTAssertTrue(fields.allSatisfy { !$0.drawsBackground })
+            XCTAssertEqual(fields.map(\.stringValue).joined(separator: " "), suggestion)
+            XCTAssertEqual(view.string, before + after)
+            if let folder = ProcessInfo.processInfo.environment["REMILE_COMPLETION_CAPTURE"] {
+                window.orderFront(nil)
+                scroll.layoutSubtreeIfNeeded()
+                let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.visibleRect))
+                view.cacheDisplay(in: view.visibleRect, to: bitmap)
+                let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+                try png.write(to: URL(fileURLWithPath: folder).appendingPathComponent(useCopilot ? "copilot-prose-ghost.png" : "apple-prose-ghost.png"))
+            }
+            XCTAssertTrue(assistance.accept(view, whole: true))
+            XCTAssertEqual(view.string, before + suggestion + after)
+        }
+    }
+
+    @MainActor func testClickingInSourceRequestsAppleAndCopilotCompletion() async throws {
+        _ = NSApplication.shared
+        let defaults = UserDefaults.standard
+        let original = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        let usage = AIUsage.shared
+        let wasOnline = usage.online
+        usage.online = true
+        defer { defaults.setVolatileDomain(original, forName: UserDefaults.argumentDomain); usage.online = wasOnline }
+        for latex in [false, true] {
+            for useCopilot in [false, true] {
+                var fixture = original
+                fixture[EditorAssistance.inlinePreference] = true
+                fixture[CopilotExtension.activationPreference] = useCopilot
+                fixture[CopilotExtension.preference] = useCopilot
+                fixture[NetworkAccessGate.preference] = false
+                defaults.setVolatileDomain(fixture, forName: UserDefaults.argumentDomain)
+                var requested = false
+                let assistance = EditorAssistance(copilot: { _, _, _ in
+                    requested = true
+                    return .init(text: "el", accepted: { _ in })
+                }, appleCompletion: { _, _, _ in
+                    requested = true
+                    return "el"
+                })
+                let editor = MarkdownEditorController(assistance: assistance)
+                if latex { editor.texTheme = .remile }
+                let scroll = editor.makeView()
+                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 300),
+                                      styleMask: [.titled], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                window.contentView = scroll
+                defer { editor.suspend(); window.close() }
+                let before = "The results show the mod"
+                let after = " in this test."
+                editor.update(before + after, size: 14, serif: false, document: latex ? "test.tex" : "test.md")
+                let view = try XCTUnwrap(editor.textView as? MarkdownSourceTextView)
+                XCTAssertTrue(window.makeFirstResponder(view))
+                view.setSelectedRange(NSRange(location: before.utf16.count, length: 0))
+                view.suggestAtCaret()
+                for _ in 0..<150 where !requested { try await Task.sleep(for: .milliseconds(5)) }
+                XCTAssertTrue(requested, "Expected a request after clicking in \(latex ? "LaTeX" : "Markdown") with \(useCopilot ? "Copilot" : "Apple Intelligence")")
+                XCTAssertEqual(view.string, before + after)
+            }
+        }
+    }
+
+    @MainActor func testEditorRetainsPendingGhostAcrossWidthChange() async throws {
+        _ = NSApplication.shared
+        let defaults = UserDefaults.standard
+        let original = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        var fixture = original
+        fixture[EditorAssistance.inlinePreference] = true
+        fixture[CopilotExtension.activationPreference] = false
+        defaults.setVolatileDomain(fixture, forName: UserDefaults.argumentDomain)
+        defer { defaults.setVolatileDomain(original, forName: UserDefaults.argumentDomain) }
+        var calls = 0
+        let assistance = EditorAssistance(appleCompletion: { _, _, _ in calls += 1; return "ady" })
+        let editor = MarkdownEditorController(assistance: assistance)
+        let scroll = editor.makeView()
+        let frame = NSRect(x: 0, y: 0, width: 200, height: 240)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = scroll
+        defer { editor.suspend(); window.close() }
+        let before = "The flow is ste"
+        let after = " today."
+        editor.update(before + after, size: 14, serif: false, document: "test.md")
+        let view = try XCTUnwrap(editor.textView as? MarkdownSourceTextView)
+        XCTAssertTrue(window.makeFirstResponder(view))
+        view.setFrameSize(NSSize(width: 30, height: 240))
+        view.setSelectedRange(NSRange(location: before.utf16.count, length: 0))
+        view.suggestAtCaret()
+        for _ in 0..<150 where calls == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(calls, 1)
+        XCTAssertTrue(view.subviews.compactMap { $0 as? NSTextField }.isEmpty)
+        window.setContentSize(NSSize(width: 500, height: 240))
+        scroll.layoutSubtreeIfNeeded()
+        view.setFrameSize(NSSize(width: 500, height: 240))
+        for _ in 0..<150 where view.subviews.compactMap({ $0 as? NSTextField }).isEmpty {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let field = try XCTUnwrap(view.subviews.compactMap { $0 as? NSTextField }.first)
+        XCTAssertEqual(field.stringValue, "ady")
+        XCTAssertFalse(field.drawsBackground)
+        XCTAssertEqual(calls, 1)
+        XCTAssertTrue(assistance.accept(view))
+        XCTAssertEqual(view.string, before + "ady" + after)
+    }
+
+    @MainActor func testInitiallyNarrowViewportKeepsBothProseProviders() async throws {
+        _ = NSApplication.shared
+        let defaults = UserDefaults.standard
+        let original = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        let usage = AIUsage.shared
+        let wasOnline = usage.online
+        usage.online = true
+        defer { defaults.setVolatileDomain(original, forName: UserDefaults.argumentDomain); usage.online = wasOnline }
+        for useCopilot in [false, true] {
+            var fixture = original
+            fixture[EditorAssistance.inlinePreference] = true
+            fixture[CopilotExtension.activationPreference] = useCopilot
+            fixture[CopilotExtension.preference] = useCopilot
+            fixture[NetworkAccessGate.preference] = false
+            defaults.setVolatileDomain(fixture, forName: UserDefaults.argumentDomain)
+            var completed = false
+            let assistance = EditorAssistance(copilot: { _, _, _ in
+                completed = true
+                return .init(text: "ady", accepted: { _ in })
+            }, appleCompletion: { _, _, _ in
+                completed = true
+                return "ady"
+            })
+            let frame = NSRect(x: 0, y: 0, width: 30, height: 240)
+            let view = MarkdownSourceTextView(frame: frame)
+            view.textContainer?.replaceLayoutManager(EditorSpellingLayout())
+            view.font = .monospacedSystemFont(ofSize: 15, weight: .regular)
+            view.textContainerInset = NSSize(width: 24, height: 24)
+            let scroll = NSScrollView(frame: frame)
+            scroll.documentView = view
+            let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = scroll
+            defer { assistance.cancel(); window.close() }
+            let before = "The flow is ste"
+            let after = " today."
+            view.string = before + after
+            XCTAssertTrue(window.makeFirstResponder(view))
+            view.setSelectedRange(NSRange(location: before.utf16.count, length: 0))
+            assistance.schedule(view, file: nil, latex: false)
+            for _ in 0..<150 where !completed { try await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertTrue(completed)
+            XCTAssertTrue(view.subviews.compactMap { $0 as? NSTextField }.isEmpty)
+            window.setContentSize(NSSize(width: 500, height: 240))
+            view.setFrameSize(NSSize(width: 500, height: 240))
+            scroll.layoutSubtreeIfNeeded()
+            view.scrollRangeToVisible(view.selectedRange())
+            assistance.viewportChanged(view)
+            XCTAssertTrue(view.subviews.compactMap { $0 as? NSTextField }.contains { $0.stringValue == "ady" && !$0.drawsBackground })
+            XCTAssertTrue(assistance.accept(view))
+            XCTAssertEqual(view.string, before + "ady" + after)
+        }
+    }
+
+    @MainActor func testAppleCanOfferMathsWithExistingClosingDelimiter() async throws {
+        _ = NSApplication.shared
+        let defaults = UserDefaults.standard
+        let original = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        var fixture = original
+        fixture[EditorAssistance.inlinePreference] = true
+        fixture[CopilotExtension.activationPreference] = false
+        defaults.setVolatileDomain(fixture, forName: UserDefaults.argumentDomain)
+        defer { defaults.setVolatileDomain(original, forName: UserDefaults.argumentDomain) }
+        let frame = NSRect(x: 0, y: 0, width: 650, height: 300)
+        let view = NSTextView(frame: frame)
+        view.font = .monospacedSystemFont(ofSize: 15, weight: .regular)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        let assistance = EditorAssistance(appleCompletion: { _, _, _ in nil }, appleMathCompletion: { _, _ in #"\frac{a}{b}"# })
+        defer { assistance.cancel(); window.close() }
+        let leading = "$x = "
+        view.string = leading + "$ remains."
+        XCTAssertTrue(window.makeFirstResponder(view))
+        view.setSelectedRange(NSRange(location: leading.utf16.count, length: 0))
+        assistance.schedule(view, file: nil, latex: true)
+        for _ in 0..<150 where !view.subviews.contains(where: { ($0 as? NSTextField)?.stringValue == #"\frac{a}{b}"# }) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertTrue(view.subviews.contains { ($0 as? NSTextField)?.stringValue == #"\frac{a}{b}"# })
+        XCTAssertTrue(assistance.accept(view))
+        XCTAssertEqual(view.string, leading + #"\frac{a}{b}"# + "$ remains.")
+    }
+
+    @MainActor func testAppleMathResponseRemovesEchoedContext() {
+        let before = "\\begin{align}\n  F &= "
+        let after = "\n\\end{align}\nNext paragraph."
+        XCTAssertEqual(EditorAssistance.normaliseAppleMathResponse(before + #"\mathbf{r} \times \mathbf{F}"# + "\n\\end{align}",
+                                                                    before: before, after: after), #"\mathbf{r} \times \mathbf{F}"#)
+        XCTAssertEqual(EditorAssistance.normaliseAppleMathResponse(#"\frac{a}{b}"#, before: before, after: after), #"\frac{a}{b}"#)
+        XCTAssertEqual(EditorAssistance.normaliseAppleMathResponse("F &= m a\n\\end{align}", before: before, after: after), "m a")
+        XCTAssertEqual(EditorAssistance.normaliseAppleMathResponse(#"\frac{a}{b}$"#, before: "$E = ", after: "$ remains"), #"\frac{a}{b}"#)
+        XCTAssertEqual(EditorAssistance.normaliseAppleMathResponse(#"\frac{a}{b}$"#, before: "$E = ", after: " remains"), #"\frac{a}{b}$"#)
+        XCTAssertNil(EditorAssistance.normaliseAppleMathResponse("```latex\nx\n```", before: before, after: after))
+        XCTAssertNil(EditorAssistance.normaliseAppleMathResponse("\\begin{align}\nx", before: before, after: after))
+    }
+
+    @MainActor func testDelayedAppleMathDoesNotOverwriteNewInput() async throws {
+        _ = NSApplication.shared
+        let defaults = UserDefaults.standard
+        let original = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        var fixture = original
+        fixture[EditorAssistance.inlinePreference] = true
+        fixture[CopilotExtension.activationPreference] = false
+        defaults.setVolatileDomain(fixture, forName: UserDefaults.argumentDomain)
+        defer { defaults.setVolatileDomain(original, forName: UserDefaults.argumentDomain) }
+        var pending: CheckedContinuation<String?, Never>?
+        let assistance = EditorAssistance(appleCompletion: { _, _, _ in nil }, appleMathCompletion: { _, _ in
+            await withCheckedContinuation { pending = $0 }
+        })
+        defer { assistance.cancel(); pending?.resume(returning: nil) }
+        let frame = NSRect(x: 0, y: 0, width: 500, height: 240)
+        let view = NSTextView(frame: frame)
+        view.font = .monospacedSystemFont(ofSize: 15, weight: .regular)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        defer { window.close() }
+        view.string = "$x = $"
+        XCTAssertTrue(window.makeFirstResponder(view))
+        view.setSelectedRange(NSRange(location: 5, length: 0))
+        assistance.schedule(view, file: nil, latex: true)
+        for _ in 0..<150 where pending == nil { try await Task.sleep(for: .milliseconds(5)) }
+        let reply = try XCTUnwrap(pending)
+        pending = nil
+        view.insertText("y", replacementRange: view.selectedRange())
+        assistance.selectionChanged(view)
+        reply.resume(returning: "z")
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(assistance.accept(view))
+        XCTAssertEqual(view.string, "$x = y$")
+    }
+
     @MainActor func testAppleRevisesNextWordSuggestionAsTheWriterTypes() async throws {
         _ = NSApplication.shared
         let defaults = UserDefaults.standard
@@ -259,12 +589,19 @@ final class InlineWordCompletionTests: XCTestCase {
     }
 
     func testProseCompletionLeavesLaTeXArgumentsToTheEditor() {
-        for input in [#"\citep[see][p. 10]{Smi"#, #"\ref{eq:ene"#, #"\ac{RAN"#, "\\cite{\n  Smi"] {
-            XCTAssertFalse(InlineWordCompletion.canCompleteProse(after: input, latex: true), input)
+        for input in [#"\citep[see][p. 10]{Smi"#, #"\ref{eq:ene"#, #"\ac{RAN"#, "\\cite{\n  Smi",
+                      #"\newacro{PD"#, #"\newacronym{pdf}{PD"#, #"\includegraphics[width={0.5\textw"#,
+                      "% {comment", "\\begin{verbatim}\n{literal"] {
+            XCTAssertNil(InlineWordCompletion.proseContext(after: input, latex: true), input)
         }
-        XCTAssertTrue(InlineWordCompletion.canCompleteProse(after: #"Following \cite{Baseline}, we observed "#, latex: true))
-        XCTAssertTrue(InlineWordCompletion.canCompleteProse(after: #"\\cite{Smi"#, latex: true))
-        XCTAssertTrue(InlineWordCompletion.canCompleteProse(after: #"\ref{eq:ene"#, latex: false))
+        XCTAssertNotNil(InlineWordCompletion.proseContext(after: #"Following \cite{Baseline}, we observed "#, latex: true))
+        XCTAssertNotNil(InlineWordCompletion.proseContext(after: #"\\cite{Smi"#, latex: true))
+        XCTAssertNotNil(InlineWordCompletion.proseContext(after: #"\ref{eq:ene"#, latex: false))
+        for input in ["The values are {prob", #"\caption[Short]{prob"#, #"\newacro{PDF}[PDF]{prob"#,
+                      #"\newacronym[plural=PDFs]{pdf}{PDF}{prob"#, #"\emph{\textbf{prob"#,
+                      "\\begin{document}\n{prob", #"\section{Results} {prob"#] {
+            XCTAssertEqual(InlineWordCompletion.proseContext(after: input, latex: true)?.text, "prob", input)
+        }
     }
 
     @MainActor func testNativeEditorReusesSlowApplePhraseThroughTypingAndTab() async throws {
@@ -326,6 +663,47 @@ final class InlineWordCompletionTests: XCTestCase {
         XCTAssertEqual(ghost()?.stringValue, " trend across all")
         XCTAssertTrue(assistance.accept(view))
         XCTAssertEqual(view.string, leading + typed + "clear trend" + trailing)
+    }
+
+    @MainActor func testPendingAppleRequestDoesNotRetainEditorAssistance() async throws {
+        _ = NSApplication.shared
+        let defaults = UserDefaults.standard
+        let original = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        var fixture = original
+        fixture[EditorAssistance.inlinePreference] = true
+        fixture[CopilotExtension.activationPreference] = false
+        defaults.setVolatileDomain(fixture, forName: UserDefaults.argumentDomain)
+        defer { defaults.setVolatileDomain(original, forName: UserDefaults.argumentDomain) }
+
+        var pending: CheckedContinuation<String?, Never>?
+        var cancelled = false
+        var assistance: EditorAssistance? = EditorAssistance(appleCompletion: { _, _, _ in
+            let reply: String? = await withCheckedContinuation { pending = $0 }
+            cancelled = Task.isCancelled
+            return reply
+        })
+        defer { pending?.resume(returning: nil) }
+        weak var owner = assistance
+        let frame = NSRect(x: 0, y: 0, width: 650, height: 300)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let view = NSTextView(frame: frame)
+        window.contentView = view
+        XCTAssertTrue(window.makeFirstResponder(view))
+        view.string = "The result is cons"
+        view.setSelectedRange(NSRange(location: view.string.utf16.count, length: 0))
+        assistance?.schedule(view, file: nil, latex: false)
+        for _ in 0..<150 where pending == nil { try await Task.sleep(for: .milliseconds(5)) }
+        let reply = try XCTUnwrap(pending)
+        pending = nil
+
+        assistance = nil
+        XCTAssertNil(owner, "A waiting provider must release the editor owner")
+        reply.resume(returning: "istent")
+        for _ in 0..<100 where !cancelled { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(cancelled)
+        XCTAssertFalse(view.subviews.contains { $0 is NSTextField })
     }
 
     @MainActor func testWrappedProsePreviewReflowsFollowingTextOnlyWhileVisible() async throws {
@@ -414,6 +792,141 @@ final class InlineWordCompletionTests: XCTestCase {
         XCTAssertEqual(view.string, leading + trailing)
     }
 
+    @MainActor func testWrappedProsePreviewFollowsSourceIndentation() async throws {
+        _ = NSApplication.shared
+        let defaults = UserDefaults.standard
+        let original = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        var fixture = original
+        fixture[EditorAssistance.inlinePreference] = true
+        fixture[CopilotExtension.activationPreference] = false
+        defaults.setVolatileDomain(fixture, forName: UserDefaults.argumentDomain)
+        defer { defaults.setVolatileDomain(original, forName: UserDefaults.argumentDomain) }
+
+        let frame = NSRect(x: 0, y: 0, width: 480, height: 240)
+        let view = NSTextView(frame: frame)
+        view.font = .monospacedSystemFont(ofSize: 15, weight: .regular)
+        view.textContainerInset = NSSize(width: 24, height: 24)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let assistance = EditorAssistance(appleCompletion: { _, _, _ in " from the filtered values" })
+        defer { assistance.cancel(); window.close() }
+        window.contentView = view
+        XCTAssertTrue(window.makeFirstResponder(view))
+        let leading = "    The setup replicates the original experiment. A stable reaction rate is evaluated across a range"
+        let trailing = " across several reference datasets."
+        view.string = leading + trailing
+        EditorSoftWrapIndentation.apply(to: view)
+        let selection = NSRange(location: leading.utf16.count, length: 0)
+        view.setSelectedRange(selection)
+        assistance.schedule(view, file: nil, latex: true)
+        for _ in 0..<150 where view.subviews.compactMap({ $0 as? NSTextField }).count < 2 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let fields = view.subviews.compactMap { $0 as? NSTextField }.sorted { $0.frame.minY < $1.frame.minY }
+        XCTAssertGreaterThanOrEqual(fields.count, 2)
+        let continuation = try XCTUnwrap(fields.last)
+        let style = try XCTUnwrap(view.textStorage?.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+        let margin = view.textContainerOrigin.x + (view.textContainer?.lineFragmentPadding ?? 0)
+        XCTAssertGreaterThan(style.headIndent, 0)
+        XCTAssertEqual(continuation.frame.minX, margin + style.headIndent, accuracy: 1)
+        XCTAssertFalse(continuation.drawsBackground)
+        XCTAssertEqual(view.string, leading + trailing)
+        XCTAssertTrue(assistance.cancel())
+        XCTAssertEqual(view.string, leading + trailing)
+    }
+
+    @MainActor func testTruncatedGhostNeverAcceptsUnseenWords() {
+        let text = "anding quickly "
+        let end = EditorAssistance.acceptanceEnd(in: text, atomic: false, whole: true, truncated: true)
+        XCTAssertEqual(String(text[..<end]), "anding ")
+        let full = EditorAssistance.acceptanceEnd(in: text, atomic: false, whole: true, truncated: false)
+        XCTAssertEqual(String(text[..<full]), text)
+        XCTAssertEqual(EditorAssistance.shorterCodePrefix(#"\longcommand+z"#), #"\longcommand"#)
+        XCTAssertEqual(EditorAssistance.shorterCodePrefix("😀😀😀😀"), "😀😀")
+        XCTAssertEqual(EditorAssistance.shorterCodePrefix("first\r\nsecond"), "first")
+    }
+
+    @MainActor func testMixedTeXProseWrapsAfterTheWordAtTheCaret() async throws {
+        _ = NSApplication.shared
+        let defaults = UserDefaults.standard
+        let original = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        var fixture = original
+        fixture[EditorAssistance.inlinePreference] = true
+        fixture[CopilotExtension.activationPreference] = false
+        defaults.setVolatileDomain(fixture, forName: UserDefaults.argumentDomain)
+        defer { defaults.setVolatileDomain(original, forName: UserDefaults.argumentDomain) }
+
+        let frame = NSRect(x: 0, y: 0, width: 510, height: 240)
+        let view = NSTextView(frame: frame)
+        view.font = .monospacedSystemFont(ofSize: 15, weight: .regular)
+        view.textContainerInset = NSSize(width: 24, height: 24)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let assistance = EditorAssistance(appleCompletion: { _, _, _ in #"eusing \ac{DNS} data"# })
+        defer { assistance.cancel(); window.close() }
+        window.contentView = view
+        XCTAssertTrue(window.makeFirstResponder(view))
+        let leading = "The two studies served as examples of r"
+        view.string = leading
+        let selection = NSRange(location: leading.utf16.count, length: 0)
+        view.setSelectedRange(selection)
+        let caret = view.convert(window.convertFromScreen(view.firstRect(forCharacterRange: selection, actualRange: nil)), from: nil)
+        func previews() -> [NSTextField] { view.subviews.compactMap { $0 as? NSTextField }.sorted { $0.frame.minY < $1.frame.minY } }
+        assistance.schedule(view, file: nil, latex: true)
+        for _ in 0..<150 where previews().isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        let fields = previews()
+        XCTAssertEqual(fields.map(\.stringValue), ["eusing", #"\ac{DNS} data"#])
+        let first = try XCTUnwrap(fields.first)
+        XCTAssertEqual(first.frame.minX, caret.minX, accuracy: 1)
+        XCTAssertEqual(first.frame.minY, caret.minY, accuracy: 1)
+        XCTAssertEqual(view.string, leading)
+        XCTAssertTrue(assistance.accept(view))
+        XCTAssertEqual(view.string, leading + "eusing")
+    }
+
+    @MainActor func testOverflowingLaTeXPreviewStartsAtTextMargin() async throws {
+        _ = NSApplication.shared
+        let defaults = UserDefaults.standard
+        let original = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        var fixture = original
+        fixture[EditorAssistance.inlinePreference] = true
+        fixture[CopilotExtension.activationPreference] = false
+        defaults.setVolatileDomain(fixture, forName: UserDefaults.argumentDomain)
+        defer { defaults.setVolatileDomain(original, forName: UserDefaults.argumentDomain) }
+
+        let frame = NSRect(x: 0, y: 0, width: 440, height: 240)
+        let view = NSTextView(frame: frame)
+        view.font = .monospacedSystemFont(ofSize: 15, weight: .regular)
+        view.textContainerInset = NSSize(width: 24, height: 24)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let assistance = EditorAssistance(appleCompletion: { _, _, _ in
+            XCTFail("The acronym continuation should come from the document")
+            return nil
+        })
+        defer { assistance.cancel(); window.close() }
+        window.contentView = view
+        XCTAssertTrue(window.makeFirstResponder(view))
+        let expected = #" \ac{DNS} cell"#
+        let evidence = #"We evaluated the solution in each \ac{DNS} cell."#
+        let leading = "The interpolated closure runs in each"
+        view.string = evidence + "\n" + leading
+        let selection = NSRange(location: view.string.utf16.count, length: 0)
+        view.setSelectedRange(selection)
+        let caret = view.convert(window.convertFromScreen(view.firstRect(forCharacterRange: selection, actualRange: nil)), from: nil)
+        func preview() -> NSTextField? { view.subviews.compactMap { $0 as? NSTextField }.first }
+        assistance.schedule(view, file: nil, latex: true)
+        for _ in 0..<150 where preview() == nil { try await Task.sleep(for: .milliseconds(5)) }
+        let field = try XCTUnwrap(preview())
+        let margin = view.textContainerOrigin.x + (view.textContainer?.lineFragmentPadding ?? 0)
+        XCTAssertEqual(field.stringValue, expected)
+        XCTAssertEqual(field.frame.minX, margin, accuracy: 1)
+        XCTAssertGreaterThanOrEqual(field.frame.minY, caret.maxY)
+        XCTAssertFalse(field.drawsBackground)
+        XCTAssertTrue(assistance.accept(view))
+        XCTAssertEqual(view.string, evidence + "\n" + leading + #" \ac{DNS}"#)
+    }
+
     @MainActor func testInlineProvidersReserveAndRestoreSpaceBeforeExistingText() async throws {
         _ = NSApplication.shared
         let defaults = UserDefaults.standard
@@ -427,7 +940,10 @@ final class InlineWordCompletionTests: XCTestCase {
         }
         let frame = NSRect(x: 0, y: 0, width: 650, height: 300)
         let cases = [("this is exac", " the way you left me", "tly", false),
-                     (#"\newacro{LES}{large-eddy simul"#, "}", "ation", true)]
+                     (#"\newacro{LES}{large-eddy simul"#, "}", "ation", true),
+                     (#"\newacro{PDF}{"#, "}", "probability density function", true),
+                     ("The estimates are {", "}", "consistent", true),
+                     ("The estimates are {cons", " with the model}", "istent", true)]
         for usesCopilot in [true, false] {
             for (leading, trailing, expected, latex) in cases {
                 let source = leading + trailing
@@ -452,17 +968,19 @@ final class InlineWordCompletionTests: XCTestCase {
                     return expected
                 })
 
-                let view = NSTextView(frame: frame)
+                let view = MarkdownSourceTextView(frame: frame)
+                let layout = EditorSpellingLayout()
+                view.textContainer?.replaceLayoutManager(layout)
                 let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
                 window.isReleasedWhenClosed = false
                 defer { assistance.cancel(); window.close() }
                 window.contentView = view
                 view.font = .monospacedSystemFont(ofSize: 15, weight: .regular)
+                view.textContainerInset = NSSize(width: 24, height: 24)
                 view.string = source
                 XCTAssertTrue(window.makeFirstResponder(view))
                 view.setSelectedRange(selection)
                 let container = try XCTUnwrap(view.textContainer)
-                let layout = try XCTUnwrap(view.layoutManager)
                 let existing = NSBezierPath(rect: NSRect(x: 90, y: 155, width: 30, height: 20))
                 container.exclusionPaths = [existing]
                 func trailingRect() -> CGRect {
@@ -480,12 +998,32 @@ final class InlineWordCompletionTests: XCTestCase {
                 }
                 let pending = try await showSuggestion()
                 if latex {
-                    // Closing punctuation shares the word's TextKit run.
-                    XCTAssertNil(pending)
+                    let field = try XCTUnwrap(pending)
+                    XCTAssertEqual(field.stringValue, expected)
+                    if trailing == "}" {
+                        let screen = view.firstRect(forCharacterRange: selection, actualRange: nil)
+                        let caret = view.convert(window.convertFromScreen(screen), from: nil)
+                        let brace = layout.glyphIndexForCharacter(at: selection.location)
+                        XCTAssertEqual(field.frame.minX, caret.minX, accuracy: 1)
+                        XCTAssertEqual(field.frame.minY, caret.minY, accuracy: 1)
+                        XCTAssertEqual(layout.inlineCompletionOffset(for: brace), field.frame.width, accuracy: 0.1)
+                        XCTAssertFalse(field.drawsBackground)
+                        if !usesCopilot, expected.hasPrefix("probability"),
+                           let directory = ProcessInfo.processInfo.environment["REMILE_SETTINGS_CAPTURES"] {
+                            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+                            view.cacheDisplay(in: view.bounds, to: bitmap)
+                            let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+                            try png.write(to: URL(fileURLWithPath: directory).appendingPathComponent("inline-acronym.png"))
+                        }
+                    }
+                    XCTAssertEqual(view.string, source)
+                    XCTAssertTrue(assistance.cancel())
+                    XCTAssertNil(layout.inlineCompletionTail)
                     XCTAssertEqual(trailingRect(), initial)
                     XCTAssertEqual(container.exclusionPaths.count, 1)
-                    XCTAssertFalse(assistance.accept(view))
-                    XCTAssertEqual(view.string, source)
+                    _ = try await showSuggestion()
+                    XCTAssertTrue(assistance.accept(view, whole: true))
+                    XCTAssertEqual(view.string, leading + expected + trailing)
                     continue
                 }
                 let ghost = try XCTUnwrap(pending)
@@ -519,13 +1057,17 @@ final class InlineWordCompletionTests: XCTestCase {
         var requests = 0
         let assistance = EditorAssistance(appleCompletion: { completion, _, after in
             requests += 1
-            XCTAssertEqual(after, " was reported.")
-            XCTAssertEqual(completion.prefix, "v")
             XCTAssertEqual(completion.maximumWords, 1)
+            if after == "gases expand." {
+                return completion.separatingInsertion("anding", from: after)
+            }
+            guard after == " was reported." else { return nil }
+            XCTAssertEqual(completion.prefix, "v")
             return completion.proseSuffix(from: "viscosity increased")
         })
         let frame = NSRect(x: 0, y: 0, width: 650, height: 300)
         let view = NSTextView(frame: frame)
+        view.textContainer?.replaceLayoutManager(EditorSpellingLayout())
         view.font = .systemFont(ofSize: 15)
         let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -539,17 +1081,54 @@ final class InlineWordCompletionTests: XCTestCase {
         view.setSelectedRange(NSRange(location: leading.utf16.count, length: 0))
         assistance.schedule(view, file: nil, latex: false)
         try await Task.sleep(for: .milliseconds(90))
-        XCTAssertEqual(requests, 0, "Leave the existing word alone when the caret is inside it")
+        XCTAssertFalse(assistance.accept(view))
+        XCTAssertEqual(view.string, resolved, "Leave the existing word alone when the caret is inside it")
         view.string = leading + " was reported."
         view.setSelectedRange(NSRange(location: leading.utf16.count, length: 0))
         assistance.schedule(view, file: nil, latex: false)
         for _ in 0..<150 where !view.subviews.contains(where: { ($0 as? NSTextField)?.stringValue == "iscosity" }) {
             try await Task.sleep(for: .milliseconds(5))
         }
-        XCTAssertEqual(requests, 1)
+        XCTAssertEqual(requests, 2)
         XCTAssertTrue(assistance.accept(view))
         XCTAssertEqual(view.string, resolved)
         XCTAssertFalse(view.subviews.contains { $0 is NSTextField })
+
+        func expectPreview(_ suffix: String) async throws {
+            assistance.schedule(view, file: nil, latex: false)
+            for _ in 0..<150 {
+                if view.subviews.contains(where: { ($0 as? NSTextField)?.stringValue == suffix }) { return }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            XCTFail("Missing preview: \(suffix)")
+        }
+        let joined = "The hot exp"
+        view.string = joined + "gases expand."
+        view.setSelectedRange(NSRange(location: joined.utf16.count, length: 0))
+        try await expectPreview("anding ")
+        view.insertText("an", replacementRange: view.selectedRange())
+        try await expectPreview("ding ")
+        view.deleteBackward(nil)
+        try await expectPreview("nding ")
+        XCTAssertEqual(requests, 3, "Backspace replays the preview without a new request")
+        XCTAssertTrue(assistance.accept(view))
+        XCTAssertEqual(view.string, "The hot expanding gases expand.")
+    }
+
+    @MainActor func testAppleIntelligenceMathsWhenOptedIn() async throws {
+        guard ProcessInfo.processInfo.environment["REMILE_APPLE_WORD_LIVE"] == "1" else {
+            throw XCTSkip("Opt in to the on-device Apple Intelligence smoke check")
+        }
+        guard AppleIntelligence.status().ready else { throw XCTSkip(AppleIntelligence.status().message) }
+        let before = "\\begin{align}\n  F &= "
+        let after = "\n\\end{align}"
+        let answer = await EditorAssistance.appleMathSuffix(before: before, after: after)
+        print("Apple Intelligence maths: \(answer ?? "NONE")")
+        if let answer {
+            let context = try XCTUnwrap(CopilotCompletionContext(latex: before + after, cursor: before.utf16.count, prefix: nil, allowsCode: true))
+            let point = ["line": context.row, "character": context.column]
+            XCTAssertNotNil(context.suffix(from: ["insertText": answer, "range": ["start": point, "end": point]], latex: true))
+        }
     }
 
     @MainActor func testAppleIntelligenceCompletesSyntheticEnglishWhenOptedIn() async throws {
@@ -581,6 +1160,11 @@ final class InlineWordCompletionTests: XCTestCase {
             }
         }
         XCTAssertGreaterThanOrEqual(phrases, 2)
+        let joined = "The train is app"
+        let partial = try XCTUnwrap(InlineWordCompletion(before: joined, allowNextWord: true, finishesWordOnly: true))
+        let insertion = await EditorAssistance.appleSuffix(partial, before: joined, after: "the station from the west.")
+        XCTAssertEqual(insertion, "roaching ", "Complete the partial word and preserve the existing next word")
+
         let sentence = "We consider two sources of error. The first is sensor drift. "
         let boundary = try XCTUnwrap(InlineWordCompletion(before: sentence, allowNextWord: true))
         let opening = await EditorAssistance.appleSuffix(boundary, before: sentence, after: "")

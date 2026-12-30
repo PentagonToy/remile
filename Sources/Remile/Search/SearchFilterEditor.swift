@@ -3,36 +3,40 @@ import SwiftUI
 struct SearchFilterEditor: View {
     @Binding var draft: LibrarySearchFilter
     let folders: [LibraryFolder]
-    let hasActiveFilters: Bool
     let apply: () -> Void
     @Environment(\.workspaceVisualTheme) private var theme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 16) {
             RemileDialogTitle("Search filters")
-            LabeledContent("Folder") {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Folder").font(RemileType.caption).foregroundStyle(theme.secondaryInk)
                 let folder = folders.first { $0.id == draft.folderID }
                 RemileMenuPicker(title: "Folder", value: folder.map(folderTitle) ?? "All folders", selection: $draft.folderID,
                                  options: [nil] + folders.map { Optional($0.id) },
                                  label: { id in folders.first { $0.id == id }.map(folderTitle) ?? "All folders" },
                                  hint: { id in folders.first { $0.id == id }?.path ?? "All folders" })
             }
-            LabeledContent("File name") {
-                TextField("File name contains", text: $draft.fileName, prompt: Text("Contains any text"))
+            VStack(alignment: .leading, spacing: 6) {
+                Text("File name").font(RemileType.caption).foregroundStyle(theme.secondaryInk)
+                TextField("File name contains", text: $draft.fileName, prompt: Text("Any file name"))
                     .labelsHidden().modifier(PreferenceFieldStyle()).onSubmit(apply)
             }
-            LabeledContent("Format") {
-                RemileMenuPicker(title: "Format", value: draft.kind.rawValue, selection: $draft.kind,
-                                 options: LibrarySearchFilter.Kind.allCases, label: \.rawValue)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Format").font(RemileType.caption).foregroundStyle(theme.secondaryInk)
+                RemileSegmentedControl(title: "Format", selection: $draft.kind,
+                                       options: LibrarySearchFilter.Kind.allCases,
+                                       label: { $0 == .all ? "All" : $0.rawValue },
+                                       hint: { $0.rawValue })
             }
             Toggle("Require all words", isOn: $draft.requireAllWords)
-            HStack {
-                Button("Clear filters") { draft = .init(); apply() }.disabled(!draft.isActive && !hasActiveFilters)
-                Spacer()
+            RemileActionRow {
+                Button("Reset") { draft = .init() }
+                    .buttonStyle(RemileActionStyle(emphasis: .quiet)).disabled(!draft.isActive)
                 Button("Apply", action: apply).buttonStyle(RemileActionStyle(emphasis: .primary)).keyboardShortcut(.defaultAction)
             }
         }.font(theme.controlFont).labelStyle(.titleAndIcon).buttonStyle(RemileActionStyle())
-            .padding(18).frame(width: 310).background(RemileStyle.background).tint(RemileStyle.accent)
+            .padding(18).frame(width: RemileControl.compactPopoverWidth).background(theme.surface).tint(theme.accent)
     }
 
     private func folderTitle(_ folder: LibraryFolder) -> String {

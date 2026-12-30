@@ -42,25 +42,59 @@ enum OverleafLiveAttachmentScan {
         SourceDigest.hex(try SourceDigest.cancellableSHA256(bytes))
     }
 
-    static func scan(paths: [String], root: URL, cached: [String: Measurement]) throws -> [String: Measurement] {
-        var result: [String: Measurement] = [:]
-        for path in paths {
-            try Task.checkCancellation()
-            guard let url = try? TeXFileSystem.url(path, root: root),
-                  url.resolvingSymlinksInPath() == url.standardizedFileURL, let before = Stamp(url) else { continue }
-            if let previous = cached[path], previous.stamp == before {
-                result[path] = previous
-                continue
+    private struct ChangedFile: Sendable {
+        let path: String
+        let url: URL
+        let stamp: Stamp
+    }
+
+    static func scan(paths: [String], root: URL, cached: [String: Measurement]) async throws -> [String: Measurement] {
+        let (unchanged, changed) = try await DocumentWorkerPool.shared.run {
+            var unchanged: [String: Measurement] = [:]
+            var changed: [ChangedFile] = []
+            for path in paths {
+                try Task.checkCancellation()
+                guard let url = try? TeXFileSystem.url(path, root: root),
+                      url.resolvingSymlinksInPath() == url.standardizedFileURL, let stamp = Stamp(url) else { continue }
+                if let previous = cached[path], previous.stamp == stamp { unchanged[path] = previous }
+                else { changed.append(.init(path: path, url: url, stamp: stamp)) }
             }
-            let descriptor = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-            guard descriptor >= 0 else { continue }
-            let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-            defer { try? file.close() }
-            guard Stamp(descriptor) == before,
-                  let bytes = try? (file.read(upToCount: Int(before.size) + 1) ?? Data()),
-                  bytes.count == before.size, Stamp(url) == before else { continue }
-            result[path] = Measurement(stamp: before, digest: try digest(bytes))
+            return (unchanged, changed)
         }
-        return result
+        guard !changed.isEmpty else { return unchanged }
+
+        return try await withThrowingTaskGroup(of: (String, Measurement?).self) { group in
+            var remaining = changed.makeIterator()
+            func add(_ item: ChangedFile, to group: inout ThrowingTaskGroup<(String, Measurement?), Error>) {
+                group.addTask { (item.path, try await DocumentWorkerPool.shared.run { try measure(item) }) }
+            }
+            for _ in 0..<min(DocumentWorkerPool.limit, changed.count) {
+                if let item = remaining.next() { add(item, to: &group) }
+            }
+            var result = unchanged
+            for try await (path, measurement) in group {
+                result[path] = measurement
+                if let item = remaining.next() { add(item, to: &group) }
+            }
+            return result
+        }
+    }
+
+    private static func measure(_ item: ChangedFile) throws -> Measurement? {
+        let descriptor = Darwin.open(item.url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else { return nil }
+        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        defer { try? file.close() }
+        let before = item.stamp
+        guard Stamp(descriptor) == before else { return nil }
+        do {
+            guard let hash = try SourceDigest.cancellableSHA256(file, byteCount: Int(before.size)),
+                  Stamp(descriptor) == before, Stamp(item.url) == before else { return nil }
+            return Measurement(stamp: before, digest: SourceDigest.hex(hash))
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return nil
+        }
     }
 }

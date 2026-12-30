@@ -1,11 +1,19 @@
 import SwiftUI
 
 struct OverleafLocalCopies: View {
+    private struct ClassifiedCopy: Identifiable {
+        let project: OverleafConnection
+        let section: String
+        var id: String { section + ":" + project.id.uuidString }
+    }
+
+    @Environment(\.workspaceVisualTheme) private var theme
     @ObservedObject var library: OverleafLibrary
     @ObservedObject private var network = NetworkAccessState.shared
     let isOpen: (URL) -> Bool
     let didRemove: (URL) -> Void
     let close: () -> Void
+    private let individual: UUID?
     @State private var selection: Set<UUID>
     @State private var checking: String?
     @State private var attempted: [OverleafConnection] = []
@@ -19,11 +27,12 @@ struct OverleafLocalCopies: View {
         self.isOpen = isOpen
         self.didRemove = didRemove
         self.close = close
+        individual = initialSelection
         _selection = State(initialValue: initialSelection.map { [$0] } ?? [])
     }
 
     var body: some View {
-        let projects = library.projects
+        let projects = library.projects.filter { individual == nil || $0.id == individual }
         let issues: [UUID: String] = Dictionary(uniqueKeysWithValues: projects.compactMap { project in
             guard let hasCheckout = gitCopies[project.id] else { return (project.id, "Checking local copy…") }
             return library.localCopyIssue(project, hasCheckout: hasCheckout, isOpen: isOpen).map { (project.id, $0) }
@@ -34,9 +43,9 @@ struct OverleafLocalCopies: View {
             VStack(alignment: .leading, spacing: RemileControl.spacing) {
                 RemileDialogTitle("Free Up Space")
                 Text(failures == nil
-                     ? "Move local copies to Trash and keep the projects on Overleaf."
-                     : failures?.count == attempted.count ? "Review the details below and try again."
-                     : "Empty Trash to reclaim the space used by the local copies.")
+                     ? (individual == nil ? "Local copies move to Trash. Overleaf projects are not deleted." : "The local copy moves to Trash. The Overleaf project is not deleted.")
+                     : failures?.count == attempted.count ? "No local copies were moved. Review the reasons below."
+                     : "Local copies are in Trash. Empty Trash to reclaim space.")
                     .font(RemileType.small).foregroundStyle(RemileStyle.secondaryInk)
             }.frame(maxWidth: .infinity, alignment: .leading).padding(20)
             Divider()
@@ -45,7 +54,6 @@ struct OverleafLocalCopies: View {
             } else {
                 selectionList(projects, issues: issues, available: available)
             }
-            Divider()
             footer(selected)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -57,28 +65,93 @@ struct OverleafLocalCopies: View {
     private func selectionList(_ projects: [OverleafConnection], issues: [UUID: String], available: Set<UUID>) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             let allSelected = available.isSubset(of: selection)
-            HStack {
-                Text("Local copies").font(RemileType.control.weight(.semibold))
-                Spacer()
-                if !available.isEmpty {
-                    Button(allSelected ? "Deselect All" : "Select All") { selection = allSelected ? [] : available }
-                        .buttonStyle(RemileActionStyle(emphasis: .quiet)).disabled(checking != nil)
-                }
-            }.padding(.horizontal, 20).padding(.vertical, RemileControl.spacing)
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: RemileControl.rowSpacing) {
-                    ForEach(projects) { project in
-                        Toggle(isOn: Binding(get: { issues[project.id] == nil && selection.contains(project.id) }, set: { selected in
-                            if selected { selection.insert(project.id) }
-                            else { selection.remove(project.id) }
-                        })) {
+            if individual != nil {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if let project = projects.first {
+                            Text("Project on this Mac").font(RemileType.caption.weight(.semibold))
+                                .foregroundStyle(RemileStyle.secondaryInk).accessibilityAddTraits(.isHeader)
                             projectLabel(project, detail: issues[project.id] ?? unverifiedNote(project))
-                        }.toggleStyle(RemileCheckboxStyle()).disabled(issues[project.id] != nil || checking != nil)
+                        } else {
+                            Text("No local copy").foregroundStyle(RemileStyle.secondaryInk)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding(20)
+                }.smoothScrolling()
+            } else {
+                HStack {
+                    Text("Projects on this Mac").font(RemileType.control.weight(.semibold))
+                    Spacer()
+                    if !available.isEmpty {
+                        Button(allSelected ? "Deselect All" : "Select All") { selection = allSelected ? [] : available }
+                            .buttonStyle(RemileActionStyle(emphasis: .quiet)).disabled(checking != nil)
                     }
-                }.padding(.horizontal, 20).padding(.bottom, 12).scrollContentGutter()
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }.smoothScrolling().clipped()
+                }.padding(.horizontal, 20).padding(.vertical, RemileControl.spacing)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        let eligible = projects.filter { available.contains($0.id) }
+                        let pending = projects.filter { gitCopies[$0.id] == nil }
+                        let unavailable = projects.filter { gitCopies[$0.id] != nil && issues[$0.id] != nil }
+                        if projects.isEmpty {
+                            Text("No local copies").foregroundStyle(RemileStyle.secondaryInk).padding(.vertical, 12)
+                        }
+                        if !eligible.isEmpty {
+                            sectionHeading("Available", count: eligible.count)
+                            ForEach(eligible.map { ClassifiedCopy(project: $0, section: "available") }) { row in
+                                let project = row.project
+                                let isSelected = selection.contains(project.id)
+                                Button {
+                                    if isSelected { selection.remove(project.id) }
+                                    else { selection.insert(project.id) }
+                                } label: {
+                                    HStack(alignment: .top, spacing: RemileControl.spacing) {
+                                        SymbolIcon(systemName: isSelected ? "checkmark.square" : "square")
+                                            .accessibilityHidden(true)
+                                        projectLabel(project, detail: unverifiedNote(project))
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
+                                    .background(isSelected ? theme.accent.opacity(0.10) : .clear)
+                                }
+                                    .buttonStyle(RemilePressStyle())
+                                    .accessibilityElement(children: .combine)
+                                    .accessibilityValue(isSelected ? "Selected" : "Not selected")
+                                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                                    .disabled(checking != nil)
+                                    .padding(.vertical, 7)
+                            }
+                        }
+                        if !pending.isEmpty {
+                            sectionHeading("Checking", count: pending.count)
+                                .padding(.top, eligible.isEmpty ? 0 : 14)
+                            ForEach(pending.map { ClassifiedCopy(project: $0, section: "checking") }) { row in
+                                projectLabel(row.project, detail: nil)
+                                    .padding(.vertical, 7)
+                            }
+                        }
+                        if !unavailable.isEmpty {
+                            sectionHeading("Unavailable", count: unavailable.count)
+                                .padding(.top, eligible.isEmpty && pending.isEmpty ? 0 : 14)
+                            ForEach(unavailable.map { ClassifiedCopy(project: $0, section: "unavailable") }) { row in
+                                let project = row.project
+                                projectLabel(project, detail: issues[project.id])
+                                    .padding(.vertical, 7)
+                            }
+                        }
+                    }.padding(.horizontal, 20).padding(.bottom, 12).scrollContentGutter()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }.smoothScrolling().clipped()
+            }
         }
+    }
+
+    private func sectionHeading(_ title: String, count: Int) -> some View {
+        HStack {
+            Text(title).font(RemileType.caption.weight(.semibold))
+            Spacer()
+            Text(count, format: .number).font(RemileType.caption.monospacedDigit())
+        }
+        .foregroundStyle(RemileStyle.secondaryInk).padding(.vertical, 6)
+        .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
     }
 
     private func unverifiedNote(_ project: OverleafConnection) -> String? {
@@ -101,13 +174,28 @@ struct OverleafLocalCopies: View {
 
     private func results(_ failures: [UUID: String]) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: RemileControl.rowSpacing) {
+            VStack(alignment: .leading, spacing: 16) {
                 let moved = attempted.count - failures.count
-                Text("\(moved) moved to Trash").font(RemileType.control.weight(.semibold))
+                if moved > 0 {
+                    Text("\(moved) online-only")
+                        .font(RemileType.control.weight(.semibold))
+                }
                 if !failures.isEmpty {
-                    Text("\(failures.count) kept on this Mac").font(RemileType.control.weight(.semibold))
-                    ForEach(attempted) { project in
-                        if let failure = failures[project.id] { projectLabel(project, detail: failure) }
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("\(failures.count) kept on this Mac")
+                            .font(RemileType.control.weight(.semibold)).padding(.bottom, 8)
+                        ForEach(attempted.filter { failures[$0.id] != nil }) { project in
+                            if let failure = failures[project.id] {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                        Text(project.name).font(RemileType.control.weight(.medium))
+                                        Text(project.account).font(RemileType.caption).foregroundStyle(RemileStyle.secondaryInk)
+                                    }
+                                    Text(failure).font(RemileType.caption).foregroundStyle(RemileStyle.secondaryInk)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 8)
+                            }
+                        }
                     }
                 }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(20).scrollContentGutter()
@@ -115,23 +203,26 @@ struct OverleafLocalCopies: View {
     }
 
     private func footer(_ selected: [OverleafConnection]) -> some View {
-        HStack(spacing: RemileControl.spacing) {
+        RemileActionBar {
             if let checking {
-                RemileProgress().controlSize(.small)
-                Text("Preparing \(checking)…").lineLimit(1).font(RemileType.caption)
-            } else if failures == nil {
+                HStack(spacing: RemileControl.spacing) {
+                    RemileProgress().controlSize(.small)
+                    Text("Making \(checking) online-only…").lineLimit(1).font(RemileType.caption)
+                }
+            } else if failures == nil && individual == nil {
                 Text(selectionSummary(selected))
                     .font(RemileType.caption).foregroundStyle(RemileStyle.secondaryInk)
             }
-            Spacer(minLength: RemileControl.spacing)
+        } actions: {
             if failures != nil {
                 Button("Done", action: close).keyboardShortcut(.defaultAction).keyboardShortcut(.cancelAction)
             } else {
                 Button("Cancel", action: close).keyboardShortcut(.cancelAction).disabled(checking != nil)
-                Button("Move to Trash", role: .destructive) { move(selected) }
+                Button("Make Online Only") { move(selected) }
+                    .buttonStyle(RemileActionStyle(emphasis: .primary))
                     .disabled(selected.isEmpty || checking != nil || library.busy)
             }
-        }.padding(.horizontal, 20).padding(.vertical, 12)
+        }
     }
 
     private func selectionSummary(_ selected: [OverleafConnection]) -> String {

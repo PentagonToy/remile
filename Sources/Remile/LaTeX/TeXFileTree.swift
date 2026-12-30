@@ -287,7 +287,10 @@ struct TeXFileTree: NSViewRepresentable {
             let ext = ((node.file ?? "") as NSString).pathExtension.lowercased()
             let symbol = node.creation?.symbol ?? Self.fileSymbol(for: ext)
             label.placeholderString = node.creation?.placeholder
-            icon.image = SymbolIcon.nativeImage(systemName: node.group != nil ? "square.stack.3d.up" : node.folder ? "folder" : symbol, description: node.group != nil ? "Virtual collection" : "File")
+            let artwork: SymbolIcon.Artwork? = if node.group != nil || node.folder || node.creation != nil { nil }
+                else { switch ext { case "tex": .latex; case "pdf": .pdf; case "md", "markdown": .markdown; default: nil } }
+            icon.image = artwork.flatMap { SymbolIcon.nativeImage(artwork: $0) }
+                ?? SymbolIcon.nativeImage(systemName: node.group != nil ? "square.stack.3d.up" : node.folder ? "folder" : symbol, description: node.group != nil ? "Virtual collection" : "File")
             icon.contentTintColor = node.group != nil ? NSColor(RemileStyle.accent) : .secondaryLabelColor
             let stack = NSStackView(views: [icon, label]); stack.spacing = RemileControl.spacing; stack.translatesAutoresizingMaskIntoConstraints = false
             icon.widthAnchor.constraint(equalToConstant: RemileControl.iconSlot).isActive = true
@@ -430,6 +433,7 @@ struct TeXFileTree: NSViewRepresentable {
                 add("Copy path", #selector(copyPath), toolTip: "Omits .tex for \\input. Image and PDF extensions stay.")
                 if !node.folder {
                     add("Download…", #selector(downloadFile))
+                    if project.canReplaceAttachment(path) { add("Replace file…", #selector(replaceFile)) }
                     if mainDocumentCandidate != nil {
                         menu.addItem(.separator())
                         add("Set as main document", #selector(setMainDocument))
@@ -607,6 +611,16 @@ struct TeXFileTree: NSViewRepresentable {
             rename.field.stringValue = rename.draft.initialName
         }
 
+        @objc private func replaceFile() {
+            guard let path = context?.file else { return }
+            let panel = NSOpenPanel()
+            panel.canChooseDirectories = false
+            panel.prompt = "Replace"
+            guard panel.runModal() == .OK, let source = panel.url else { return }
+            do { try project.replaceAttachment(path, with: source) }
+            catch { project.message = error.localizedDescription }
+        }
+
         @objc private func downloadFile() {
             guard let path = context?.file else { return }
             let panel = NSSavePanel(); panel.nameFieldStringValue = (path as NSString).lastPathComponent
@@ -672,8 +686,17 @@ final class TeXTrashDropView: NSView {
         let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: colour]
         let size = text.size(withAttributes: attributes), width = size.width + 22
         let x = (bounds.width - width) / 2
-        let icon = SymbolIcon.nativeImage(systemName: "trash", description: nil, pointSize: RemileSymbol.detailSize)?.withSymbolConfiguration(.init(paletteColors: [colour]))
-        icon?.draw(in: NSRect(x: x, y: (bounds.height - 14) / 2, width: 14, height: 14))
+        let baseIcon = SymbolIcon.nativeImage(systemName: "trash", description: nil, pointSize: RemileSymbol.detailSize)
+        // A template drawn directly into a view has no control tint.
+        if let baseIcon {
+            let rect = NSRect(x: x, y: (bounds.height - 14) / 2, width: 14, height: 14)
+            let context = NSGraphicsContext.current?.cgContext
+            context?.beginTransparencyLayer(auxiliaryInfo: nil)
+            baseIcon.draw(in: rect)
+            colour.setFill()
+            rect.fill(using: .sourceIn)
+            context?.endTransparencyLayer()
+        }
         text.draw(at: NSPoint(x: x + 22, y: (bounds.height - size.height) / 2), withAttributes: attributes)
     }
 }

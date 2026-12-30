@@ -61,7 +61,7 @@ enum EditorCompletion {
         return TeXMathEditing.isInMath(text, caret: caret, checkpoint: checkpoint)
     }
 
-    static func orderedCommands(_ items: [Item], matching typed: String, inMath: Bool?) -> [Item] {
+    static func orderedCommands(_ items: [Item], matching typed: String, inMath: Bool?, usage: [String: Int]?) -> [Item] {
         let broadPrefix = typed.utf16.count <= 2
         return items.sorted { left, right in
             let a = commandName(left.label), b = commandName(right.label)
@@ -71,6 +71,11 @@ enum EditorCompletion {
                 let leftMath = mathCommands.contains(left.label)
                 let rightMath = mathCommands.contains(right.label)
                 if leftMath != rightMath { return leftMath == inMath }
+            }
+            if let usage {
+                let leftWeight = TeXCommandRanking.weight(a, nearby: usage)
+                let rightWeight = TeXCommandRanking.weight(b, nearby: usage)
+                if leftWeight != rightWeight { return leftWeight > rightWeight }
             }
             if broadPrefix {
                 let leftAdditional = MathCompletion.additionalCommands.contains(left.label)
@@ -119,7 +124,9 @@ enum EditorCompletion {
         return Context(range: NSRange(location: cursor - name.utf16.count, length: name.utf16.count + closing), items: items)
     }
 
-    static func context(_ source: String, selection: NSRange, tex: Bool, explicit: Bool = false, checkpoint: TeXMathEditing.Checkpoints.Ticket? = nil) -> Context? {
+    static func context(_ source: String, selection: NSRange, tex: Bool, explicit: Bool = false,
+                        checkpoint: TeXMathEditing.Checkpoints.Ticket? = nil,
+                        commandLimit: Int = 8, commandUsage: [String: Int]? = nil) -> Context? {
         let value = source as NSString
         guard selection.length == 0, selection.location > 0, selection.location <= value.length else { return nil }
         let available = tex ? environments : ["align", "aligned", "cases", "matrix", "pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix", "gathered", "smallmatrix"]
@@ -161,13 +168,16 @@ enum EditorCompletion {
         }
         guard !items.isEmpty else { return nil }
         let inMath = tex ? mathPreference(for: items, in: value, caret: command.location, checkpoint: checkpoint) : nil
-        let ranked = orderedCommands(items, matching: typed, inMath: inMath)
-        return Context(range: command, items: Array(ranked.prefix(8)), inMath: inMath)
+        let usage = tex ? (commandUsage ?? TeXCommandRanking.nearbyUsage(in: value, excluding: command)) : nil
+        let ranked = orderedCommands(items, matching: typed, inMath: inMath, usage: usage)
+        return Context(range: command, items: Array(ranked.prefix(commandLimit)), inMath: inMath)
     }
 }
 
 @MainActor final class EditorCompletionPanel: NSObject {
     private var panel: NSPanel?
+    private var outsideMonitor: Any?
+    private var windowObserver: NSObjectProtocol?
     private weak var view: NSTextView?
     private var context: EditorCompletion.Context?
     private var source = ""
@@ -222,6 +232,7 @@ enum EditorCompletion {
         if scrolls {
             rows.orientation = .vertical
             rows.alignment = .leading
+            rows.spacing = 0
         }
         buttons = context.items.enumerated().map { number, item in
             let button = NSButton(title: item.label, target: self, action: #selector(choose(_:))); button.tag = number; button.isBordered = false; button.alignment = .left; button.font = font
@@ -256,6 +267,7 @@ enum EditorCompletion {
             scroll.scrollerStyle = .overlay
             scroll.autohidesScrollers = true
             scroll.verticalScrollElasticity = .none
+            scroll.contentView.clipsToBounds = true
             let document = CompletionListView(frame: NSRect(x: 0, y: 0, width: innerWidth, height: listHeight))
             scroll.documentView = document
             document.addSubview(rows)
@@ -305,8 +317,26 @@ enum EditorCompletion {
         let below = rect.minY - height - 3
         let y = below >= screen.minY ? below : max(screen.minY, min(rect.maxY + 3, screen.maxY - height))
         panel.setFrame(NSRect(x: max(leading, min(rect.minX, trailing - width)), y: y, width: width, height: height), display: false)
-        if self.panel !== panel { window.addChildWindow(panel, ordered: .above); self.panel = panel }
+        if self.panel !== panel {
+            window.addChildWindow(panel, ordered: .above)
+            self.panel = panel
+            observeDismissal(in: window)
+        }
+        background.layoutSubtreeIfNeeded()
         refresh(); panel.orderFront(nil)
+    }
+
+    private func observeDismissal(in window: NSWindow) {
+        outsideMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]) { [weak self] event in
+            MainActor.assumeIsolated {
+                if let self, event.window !== self.panel { self.dismiss() }
+                return event
+            }
+        }
+        windowObserver = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification,
+                                                                object: window, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.dismiss() }
+        }
     }
     private func configureCitationRow(_ button: NSButton, title: String, citation: EditorCompletion.Item.Citation, width: CGFloat) {
         button.title = ""
@@ -502,6 +532,8 @@ enum EditorCompletion {
         if item.continuesCitation { citationAccepted?() }
     }
     func dismiss() {
+        if let outsideMonitor { NSEvent.removeMonitor(outsideMonitor); self.outsideMonitor = nil }
+        if let windowObserver { NotificationCenter.default.removeObserver(windowObserver); self.windowObserver = nil }
         panel?.orderOut(nil)
         if let panel { panel.parent?.removeChildWindow(panel) }
         panel = nil
@@ -516,6 +548,11 @@ enum EditorCompletion {
         footer = nil
         mathPreview = nil
         previewedTemplate = nil
+    }
+
+    deinit {
+        if let outsideMonitor { NSEvent.removeMonitor(outsideMonitor) }
+        if let windowObserver { NotificationCenter.default.removeObserver(windowObserver) }
     }
 }
 

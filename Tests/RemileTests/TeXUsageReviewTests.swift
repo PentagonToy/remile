@@ -4,6 +4,25 @@ import XCTest
 @testable import Remile
 
 final class TeXUsageReviewTests: XCTestCase {
+    func testRemovingReferencesClosesOnlyTheGapsTheyLeave() throws {
+        let keep = "@book{first, title={Title}, note={Two\r\n\r\nparagraphs}}"
+        let last = "  @article{last, title={Kept}}"
+        let source = keep + "\r\n\r\n@article{a, title={A}}\r\n\r\n@article{b, title={B}}\r\n \r\n" + last
+            + "\r\n\r\n\r\n% Keep this comment\r\n"
+        let removals = try ReferenceBibTeX.entries(source).filter { ["a", "b"].contains($0.record.key) }.map {
+            TeXUsageReview.Item(kind: .references, key: $0.record.key, file: "refs.bib", line: 1, range: $0.range, detail: "")
+        }
+        XCTAssertEqual(try TeXUsageReview.removing(removals, from: source),
+                       keep + "\r\n\r\n" + last + "\r\n\r\n\r\n% Keep this comment\r\n")
+    }
+
+    func testAddingAReferenceUsesOneBlankLineAfterTheExistingEntries() throws {
+        let first = "@article{first, title={First}}"
+        let second = ReferenceRecord(key: "second", fields: ["title": "Second"])
+        let inserted = try ReferenceCitation.appending(second, to: first + "\r\n \r\n\r\n")
+        XCTAssertEqual(inserted, first + "\r\n\r\n@article{second,\r\n  title = {Second}\r\n}\r\n")
+    }
+
     func testUsesIncludedAuxFilesAndKeepsLinkedEntriesAndRawBibTeX() throws {
         let source = #"""
         % 😀 source comment
@@ -176,10 +195,15 @@ final class TeXUsageReviewTests: XCTestCase {
             // A stale project-side auxiliary record must not protect an unused entry.
             try #"\citation{unused}"#.write(to: sources.appendingPathComponent("main.aux"), atomically: true, encoding: .utf8)
             let output = root.appendingPathComponent(biblatex ? "Biber" : "BibTeX")
+            let tools = output.appendingPathComponent("Tools")
+            try FileManager.default.createDirectory(at: tools, withIntermediateDirectories: true)
+            try Data("preserve".utf8).write(to: tools.appendingPathComponent("keep"))
             let compilation = try TeXCompileJob().run(root: sources, main: "main.tex", buffers: buffers,
                                                       configuration: .init(directory: directory, engine: .pdf),
                                                       output: output, scratch: true, usageReview: true)
-            XCTAssertTrue(compilation.success, compilation.log)
+            let biberLog = (try? String(contentsOf: output.appendingPathComponent("Build/main.blg"), encoding: .utf8)) ?? ""
+            XCTAssertTrue(compilation.success, compilation.log + "\n" + biberLog)
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: tools.path), ["keep"])
             let build = TeXBuild(pdf: compilation.output, source: output.appendingPathComponent("Source"),
                                  executable: URL(fileURLWithPath: "/unused"), buffers: buffers, main: "main.tex")
             let report = try TeXUsageReview.inspect(build)

@@ -4,6 +4,32 @@ import XCTest
 @testable import Remile
 
 final class ShelterVaultTests: XCTestCase {
+    @MainActor func testNewNoteUsesSelectedFolderOrSelectedNotesFolder() {
+        let folder = ShelterVault.Item.folder("Drafts/Methods")
+        let note = ShelterNote(url: URL(fileURLWithPath: "/vault/Archive/Note.md"),
+                               title: "Note", folder: "Archive", modified: Date())
+        let selectedNote = ShelterVault.Item.note(note)
+        XCTAssertEqual(ShelterWorkspace.creationFolder(selection: [folder.id], items: [folder], fallback: "Open"), "Drafts/Methods")
+        XCTAssertEqual(ShelterWorkspace.creationFolder(selection: [selectedNote.id], items: [selectedNote], fallback: "Open"), "Archive")
+        XCTAssertEqual(ShelterWorkspace.creationFolder(selection: [folder.id, selectedNote.id], items: [folder, selectedNote], fallback: "Open"), "Open")
+        XCTAssertEqual(ShelterWorkspace.creationFolder(selection: ["folder:missing"], items: [], fallback: "Open"), "Open")
+    }
+    func testObsidianFolderBookmarkOnlyGrantsTheLinkedVault() throws {
+        let suite = "remile.test.shelter-bookmark." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let selected = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: selected, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: selected) }
+        defaults.set(selected.resolvingSymlinksInPath().path, forKey: ShelterStorage.vaultPreference)
+        XCTAssertNil(ShelterStorage.bookmarkedVault(defaults: defaults))
+        defaults.set(try StorageFileAccess.folderBookmark(selected), forKey: ShelterStorage.vaultBookmarkPreference)
+        XCTAssertEqual(ShelterStorage.bookmarkedVault(defaults: defaults)?.resolvingSymlinksInPath().path,
+                       selected.resolvingSymlinksInPath().path)
+        defaults.set(selected.appendingPathComponent("different").path, forKey: ShelterStorage.vaultPreference)
+        XCTAssertNil(ShelterStorage.bookmarkedVault(defaults: defaults))
+    }
+
     @MainActor func testNamedNoteAndFolderRenamePreserveOpenContent() async throws {
         try await withVault { vault, _ in
             vault.createFolder("Drafts", under: "")

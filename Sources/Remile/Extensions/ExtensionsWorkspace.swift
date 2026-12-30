@@ -300,14 +300,31 @@ struct ExtensionRow<Icon: View>: View {
     @Environment(\.workspaceVisualTheme) private var theme
 
     var body: some View {
-        HStack(spacing: 12) {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                summary.frame(minWidth: 180, maxWidth: .infinity, alignment: .leading)
+                controls.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: RemileControl.spacing) {
+                summary
+                controls.frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }.padding(.horizontal, 12).padding(.vertical, 10).frame(minHeight: 62)
+    }
+
+    private var summary: some View {
+        HStack(spacing: RemileControl.rowSpacing) {
             icon().frame(width: 26, height: 26).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(name).font(theme.controlFont.weight(.semibold))
                 Text(detail).font(RemileType.caption).foregroundStyle(RemileStyle.secondaryInk)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer(minLength: 4)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var controls: some View {
+        HStack(spacing: RemileControl.spacing) {
             if enabled {
                 Button("Manage…", action: manage)
                     .buttonStyle(RemileActionStyle(emphasis: theme == .retro ? .standard : .quiet))
@@ -317,7 +334,7 @@ struct ExtensionRow<Icon: View>: View {
             Toggle("Enable " + name, isOn: $enabled).labelsHidden().controlSize(.small)
                 .toggleStyle(RemileSwitchStyle(showsLabel: false))
                 .disabled(toggleDisabled).accessibilityIdentifier(toggleIdentifier ?? "Enable " + name)
-        }.padding(.horizontal, 12).padding(.vertical, 10).frame(minHeight: 62)
+        }
     }
 }
 
@@ -371,7 +388,7 @@ struct ExtensionsWorkspace: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text("Extensions").font(RemileType.windowTitle).accessibilityAddTraits(.isHeader)
+                    Text("Extensions").font(RemileType.pageTitle).accessibilityAddTraits(.isHeader)
                     extensionRows
                 }.frame(maxWidth: 690)
                     .padding(.horizontal, 22).padding(.vertical, 24).frame(maxWidth: .infinity)
@@ -459,14 +476,12 @@ struct ExtensionsWorkspace: View {
         return ExtensionRow(name: "reMarkable", detail: "Import PDFs from your tablet.", enabled: activation,
                             toggleDisabled: removing, manage: {
             panel = RemarkableRuntime.python.isEmpty ? .setup : .remarkable
-        }) { SymbolIcon(systemName: "scribble.variable") }
+        }) { SymbolIcon(systemName: "scribble.variable", artwork: .remarkableScribble) }
     }
 }
 
 struct RemarkableConnection: View {
     private enum Layout {
-        static let panelWidth: CGFloat = 820
-        static let setupWidth: CGFloat = 420
         static let deviceListWidth: CGFloat = 200
         static let browserHeight: CGFloat = 500
     }
@@ -487,6 +502,9 @@ struct RemarkableConnection: View {
     @FocusState private var queryFocused: Bool
     @State private var selection: Set<String> = []
     @AppStorage(RemarkableExtensionAccess.enabledKey) private var enabled = false
+    private var dialogSize: RemileDialogSize { model.hasSavedConnection ? .splitBrowser : .form }
+    private var compact: Bool { dialogSize.width(in: availableSize.width) < RemileDialogSize.splitBrowser.rawValue }
+
     var body: some View {
         VStack(alignment: .leading, spacing: RemileControl.rowSpacing) {
             HStack(spacing: RemileControl.spacing) {
@@ -497,17 +515,21 @@ struct RemarkableConnection: View {
                     .keyboardShortcut(.cancelAction).disabled(working)
             }
             if model.hasSavedConnection {
-                HStack(alignment: .top, spacing: RemileControl.rowSpacing) {
-                    deviceList.frame(width: Layout.deviceListWidth)
-                    Divider()
+                let layout = compact ? AnyLayout(VStackLayout(alignment: .leading, spacing: RemileControl.rowSpacing))
+                    : AnyLayout(HStackLayout(alignment: .top, spacing: RemileControl.rowSpacing))
+                layout {
+                    if compact { devicePicker }
+                    else {
+                        deviceList.frame(width: Layout.deviceListWidth)
+                        Divider()
+                    }
                     connectionDetail.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }.frame(height: min(Layout.browserHeight, max(1, availableSize.height - 120)))
             } else {
                 connectionDetail
             }
         }.padding(RemileControl.rowSpacing * 2)
-            .frame(width: min(model.hasSavedConnection ? Layout.panelWidth : Layout.setupWidth,
-                              max(1, availableSize.width - 32)))
+            .frame(width: dialogSize.width(in: availableSize.width))
             .font(theme.controlFont).foregroundStyle(theme.ink).tint(theme.accent)
             .remileModal(presented: confirmForget || showSetup) { size in
                 if confirmForget {
@@ -516,7 +538,7 @@ struct RemarkableConnection: View {
                         Text("Imported documents stay in Reference.")
                     }
                 } else {
-                    RemarkableSetup(width: min(440, max(1, size.width - 32))) {
+                    RemarkableSetup {
                         showSetup = false
                         python = RemarkableRuntime.python
                     }
@@ -570,29 +592,52 @@ struct RemarkableConnection: View {
         if model.hasSavedConnection { model.reload(python: python, interactive: true) }
     }
 
+    private func deviceName(_ address: String) -> String {
+        address == RemarkableDevices.legacy ? "Saved device" : address
+    }
+
+    private func selectDevice(_ address: String) {
+        let selected = !pairing && model.activeDevice == address
+        pairing = false
+        password = ""
+        if !selected || !model.connected { model.chooseDevice(address, python: python) }
+    }
+
+    private var addDevice: some View {
+        Button("Add device") {
+            host = ""
+            password = ""
+            model.error = nil
+            pairing = true
+            model.connected = false
+        }.buttonStyle(RemileActionStyle()).disabled(working)
+    }
+
+    private var devicePicker: some View {
+        let selection = Binding(get: { pairing ? "" : model.activeDevice ?? "" }, set: selectDevice)
+        let name = pairing ? nil : model.activeDevice.map(deviceName)
+        return HStack {
+            RemileMenuPicker(title: "Device", value: name ?? "Choose a device",
+                             selection: selection, options: model.savedDevices, label: deviceName)
+                .disabled(working)
+            Spacer(minLength: 0)
+            addDevice
+        }
+    }
+
     private var deviceList: some View {
         VStack(alignment: .leading, spacing: RemileControl.spacing) {
             HStack(spacing: RemileControl.spacing) {
                 Text("Devices").font(RemileType.heading)
                 Spacer(minLength: 0)
-                Button("Add device") {
-                    host = ""
-                    password = ""
-                    model.error = nil
-                    pairing = true
-                    model.connected = false
-                }.buttonStyle(RemileActionStyle()).disabled(working)
+                addDevice
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(model.savedDevices, id: \.self) { address in
-                        let name = address == RemarkableDevices.legacy ? "Saved device" : address
+                        let name = deviceName(address)
                         let selected = !pairing && model.activeDevice == address
-                        Button {
-                            pairing = false
-                            password = ""
-                            if !selected || !model.connected { model.chooseDevice(address, python: python) }
-                        } label: {
+                        Button { selectDevice(address) } label: {
                             HStack(spacing: RemileControl.spacing) {
                                 SymbolIcon(systemName: "ipad").accessibilityHidden(true)
                                 Text(name).lineLimit(1).truncationMode(.middle)

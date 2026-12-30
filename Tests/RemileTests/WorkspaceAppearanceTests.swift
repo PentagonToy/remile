@@ -106,6 +106,30 @@ final class WorkspaceAppearanceTests: XCTestCase {
         XCTAssertEqual(wide, bannerHeight(at: 320, theme: .pop), accuracy: 0.1)
     }
 
+    @MainActor func testPopSidebarBeamStaysOffInDaylightAndClearOfWordmarkAtNight() throws {
+        _ = NSApplication.shared
+        for dark in [false, true] {
+            let host = NSHostingView(rootView: Color.black
+                .overlay { CobaltBeaconLight(scene: .sidebar, animates: false) }
+                .environment(\.colorScheme, dark ? .dark : .light))
+            host.frame = NSRect(x: 0, y: 0, width: 250, height: 58)
+            host.layoutSubtreeIfNeeded()
+            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            let row = Int(CGFloat(bitmap.pixelsHigh) * CobaltBeaconLight.Scene.sidebar.anchor.y)
+            func red(at fraction: CGFloat) throws -> CGFloat {
+                let column = Int(CGFloat(bitmap.pixelsWide) * fraction)
+                return try XCTUnwrap(bitmap.colorAt(x: column, y: row)?.usingColorSpace(.deviceRGB)).redComponent
+            }
+            XCTAssertLessThan(try red(at: 0.39), 0.02)
+            if dark {
+                XCTAssertGreaterThan(try red(at: 0.75), 0.2)
+            } else {
+                XCTAssertLessThan(try red(at: 0.75), 0.02)
+            }
+        }
+    }
+
     @MainActor func testTabsAndHomeBannerKeepTheirGeometryAcrossThemes() {
         _ = NSApplication.shared
         for width: CGFloat in [156, 250, 560, 660, 760, 960] {
@@ -135,7 +159,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set(AIConfiguration.Mode.manual.rawValue, forKey: "assistant.provider")
         let pages: [ReaderSettings.Page] = ProcessInfo.processInfo.environment["REMILE_SETTINGS_CAPTURES"] == nil
-            ? [.general] : ReaderSettings.Page.allCases
+            ? [.general, .surf] : ReaderSettings.Page.allCases
         for theme in WorkspaceVisualTheme.allCases {
             defaults.set(theme.rawValue, forKey: WorkspaceVisualTheme.preference)
             for dark in [false, true] {
@@ -149,11 +173,24 @@ final class WorkspaceAppearanceTests: XCTestCase {
                 }
                 try capture(RemileBrandCard().defaultAppStorage(defaults), theme: theme, dark: dark,
                             name: "sidebar-" + name, size: CGSize(width: 248, height: 67))
-                let harbour = ReferenceHarbour(size: CGSize(width: 230, height: 242), bottomInset: 0,
+                let harbour = ReferenceHarbour(size: CGSize(width: 230, height: 64), bottomInset: 0,
                                                canDrop: true, isDragging: false, expanded: .constant(true),
                                                dropTarget: .constant(false), receive: { _ in false })
                 try capture(harbour.defaultAppStorage(defaults), theme: theme, dark: dark,
-                            name: "harbour-" + name, size: CGSize(width: 230, height: 286))
+                            name: "harbour-" + name, size: CGSize(width: 230, height: 108))
+                if ProcessInfo.processInfo.environment["REMILE_SETTINGS_CAPTURES"] != nil {
+                    let compactSize = CGSize(width: 440, height: 550)
+                    for page in pages {
+                        let compact = ReaderSettings(initialPage: page, windowSize: compactSize)
+                        try capture(compact.defaultAppStorage(defaults), theme: theme, dark: dark,
+                                    name: "settings-\(page.rawValue.lowercased())-compact-" + name, size: compactSize)
+                    }
+                    let illustratedHarbour = ReferenceHarbour(size: CGSize(width: 230, height: 230), bottomInset: 0,
+                        canDrop: true, isDragging: false, expanded: .constant(true),
+                        dropTarget: .constant(false), receive: { _ in false })
+                    try capture(illustratedHarbour.defaultAppStorage(defaults), theme: theme, dark: dark,
+                                name: "harbour-artwork-" + name, size: CGSize(width: 230, height: 274))
+                }
             }
         }
     }
@@ -184,7 +221,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
                         let host = NSHostingController(rootView: library.environment(\.workspaceVisualTheme, theme)
                             .environment(\.colorScheme, dark ? .dark : .light))
                         let fitted = host.sizeThatFits(in: size)
-                        XCTAssertEqual(fitted.width, min(500, size.width - 32), accuracy: 1)
+                        XCTAssertEqual(fitted.width, RemileDialogSize.management.width(in: size.width), accuracy: 1)
                         XCTAssertLessThanOrEqual(fitted.height, size.height - 31)
                         XCTAssertGreaterThan(fitted.height, 60)
                         if let previous = heights[stage] {
@@ -198,6 +235,174 @@ final class WorkspaceAppearanceTests: XCTestCase {
                             let modal = theme.canvas.frame(width: size.width, height: size.height)
                                 .remileModal(presented: true) { _ in library }
                             try capture(modal, theme: theme, dark: dark, name: name, size: size)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor func testAttachmentReviewFitsBothThemesAndWindowSizes() throws {
+        _ = NSApplication.shared
+        let paths = ["section-results-and-discussion.tex", "mesh-export.zip"]
+        let review = OverleafFileChanges.Review(
+            path: paths[0], entity: "fixture", local: Data("Results\nThe mean error was 4.1%.\n".utf8),
+            overleaf: Data("Results\nThe mean error was 4.8%.\n".utf8), queued: nil
+        )
+        let previews = OverleafAttachmentPreviews(review)
+        XCTAssertEqual(previews.source?.changeStarts.count, 1)
+        let archive = OverleafAttachmentReviewLayout(paths: ["mesh-export.zip"], path: "mesh-export.zip",
+            availableSize: CGSize(width: 1200, height: 740), choice: .constant(nil), review: nil,
+            previews: nil, message: nil, applying: false, selectFile: { _ in }, close: {}, apply: {})
+        XCTAssertEqual(NSHostingController(rootView: archive).view.fittingSize.width, RemileDialogSize.management.rawValue, accuracy: 1)
+        for size in [CGSize(width: 1200, height: 740), CGSize(width: 520, height: 430)] {
+            var baseline: CGSize?
+            for theme in WorkspaceVisualTheme.allCases {
+                for dark in [false, true] {
+                    let settings = OverleafAttachmentReviewLayout(paths: paths, path: review.path, availableSize: size,
+                        choice: .constant(.local), review: review, previews: previews, message: nil, applying: false,
+                        selectFile: { _ in }, close: {}, apply: {})
+                    let host = NSHostingController(rootView: settings.environment(\.workspaceVisualTheme, theme)
+                        .environment(\.colorScheme, dark ? .dark : .light))
+                    let fitted = host.view.fittingSize
+                    XCTAssertEqual(fitted.width, RemileDialogSize.review.width(in: size.width), accuracy: 1)
+                    XCTAssertLessThanOrEqual(fitted.height, size.height - 44)
+                    if let baseline { XCTAssertEqual(fitted.height, baseline.height, accuracy: 2) }
+                    else { baseline = fitted }
+                    let name = "attachment-review-\(theme.rawValue.lowercased())-\(dark ? "dark" : "light")-\(Int(size.width))"
+                    try capture(theme.canvas.frame(width: size.width, height: size.height)
+                        .remileModal(presented: true) { _ in settings },
+                        theme: theme, dark: dark, name: name, size: size)
+                    let workspace = OverleafAttachmentReviewLayout(paths: paths, path: review.path, availableSize: size,
+                        choice: .constant(.local), review: review, previews: previews, message: nil, applying: false,
+                        selectFile: { _ in }, close: {}, apply: {}, workspace: true, stagedChoices: [review.path: .local])
+                    try capture(workspace.frame(width: size.width, height: size.height),
+                                theme: theme, dark: dark, name: "sync-" + name, size: size)
+                }
+            }
+        }
+    }
+
+    @MainActor func testImportReviewRendersInBothThemes() throws {
+        _ = NSApplication.shared
+        let paper = ReferenceRecord(key: "Pitsch_nd_Large", fields: [
+            "title": "Large-Eddy Simulation of Turbulent Combustion", "author": "Pitsch, Heinz"
+        ], attachments: [ReferenceAttachment(name: "pitsch-2006.pdf", sha256: "", bytes: 0)])
+        let book = ReferenceRecord(key: "Pope_2000_Turbulent", type: "book", fields: [
+            "title": "Turbulent Flows", "author": "Pope, Stephen B.", "year": "2000"
+        ])
+        let items = [
+            ReferenceImportReview.Item(record: paper, duplicateIDs: [], missing: ["year", "journal"]),
+            ReferenceImportReview.Item(record: book, duplicateIDs: [UUID()], missing: [])
+        ]
+        let layouts: [(CGSize, RemileDialogSize)] = [
+            (CGSize(width: 940, height: 560), .splitBrowser),
+            (CGSize(width: 760, height: 500), .splitBrowser),
+            (CGSize(width: 490, height: 450), .splitBrowser),
+            (CGSize(width: 940, height: 560), .management)
+        ]
+        for (viewport, size) in layouts {
+            for theme in WorkspaceVisualTheme.allCases {
+                for dark in [false, true] {
+                    let queue = size == .management ? Array(items.prefix(1)) : items
+                    let pane = ReferenceImportReviewPane(model: ReferenceModel(), items: queue, size: size, viewport: viewport,
+                                                         close: {}, edit: { _ in }, reviewDuplicates: { _ in })
+                    let host = NSHostingController(rootView: pane.environment(\.workspaceVisualTheme, theme)
+                        .environment(\.colorScheme, dark ? .dark : .light))
+                    XCTAssertEqual(host.view.fittingSize.width, size.width(in: viewport.width), accuracy: 1)
+                    let height: CGFloat = size == .management ? 344 : 376
+                    XCTAssertEqual(host.view.fittingSize.height, size.height(height, in: viewport.height), accuracy: 1)
+                    let label = size == .management ? "single" : "queue"
+                    let name = "import-review-\(label)-\(theme.rawValue.lowercased())-\(dark ? "dark" : "light")-\(Int(viewport.width))"
+                    try capture(theme.canvas.frame(width: viewport.width, height: viewport.height)
+                        .remileModal(presented: true) { _ in pane }, theme: theme, dark: dark, name: name, size: viewport)
+                }
+            }
+        }
+    }
+
+    @MainActor func testSearchRecoveryRendersInBothThemes() async throws {
+        guard ProcessInfo.processInfo.environment["REMILE_SETTINGS_CAPTURES"] != nil else {
+            throw XCTSkip("Set REMILE_SETTINGS_CAPTURES to capture Search recovery.")
+        }
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = root.appendingPathComponent("Library")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try "Hydrogen diffusion".write(to: folder.appendingPathComponent("Methods.md"), atomically: true, encoding: .utf8)
+        let index = LibraryIndex(location: root.appendingPathComponent("search.sqlite"))
+        try await index.add(folder)
+        try await index.refresh { _ in }
+        let model = HomeModel(index: index, overleaf: OverleafLibrary(directory: root.appendingPathComponent("Overleaf")))
+        await model.load()
+        func waitForResults() async throws {
+            for _ in 0..<150 {
+                if model.hasSubmittedSearch && !model.searching { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertTrue(model.hasSubmittedSearch)
+        }
+        model.query = "hydrogen"
+        model.search()
+        try await waitForResults()
+        XCTAssertFalse(model.results.isEmpty)
+        let filter = LibrarySearchFilter(fileName: "Unrelated")
+        XCTAssertTrue(model.applySearchFilter(filter))
+        try await waitForResults()
+        XCTAssertTrue(model.results.isEmpty)
+        XCTAssertTrue(model.applySearchFilter(.init()))
+        try await waitForResults()
+        XCTAssertFalse(model.results.isEmpty)
+        XCTAssertTrue(model.applySearchFilter(filter))
+        try await waitForResults()
+        XCTAssertTrue(model.results.isEmpty)
+        for evidence in [false, true] {
+            model.showingEvidence = evidence
+            for width in [560, 1100] {
+                for theme in WorkspaceVisualTheme.allCases {
+                    for dark in [false, true] {
+                        let name = "search-\(evidence ? "evidence" : "filtered")-\(theme.rawValue.lowercased())-\(dark ? "dark" : "light")-\(width)"
+                        try capture(LibrarySearchView(model: model, open: { _ in }, goHome: {}),
+                                    theme: theme, dark: dark, name: name, size: CGSize(width: width, height: 500))
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor func testOverleafAccountDialogFitsNarrowAndWideWindows() throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let accounts = [
+            OverleafLibrary.Account(id: UUID(), name: "University account"),
+            OverleafLibrary.Account(id: UUID(), name: "Personal account", plan: .free)
+        ]
+        try JSONEncoder().encode(accounts).write(to: root.appendingPathComponent("accounts.json"))
+        let library = OverleafLibrary(directory: root)
+        for viewport in [CGSize(width: 380, height: 400), CGSize(width: 490, height: 420), CGSize(width: 950, height: 600)] {
+            for theme in WorkspaceVisualTheme.allCases {
+                for dark in [false, true] {
+                    let pane = OverleafAccountManager(library: library, selected: accounts.first?.id, prepareRemoval: { _ in false }, close: {})
+                        .environment(\.remileDialogViewport, viewport)
+                    let controller = NSHostingController(rootView: pane.environment(\.workspaceVisualTheme, theme)
+                        .environment(\.colorScheme, dark ? .dark : .light))
+                    let fitted = controller.sizeThatFits(in: viewport)
+                    XCTAssertEqual(fitted.width, RemileDialogSize.splitBrowser.width(in: viewport.width), accuracy: 1)
+                    XCTAssertEqual(fitted.height, RemileDialogSize.splitBrowser.height(500, in: viewport.height), accuracy: 1)
+                    let name = "overleaf-accounts-\(theme.rawValue.lowercased())-\(dark ? "dark" : "light")-\(Int(viewport.width))"
+                    try capture(theme.canvas.frame(width: viewport.width, height: viewport.height)
+                        .remileModal(presented: true) { _ in pane }, theme: theme, dark: dark, name: name, size: viewport)
+                    if viewport.width < 640, ProcessInfo.processInfo.environment["REMILE_SETTINGS_CAPTURES"] != nil {
+                        let empty = OverleafLibrary(directory: root.appendingPathComponent("empty"))
+                        for (suffix, source) in [("-free", library), ("-new", empty)] {
+                            let dialog = OverleafAccountManager(library: source, selected: source.accounts.last?.id,
+                                                                 prepareRemoval: { _ in false }, close: {})
+                            try capture(theme.canvas.frame(width: viewport.width, height: viewport.height)
+                                .remileModal(presented: true) { _ in dialog }, theme: theme, dark: dark,
+                                name: name + suffix, size: viewport)
                         }
                     }
                 }

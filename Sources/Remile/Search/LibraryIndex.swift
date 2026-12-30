@@ -199,59 +199,7 @@ struct SearchPageStructure {
     }
 }
 
-/// Serial ownership of one SQLite connection; PDF objects never leave this actor.
-/// A shared budget for background document and excerpt work from every index.
-actor SearchWorkerPool {
-    static let limit = 3
-    static let shared = SearchWorkerPool()
-    private var active = 0
-    private var waiting: [(id: UUID, continuation: CheckedContinuation<Void, Error>)] = []
-
-    nonisolated func run<T: Sendable>(_ operation: @Sendable () throws -> T) async throws -> T {
-        try await acquire()
-        let result = Result {
-            try Task.checkCancellation()
-            return try operation()
-        }
-        await release()
-        return try result.get()
-    }
-
-    private func acquire() async throws {
-        try Task.checkCancellation()
-        if active < Self.limit {
-            active += 1
-            return
-        }
-        let id = UUID()
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                if Task.isCancelled {
-                    continuation.resume(throwing: CancellationError())
-                } else if active < Self.limit {
-                    active += 1
-                    continuation.resume()
-                } else {
-                    waiting.append((id, continuation))
-                }
-            }
-        } onCancel: {
-            Task { await self.cancel(id) }
-        }
-    }
-
-    private func release() {
-        if waiting.isEmpty { active -= 1 }
-        else { waiting.removeFirst().continuation.resume() }
-    }
-
-    private func cancel(_ id: UUID) {
-        if let index = waiting.firstIndex(where: { $0.id == id }) {
-            waiting.remove(at: index).continuation.resume(throwing: CancellationError())
-        }
-    }
-}
-
+/// Serial ownership of one SQLite connection.
 actor LibraryIndex {
     static let shared = LibraryIndex()
 
@@ -285,7 +233,7 @@ actor LibraryIndex {
     init(location: URL? = nil, indexWorkers: Int? = nil, excerptWorkers: Int? = nil) {
         self.location = location ?? StorageLocation.search
         self.managedLocation = location == nil
-        let available = min(SearchWorkerPool.limit, max(1, ProcessInfo.processInfo.activeProcessorCount))
+        let available = min(DocumentWorkerPool.limit, max(1, ProcessInfo.processInfo.activeProcessorCount))
         self.indexWorkers = min(available, max(1, indexWorkers ?? available))
         self.excerptWorkers = min(available, max(1, excerptWorkers ?? available))
     }
@@ -336,12 +284,14 @@ actor LibraryIndex {
     private func statement(_ sql: String, _ values: [String] = []) throws -> OpaquePointer {
         var result: OpaquePointer?
         guard sqlite3_prepare_v2(database, sql, -1, &result, nil) == SQLITE_OK, let result else { throw failure() }
-        for (offset, value) in values.enumerated() {
-            guard sqlite3_bind_text(result, Int32(offset + 1), value, -1, transient) == SQLITE_OK else {
-                sqlite3_finalize(result); throw failure()
-            }
-        }
+        do { try bind(values, to: result) }
+        catch { sqlite3_finalize(result); throw error }
         return result
+    }
+    private func bind(_ values: [String], to statement: OpaquePointer) throws {
+        for (offset, value) in values.enumerated() {
+            guard sqlite3_bind_text(statement, Int32(offset + 1), value, -1, transient) == SQLITE_OK else { throw failure() }
+        }
     }
     private func failure() -> Failure { .database(database.map { String(cString: sqlite3_errmsg($0)) } ?? "Storage is closed.") }
     private func text(_ row: OpaquePointer, _ column: Int32) -> String { sqlite3_column_text(row, column).map { String(cString: $0) } ?? "" }
@@ -390,9 +340,55 @@ actor LibraryIndex {
         guard status == SQLITE_DONE else { throw failure() }
         return result
     }
-    private func folders() throws -> [LibraryFolder] {
+    func surfPDFCandidates(for paper: ReferenceRecord) throws -> [(file: URL, folder: LibraryFolder)] {
+        let doi = ReferenceDuplicates.normaliseDOI(paper.fields["doi"] ?? "")
+        let title = paper.title.replacingOccurrences(of: "\"", with: " ").split(whereSeparator: \.isWhitespace)
+            .prefix(12).joined(separator: " ")
+        let phrases = [doi, title].filter { (12...512).contains($0.count) && !$0.contains("\"") }
+        guard !phrases.isEmpty else { return [] }
+        try connect(); try ensureSearchText()
+        var pdf = LibrarySearchFilter()
+        pdf.kind = .pdf
+        let scope = pdf.predicate
+        let limit = 12, frontPages = 3
+        let row = try statement("""
+            SELECT pages.path,documents.folder
+            \(Self.searchMatchSQL)\(scope.sql) AND CAST(pages.page AS INTEGER) <= CAST(? AS INTEGER)
+            ORDER BY bm25(search_pages,0,0,4,1,0.15),pages.path,CAST(pages.page AS INTEGER) LIMIT ?
+            """)
+        defer { sqlite3_finalize(row) }
+        var seen = Set<String>()
+        var hits: [(path: String, folderID: String)] = []
+        for phrase in phrases {
+            let expression = try Self.expression("\"" + phrase + "\"")
+            let match = Self.searchMatchExpression(expression, includeBibliography: false)
+            sqlite3_reset(row)
+            try bind([match] + scope.values + [String(frontPages), String(limit * frontPages)], to: row)
+            var status = sqlite3_step(row)
+            while status == SQLITE_ROW {
+                try Task.checkCancellation()
+                let path = text(row, 0)
+                if seen.insert(path).inserted { hits.append((path, text(row, 1))) }
+                if hits.count == limit { break }
+                status = sqlite3_step(row)
+            }
+            if hits.count == limit { break }
+            guard status == SQLITE_DONE else { throw failure() }
+        }
+        guard !hits.isEmpty else { return [] }
+        sqlite3_reset(row)
+        let roots = Dictionary(uniqueKeysWithValues: try folders(ids: Set(hits.map(\.folderID))).map { ($0.id, $0) })
+        return hits.compactMap { hit in
+            guard let folder = roots[hit.folderID] else { return nil }
+            return (URL(fileURLWithPath: hit.path), folder)
+        }
+    }
+
+    private func folders(ids: Set<String>? = nil) throws -> [LibraryFolder] {
+        let ids = ids?.sorted()
+        let scope = ids.map { " WHERE id IN (" + Array(repeating: "?", count: $0.count).joined(separator: ",") + ")" } ?? ""
         var result: [LibraryFolder] = []
-        let folders = try statement("SELECT id,path,bookmark FROM folders ORDER BY path")
+        let folders = try statement("SELECT id,path,bookmark FROM folders" + scope + " ORDER BY path", ids ?? [])
         defer { sqlite3_finalize(folders) }
         while sqlite3_step(folders) == SQLITE_ROW {
             let bytes = sqlite3_column_bytes(folders, 2)
@@ -625,7 +621,7 @@ actor LibraryIndex {
     }
 
     private static func recogniseAndSave(_ url: URL) async throws -> Bool {
-        let source = try await SearchWorkerPool.shared.run {
+        let source = try await DocumentWorkerPool.shared.run {
             try StorageFileAccess.requireWritable(url)
             let version = try PDFFileAccess.Version(url)
             guard version.size <= UInt64(PDFPageOCR.maximumBytes) else { throw PDFPageOCR.Failure.tooLarge }
@@ -636,7 +632,7 @@ actor LibraryIndex {
         }
         let recognised = try await PDFPageOCR.searchable(data: source.data)
         guard let output = recognised.data else { return false }
-        try await SearchWorkerPool.shared.run {
+        try await DocumentWorkerPool.shared.run {
             try Task.checkCancellation()
             guard url.resolvingSymlinksInPath() == url.standardizedFileURL,
                   try PDFFileAccess.Version(url) == source.version else { throw PDFPageOCR.Failure.changed }
@@ -682,7 +678,7 @@ actor LibraryIndex {
 
     private static func prepareIndexFile(_ file: URL) async -> PreparedFile {
         do {
-            let document = try await SearchWorkerPool.shared.run { try Self.readIndexDocument(file) }
+            let document = try await DocumentWorkerPool.shared.run { try Self.readIndexDocument(file) }
             return PreparedFile(url: file, document: .success(document))
         } catch { return PreparedFile(url: file, document: .failure(error)) }
     }
@@ -1214,12 +1210,12 @@ actor LibraryIndex {
         }
         guard !sources.isEmpty else { return [] }
         let workers = min(maxWorkers, max(1, sources.count / 12))
-        guard workers > 1 else { return try await SearchWorkerPool.shared.run { try sources.map(render) } }
+        guard workers > 1 else { return try await DocumentWorkerPool.shared.run { try sources.map(render) } }
         let batch = (sources.count + workers - 1) / workers
         return try await withThrowingTaskGroup(of: (Int, [LibraryHit]).self) { group in
             for start in stride(from: 0, to: sources.count, by: batch) {
                 let pages = sources[start..<min(start + batch, sources.count)]
-                group.addTask { (start, try await SearchWorkerPool.shared.run { try pages.map(render) }) }
+                group.addTask { (start, try await DocumentWorkerPool.shared.run { try pages.map(render) }) }
             }
             var results: [(Int, [LibraryHit])] = []
             for try await result in group { results.append(result) }

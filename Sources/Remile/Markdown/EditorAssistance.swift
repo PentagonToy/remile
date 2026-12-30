@@ -15,8 +15,14 @@ struct InlineWordCompletion {
 
     var maximumTypedLength: Int { maximumWords * (Self.maximumWordLength + 1) - 1 }
 
-    init?(before: String, minimumLetters: Int = 3, allowNextWord: Bool = false, finishesWordOnly: Bool = false) {
+    init?(before: String, minimumLetters: Int = 3, allowNextWord: Bool = false, finishesWordOnly: Bool = false,
+          beginsGroup: Bool = false) {
         allowsNextWord = allowNextWord && !finishesWordOnly
+        if allowsNextWord, beginsGroup {
+            prefix = ""
+            maximumWords = Self.maximumPhraseWords
+            return
+        }
         if allowsNextWord, before.last == " " {
             var previousText = before.dropLast()
             if let last = previousText.last, (Self.sentenceEnding + ",;:").contains(last) { previousText = previousText.dropLast() }
@@ -92,19 +98,24 @@ struct InlineWordCompletion {
         return suffix
     }
 
+    func separatingInsertion(_ text: String, from following: some StringProtocol) -> String? {
+        let nextWord = following.prefix(while: Self.isWordCharacter).lowercased()
+        let completedWord = (prefix + text).lowercased()
+        guard !nextWord.isEmpty, completedWord != nextWord,
+              completedWord != prefix.lowercased() + nextWord else { return nil }
+        return text + " "
+    }
+
     private static func proseWords(_ text: Substring) -> [String] {
         text.split { !isWordCharacter($0) }.map { $0.lowercased() }
     }
 
-    private static let texArgument = try! NSRegularExpression(
-        pattern: #"(?<!\\)(?:\\\\)*\\[A-Za-z@]+\*?\s*(?:\[[^\]\r\n]*\]\s*)*\{[^{}]*$"#
-    )
-
-    static func canCompleteProse(after before: String, latex: Bool) -> Bool {
-        guard latex else { return true }
+    static func proseContext(after before: String, latex: Bool) -> (text: String, grouped: Bool)? {
+        guard latex else { return (before, false) }
         let text = before as NSString
-        if TeXMathEditing.isInMath(text, caret: text.length) { return false }
-        return !before.contains("\\") || texArgument.firstMatch(in: before, range: NSRange(location: 0, length: text.length)) == nil
+        guard TeXMathEditing.allowsProse(in: text, caret: text.length) else { return nil }
+        guard let group = TeXProseGroup.atCaret(in: before) else { return (before, false) }
+        return group.allowsProse ? (text.substring(from: group.start), true) : nil
     }
 
     func contextualSuffix(before: String, after: String) -> String? {
@@ -183,6 +194,11 @@ struct InlineWordCompletion {
 
     private var task: Task<Void, Never>?
     private var request: Request?
+    private var recentExpiry: Task<Void, Never>?
+    // Keep one short-lived reply per editor for backspacing through a typed prefix.
+    private var recent: (request: Request, text: String, accepted: Acceptance?, expires: ContinuousClock.Instant)?
+    private var previewTruncated = false
+    private var previewedAtomicCharacters: Int?
     private var lastEdit = ContinuousClock.now
     private(set) var isInsertingSuggestion = false
     private var usesCopilot = CopilotExtension.canComplete
@@ -190,23 +206,42 @@ struct InlineWordCompletion {
     private var ghostContinuations: [NSTextField] = []
     private weak var ghostContainer: NSTextContainer?
     private var ghostGap: NSBezierPath?
+    private weak var ghostTailLayout: EditorSpellingLayout?
+    private weak var ghostTailView: NSTextView?
     private typealias Acceptance = @MainActor (Int) -> Void
     private var proposal: (source: String, selection: NSRange, text: String, consumed: Int, atomic: Bool, accepted: Acceptance?)?
+    private var pendingSuggestion: (source: String, selection: NSRange, text: String, consumed: Int, atomic: Bool, accepted: Acceptance?)?
     typealias CopilotCompletion = @MainActor (CopilotCompletionContext, URL?, Bool) async -> CopilotExtension.Proposal?
     private let copilot: CopilotCompletion
     typealias AppleCompletion = @MainActor (InlineWordCompletion, String, String) async -> String?
     private let appleCompletion: AppleCompletion?
+    typealias AppleMathCompletion = @MainActor (String, String) async -> String?
+    private let appleMathCompletion: AppleMathCompletion?
 
-    init(copilot: CopilotCompletion? = nil, appleCompletion: AppleCompletion? = nil) {
+    init(copilot: CopilotCompletion? = nil, appleCompletion: AppleCompletion? = nil,
+         appleMathCompletion: AppleMathCompletion? = nil) {
         self.copilot = copilot ?? { await CopilotExtension.shared.complete($0, file: $1, latex: $2) }
         self.appleCompletion = appleCompletion
+        self.appleMathCompletion = appleMathCompletion
+    }
+
+    deinit {
+        task?.cancel()
+        recentExpiry?.cancel()
+    }
+
+    static func prepareForEditing() {
+        guard isEnabled, !CopilotExtension.canComplete, appleCompletionAvailable else { return }
+        AppleIntelligence.prepareForCompletion()
     }
 
     @discardableResult func cancel() -> Bool {
-        let hadProposal = proposal != nil
+        clearRecent()
+        let hadProposal = proposal != nil || pendingSuggestion != nil
         task?.cancel()
         task = nil
         request = nil
+        pendingSuggestion = nil
         clearProposal()
         return hadProposal
     }
@@ -216,11 +251,24 @@ struct InlineWordCompletion {
         ghost?.removeFromSuperview()
         ghost = nil
         proposal = nil
+        previewedAtomicCharacters = nil
     }
 
     func selectionChanged(_ view: NSTextView) {
+        if let pendingSuggestion, !Self.matches(view, source: pendingSuggestion.source, selection: pendingSuggestion.selection) {
+            cancel()
+            return
+        }
+        if view.hasMarkedText() || view.selectedRange().length > 0 || view.selectedRanges.count != 1 {
+            cancel()
+            return
+        }
+        if let request, request.source == view.string, request.selection != view.selectedRange() {
+            cancel()
+            return
+        }
         // Text changes are handled by schedule, which can retain a matching proposal.
-        if let proposal, ghost?.superview === view, view.hasMarkedText() || view.string == proposal.source,
+        if let proposal, ghost?.superview === view, view.string == proposal.source,
            !Self.matches(view, source: proposal.source, selection: proposal.selection) { cancel() }
     }
 
@@ -233,12 +281,21 @@ struct InlineWordCompletion {
     }
 
     func schedule(_ view: NSTextView, file: URL?, latex: Bool, editedAt: ContinuousClock.Instant = .now) {
-        guard Self.isEnabled else { cancel(); return }
+        guard !isInsertingSuggestion else { return }
+        guard Self.isEnabled, !view.hasMarkedText(), view.selectedRange().length == 0,
+              view.selectedRanges.count == 1 else { cancel(); return }
         let useCopilot = CopilotExtension.canComplete
         let source = view.string
         let editor = ObjectIdentifier(view)
         let selection = view.selectedRange()
-        if useCopilot == usesCopilot, !view.hasMarkedText(), let request, request.editor == editor,
+        if let pendingSuggestion {
+            if Self.matches(view, source: pendingSuggestion.source, selection: pendingSuggestion.selection) {
+                viewportChanged(view)
+                return
+            }
+            self.pendingSuggestion = nil
+        }
+        if useCopilot == usesCopilot, let request, request.editor == editor,
            request.file == file, request.latex == latex {
             // Let the current answer catch up to text the user could already have typed from it.
             if selection == request.selection && source == request.source { return }
@@ -250,16 +307,30 @@ struct InlineWordCompletion {
         lastEdit = editedAt
         task?.cancel()
         request = nil
-        if useCopilot != usesCopilot { clearProposal() }
+        if useCopilot != usesCopilot {
+            clearRecent()
+            clearProposal()
+        }
+        if let recent, recent.request.editor != editor || recent.request.file != file ||
+            recent.request.latex != latex || recent.expires <= .now {
+            clearRecent()
+            clearProposal()
+        }
         usesCopilot = useCopilot
         task = Task { @MainActor [weak self, weak view] in
-            guard !Task.isCancelled, let self, let view else { return }
             let ns = source as NSString, offset = selection.location
-            guard Self.matches(view, source: source, selection: selection), offset <= ns.length else { self.clearProposal(); return }
-            if self.continueProposal(in: view, source: source, selection: selection) { return }
-            self.clearProposal()
-            let typedContext = ns.substring(with: NSRange(location: max(0, offset - 128), length: min(128, offset)))
-            let apple = self.appleProvider(latex: latex, usesCopilot: useCopilot)
+            do {
+                guard !Task.isCancelled, let self, let view else { return }
+                guard Self.matches(view, source: source, selection: selection), offset <= ns.length else {
+                    self.clearProposal()
+                    return
+                }
+                if self.continueProposal(in: view, source: source, selection: selection) { return }
+                if let recent = self.recent, self.present(recent.text, from: recent.request, in: view,
+                                                          accepted: recent.accepted, replay: true) { return }
+                self.clearProposal()
+            }
+            let apple = self?.appleProvider(latex: latex, usesCopilot: useCopilot)
             let beforeLength = min(InlineWordCompletion.contextBefore, offset)
             let afterLength = min(InlineWordCompletion.contextAfter, ns.length - offset)
             let before = ns.substring(with: NSRange(location: offset - beforeLength, length: beforeLength))
@@ -267,20 +338,28 @@ struct InlineWordCompletion {
 
             var lineEnd = 0
             ns.getLineStart(nil, end: nil, contentsEnd: &lineEnd, for: selection)
-            let punctuation = InlineWordCompletion.sentenceEnding + ",;:" + (latex ? "}" : "")
+            let usesAI = useCopilot || apple != nil
+            let punctuation = InlineWordCompletion.sentenceEnding + ",;:" + (latex ? "}" : "") + (usesAI ? ")]”’" : "")
             let ignored = CharacterSet.whitespaces.union(CharacterSet(charactersIn: punctuation))
             let hasFollowingText = ns.rangeOfCharacter(from: ignored.inverted,
                 range: NSRange(location: offset, length: max(0, lineEnd - offset))).location != NSNotFound
-            let atProseBoundary = !hasFollowingText || after.first.map { $0.isWhitespace || punctuation.contains($0) } == true
-            let code = latex && useCopilot && CopilotCompletionContext.isLaTeXCode(before: before, file: file)
-            let prose = !code && atProseBoundary && InlineWordCompletion.canCompleteProse(after: before, latex: latex)
-            let completion = prose ? InlineWordCompletion(before: typedContext, minimumLetters: useCopilot || apple != nil ? 1 : 3,
-                                                           allowNextWord: true, finishesWordOnly: hasFollowingText) : nil
+            let joined = usesAI && after.first?.isLetter == true
+            let atProseBoundary = joined || !hasFollowingText || after.first.map { $0.isWhitespace || punctuation.contains($0) } == true
+            let prose = InlineWordCompletion.proseContext(after: before, latex: latex)
+            let code = latex && prose?.grouped != true && (useCopilot
+                ? CopilotCompletionContext.isLaTeXCode(before: before, file: file)
+                : apple != nil && TeXMathEditing.isInMath(ns, caret: offset))
+            let completion = !code && atProseBoundary ? prose.flatMap { context in
+                InlineWordCompletion(before: String(context.text.suffix(128)), minimumLetters: usesAI ? 1 : 3,
+                    allowNextWord: true, finishesWordOnly: hasFollowingText,
+                    beginsGroup: usesAI && context.grouped && context.text.allSatisfy(\.isWhitespace))
+            } : nil
             guard code || completion != nil else { return }
             let canUseProseMacros = latex && completion != nil &&
                 TeXMathEditing.allowsAcronym(in: before as NSString, caret: before.utf16.count)
             if canUseProseMacros, completion?.allowsNextWord == true, useCopilot || apple != nil,
-               let continuation = InlineStructuredCompletion.continuation(before: before, after: after) {
+               let continuation = InlineStructuredCompletion.continuation(before: before, after: after),
+               let self, let view {
                 self.show(continuation, in: view, source: source, selection: selection)
                 return
             }
@@ -289,53 +368,105 @@ struct InlineWordCompletion {
             if useCopilot || apple != nil {
                 do { try await ContinuousClock().sleep(until: editedAt.advanced(by: delay)) } catch { return }
                 guard Self.isEnabled, useCopilot == CopilotExtension.canComplete,
-                      Self.matches(view, source: source, selection: selection) else { return }
+                      view.map({ Self.matches($0, source: source, selection: selection) }) == true else { return }
             }
             if useCopilot {
                 let context = latex ? CopilotCompletionContext(latex: source, cursor: offset, prefix: completion, allowsCode: code)
                     : completion.map { CopilotCompletionContext(before: before, after: after, prefix: $0) }
                 guard let context else { return }
                 let request = Request(source: source, selection: selection, length: ns.length, editor: editor, file: file, latex: latex, completion: completion)
-                self.request = request
-                let result = await self.copilot(context, file, latex)
-                guard !Task.isCancelled else { return }
+                guard let complete = self?.copilot else { return }
+                self?.request = request
+                let result = await complete(context, file, latex)
+                guard !Task.isCancelled, let self, let view else { return }
                 self.request = nil
                 guard Self.isEnabled, CopilotExtension.canComplete else { return }
-                if self.present(result?.text, from: request, in: view, atomic: result?.atomic == true, accepted: result?.accepted) { return }
+                if self.present(result?.text, from: request, in: view, atomic: result?.atomic == true, accepted: result?.accepted) {
+                    if let result, !result.atomic, self.proposal != nil {
+                        self.remember(result.text, from: request, accepted: result.accepted)
+                    }
+                    return
+                }
+                // A local word suffix could run straight into the existing word.
+                if joined { return }
+            } else if apple != nil, code {
+                let request = Request(source: source, selection: selection, length: ns.length, editor: editor, file: file, latex: true, completion: nil)
+                self?.request = request
+                let complete = self?.appleMathCompletion ?? Self.appleMathSuffix
+                let text = await complete(before, after)
+                guard !Task.isCancelled, let self, let view else { return }
+                self.request = nil
+                guard Self.isEnabled, !CopilotExtension.canComplete,
+                      let context = CopilotCompletionContext(latex: source, cursor: offset, prefix: nil, allowsCode: true),
+                      let text else { return }
+                let point = ["line": context.row, "character": context.column]
+                let item: [String: Any] = ["insertText": text, "range": ["start": point, "end": point]]
+                guard let result = context.suffix(from: item, latex: true) else { return }
+                _ = self.present(result.text, from: request, in: view, atomic: true)
+                return
             } else if let apple, let completion {
                 let request = Request(source: source, selection: selection, length: ns.length, editor: editor, file: file, latex: latex, completion: completion)
-                self.request = request
+                self?.request = request
                 var text = await apple(completion, before, after)
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, let self, let view else { return }
                 self.request = nil
                 guard Self.isEnabled, !CopilotExtension.canComplete else { return }
                 if canUseProseMacros, let reply = text {
                     text = InlineStructuredCompletion.formatAcronyms(in: reply, before: before, after: after,
                         finishingWord: !completion.prefix.isEmpty && reply.first != " ")
                 }
-                if self.present(text, from: request, in: view) { return }
+                if self.present(text, from: request, in: view) {
+                    if let text { self.remember(text, from: request) }
+                    return
+                }
+                if joined { return }
             }
 
             guard let completion, !completion.prefix.isEmpty, useCopilot == CopilotExtension.canComplete else { return }
-            if let text = completion.contextualSuffix(before: before, after: after) {
+            if let text = completion.contextualSuffix(before: before, after: after), let self, let view {
                 self.show(text, in: view, source: source, selection: selection)
                 return
             }
-            if useCopilot || apple != nil, let word = completion.contextualNextWord(before: before, after: after) {
+            if useCopilot || apple != nil, let word = completion.contextualNextWord(before: before, after: after),
+               let self, let view {
                 self.show(" " + word, in: view, source: source, selection: selection)
                 return
             }
             if apple == nil {
                 do { try await Task.sleep(for: .milliseconds(65)) } catch { return }
             }
-            guard Self.isEnabled, useCopilot == CopilotExtension.canComplete, Self.matches(view, source: source, selection: selection) else { return }
+            let tag: Int
+            do {
+                guard Self.isEnabled, useCopilot == CopilotExtension.canComplete, let view,
+                      Self.matches(view, source: source, selection: selection) else { return }
+                tag = view.spellCheckerDocumentTag
+            }
             let context = String(before.suffix(384))
-            let words = await Self.contextualCandidates(in: context, prefix: completion.prefix, tag: view.spellCheckerDocumentTag)
-            guard !Task.isCancelled, Self.isEnabled, useCopilot == CopilotExtension.canComplete,
+            let words = await Self.contextualCandidates(in: context, prefix: completion.prefix, tag: tag)
+            guard !Task.isCancelled, let self, let view, Self.isEnabled, useCopilot == CopilotExtension.canComplete,
                   Self.matches(view, source: source, selection: selection),
                   let text = words.lazy.compactMap({ completion.insertion(for: $0) }).first else { return }
             self.show(text, in: view, source: source, selection: selection)
         }
+    }
+
+    private func remember(_ text: String, from request: Request, accepted: Acceptance? = nil) {
+        guard proposal != nil else { return }
+        recentExpiry?.cancel()
+        let expires = ContinuousClock.now.advanced(by: .seconds(10))
+        recent = (request, text, accepted, expires)
+        recentExpiry = Task { @MainActor [weak self] in
+            do { try await ContinuousClock().sleep(until: expires) } catch { return }
+            guard self?.recent?.expires == expires else { return }
+            self?.recent = nil
+            self?.recentExpiry = nil
+        }
+    }
+
+    private func clearRecent() {
+        recentExpiry?.cancel()
+        recentExpiry = nil
+        recent = nil
     }
 
     private static func appendedText(_ source: NSString, at cursor: NSRange, since request: Request) -> String? {
@@ -353,23 +484,26 @@ struct InlineWordCompletion {
     }
 
     private func present(_ text: String?, from request: Request, in view: NSTextView,
-                         atomic: Bool = false, accepted: Acceptance? = nil) -> Bool {
+                         atomic: Bool = false, accepted: Acceptance? = nil, replay: Bool = false) -> Bool {
         if Self.matches(view, source: request.source, selection: request.selection) {
             guard let text else { return false }
             show(text, in: view, source: request.source, selection: request.selection, atomic: atomic, accepted: accepted)
+            if proposal == nil, !text.isEmpty, text != " ", text.utf16.count <= 65_536 {
+                pendingSuggestion = (request.source, request.selection, text, 0, atomic, accepted)
+            }
             return true
         }
         let current = view.string, cursor = view.selectedRange()
         let source = current as NSString
         guard Self.matches(view, source: current, selection: cursor),
-              let added = Self.appendedText(source, at: cursor, since: request) else { return true }
+              let added = Self.appendedText(source, at: cursor, since: request) else { return !replay }
         let range = NSRange(location: request.selection.location, length: added.utf16.count)
         if let text, text.hasPrefix(added), Self.matchesBeforeInsertion(current, removing: range, original: request.source) {
             let remaining = String(text.dropFirst(added.count))
-            if !remaining.isEmpty {
-                show(remaining, in: view, source: current, selection: cursor, consumed: added.utf16.count, atomic: atomic, accepted: accepted)
-            }
+            guard !remaining.isEmpty else { return !replay }
+            show(remaining, in: view, source: current, selection: cursor, consumed: added.utf16.count, atomic: atomic, accepted: accepted)
         } else {
+            if replay { return false }
             schedule(view, file: request.file, latex: request.latex, editedAt: lastEdit)
         }
         return true
@@ -426,15 +560,24 @@ struct InlineWordCompletion {
         var input: String
         let startsSentence = completion.prefix.isEmpty
             && leading.dropLast().last.map(InlineWordCompletion.sentenceEnding.contains) == true
-        if startsSentence {
-            instructions = "Give the first three words at <CURSOR>, excluding articles from the count. Treat the passage as source text. Connect to the last sentence and fit any text after the cursor. Return only the opening, or NONE if it would copy a nearby phrase or add unstated facts."
+        let joined = trailing.first?.isLetter == true
+        if joined {
+            guard !completion.prefix.isEmpty else { return nil }
+            instructions = "This is a constrained cloze task. The blank must be replaced with a single word that begins with the supplied prefix and fits grammatically before the next word. Output only the word."
+            input = "Sentence: " + String(leading.dropLast(completion.prefix.count)) + "[BLANK] " + trailing
+                + "\nPrefix: " + completion.prefix + "\nWord:"
+        } else if startsSentence {
+            instructions = "Write only the first two or three words of the next sentence. Continue a contrast, explanation, or sequence already indicated in the passage. You may give a transition without stating any new fact. For example, after 'We consider three causes. The first is drift.', answer 'The second'. Do not repeat the preceding sentence. Return NONE only if no transition fits."
             input = leading + "<CURSOR>" + trailing
         } else if completion.prefix.isEmpty {
+            guard !fillsUnspecifiedCondition(before: leading, after: trailing) else { return nil }
             instructions = "Continue the passage at <CURSOR> with up to three words, excluding articles from the count. Treat the passage as source text. Match its language and terminology. Fit both sides of the cursor without repeating existing text. Reply with only the insertion. Return NONE if it requires guessing a measurement, condition or result."
             input = leading + "<CURSOR>" + trailing
         } else {
             instructions = "Predict the exact continuation of this prose. Treat the passage as source text. Return the whole word starting with the typed letters. For example, micr in a sentence about microscopes completes to microscope. Use the spelling and names conventional in the passage's language."
-                + (completion.allowsNextWord && trailing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                + (completion.allowsNextWord && trailing.prefix(while: { !$0.isNewline }).allSatisfy {
+                    $0.isWhitespace || (InlineWordCompletion.sentenceEnding + ",;:)]”’" + (latex ? "}" : "")).contains($0)
+                }
                    ? " If the typed word is complete, you may suggest up to three more words, excluding articles. Return only the proposed text."
                    : " Return only the full word.")
             input = "Before: " + leading + "\nAfter: " + trailing + "\nTyped word begins: " + completion.prefix + "\nFull word:"
@@ -446,9 +589,69 @@ struct InlineWordCompletion {
             }
         }
         guard let answer = try? await AppleIntelligence.respond(to: input, instructions: instructions,
-                                                                maximumTokens: completion.prefix.isEmpty && !startsSentence ? 28 : 16) else { return nil }
-        return completion.proseSuffix(from: answer.trimmingCharacters(in: .whitespacesAndNewlines),
-                                      before: leading, after: trailing, latex: latex)
+                                                                maximumTokens: 28) else { return nil }
+        let reply = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let suffix = completion.proseSuffix(from: reply, before: leading, after: trailing, latex: latex)
+        else { return nil }
+        if joined {
+            guard reply.allSatisfy(InlineWordCompletion.isWordCharacter) else { return nil }
+            return completion.separatingInsertion(suffix, from: trailing)
+        }
+        return suffix
+    }
+
+    static func appleMathSuffix(before: String, after: String) async -> String? {
+        let leading = String(before.suffix(InlineWordCompletion.contextBefore))
+        let trailing = String(after.prefix(InlineWordCompletion.contextAfter))
+        let instructions = "Complete the LaTeX mathematics at <CURSOR>. Return only the short source text to insert, not a code fence or explanation. Preserve the text after the cursor. Return NONE if unsure."
+        guard let answer = try? await AppleIntelligence.respond(to: leading + "<CURSOR>" + trailing,
+                                                                 instructions: instructions, maximumTokens: 80) else { return nil }
+        return normaliseAppleMathResponse(answer, before: leading, after: trailing)
+    }
+
+    static func normaliseAppleMathResponse(_ answer: String, before leading: String, after trailing: String) -> String? {
+        var text = answer.trimmingCharacters(in: .newlines)
+        if !leading.isEmpty, text.hasPrefix(leading) {
+            text = String(text.dropFirst(leading.count))
+        } else if let lastLine = leading.split(separator: "\n", omittingEmptySubsequences: false).last,
+                  !lastLine.trimmingCharacters(in: .whitespaces).isEmpty, text.hasPrefix(lastLine) {
+            text = String(text.dropFirst(lastLine.count))
+        } else if let lastLine = leading.split(separator: "\n", omittingEmptySubsequences: false).last {
+            let trimmed = lastLine.trimmingCharacters(in: .whitespaces)
+            if !trimmed.isEmpty, text.hasPrefix(trimmed) {
+                text = String(text.dropFirst(trimmed.count))
+                if lastLine.last?.isWhitespace == true, text.first == " " { text.removeFirst() }
+            }
+        }
+        if !trailing.isEmpty, text.hasSuffix(trailing) {
+            text = String(text.dropLast(trailing.count))
+        } else if trailing.hasPrefix("\n") {
+            let nextLine = "\n" + trailing.dropFirst().prefix(while: { !$0.isNewline })
+            if nextLine.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(#"\end{"#), text.hasSuffix(nextLine) {
+                text = String(text.dropLast(nextLine.count))
+            }
+        }
+        for delimiter in ["$", #"\)"#, #"\]"#] where trailing.hasPrefix(delimiter) && text.hasSuffix(delimiter) {
+            text = String(text.dropLast(delimiter.count))
+            break
+        }
+        guard !text.isEmpty, text.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() != "NONE",
+              !text.contains("```"), !text.contains("<CURSOR>"),
+              text.range(of: #"^\s*\\begin\{(?:align|equation|gather|multline)\*?\}"#, options: .regularExpression) == nil else { return nil }
+        return text
+    }
+
+    private static let conditionSlot = try! NSRegularExpression(
+        pattern: #"(?i)\b(?:at|to|under|with)\s+$"#
+    )
+
+    private static let conditionQualifier = try! NSRegularExpression(
+        pattern: #"(?i)^\s+(?:for|during|before|after|in each|per)\b"#
+    )
+
+    private static func fillsUnspecifiedCondition(before: String, after: String) -> Bool {
+        conditionSlot.firstMatch(in: before, range: NSRange(before.startIndex..., in: before)) != nil &&
+            conditionQualifier.firstMatch(in: after, range: NSRange(after.startIndex..., in: after)) != nil
     }
 
     private static func contextualCandidates(in context: String, prefix: String, tag: Int) async -> [String] {
@@ -475,12 +678,40 @@ struct InlineWordCompletion {
     private func removeGhostGap() {
         ghostContinuations.forEach { $0.removeFromSuperview() }
         ghostContinuations.removeAll()
+        if let layout = ghostTailLayout {
+            layout.inlineCompletionTail = nil
+            ghostTailView?.needsDisplay = true
+        }
+        ghostTailLayout = nil
+        ghostTailView = nil
         if let container = ghostContainer, let gap = ghostGap,
            container.exclusionPaths.contains(where: { $0 === gap }) {
             container.exclusionPaths = container.exclusionPaths.filter { $0 !== gap }
         }
         ghostGap = nil
         ghostContainer = nil
+    }
+
+    private func reserveInlineTailSpace(in view: NSTextView, source: NSString, caret: NSRange,
+                                          preview: CGRect, rightEdge: CGFloat) -> Bool {
+        guard let layout = view.layoutManager as? EditorSpellingLayout, let container = view.textContainer else { return false }
+        var lineEnd = 0
+        source.getLineStart(nil, end: nil, contentsEnd: &lineEnd, for: caret)
+        let characters = NSRange(location: caret.location, length: lineEnd - caret.location)
+        guard characters.length > 0 else { return false }
+        let glyphs = layout.glyphRange(forCharacterRange: characters, actualCharacterRange: nil)
+        guard glyphs.length > 0 else { return false }
+        var row = NSRange()
+        let fragment = layout.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: &row)
+        let origin = view.textContainerOrigin
+        guard NSIntersectionRange(row, glyphs) == glyphs, abs(fragment.minY + origin.y - preview.minY) < 1 else { return false }
+        let suffix = layout.boundingRect(forGlyphRange: glyphs, in: container)
+        guard suffix.maxX + origin.x + preview.width <= rightEdge else { return false }
+        layout.inlineCompletionTail = .init(glyphs: glyphs, advance: preview.width, sourceLength: source.length)
+        ghostTailLayout = layout
+        ghostTailView = view
+        view.needsDisplay = true
+        return true
     }
 
     private func reserveGhostSpace(in view: NSTextView, source: NSString, caret: NSRange, frame: CGRect) -> Bool {
@@ -559,7 +790,9 @@ struct InlineWordCompletion {
         var lineEnd = 0
         source.getLineStart(nil, end: nil, contentsEnd: &lineEnd, for: NSRange(location: location, length: 0))
         let padding = container.lineFragmentPadding
-        let fitsOnLastLine = following < lineEnd &&
+        let paragraphPosition = min(location, max(0, source.length - 1))
+        let paragraph = source.length > 0 ? view.textStorage?.attribute(.paragraphStyle, at: paragraphPosition, effectiveRange: nil) as? NSParagraphStyle : nil
+        let fitsOnLastLine = (paragraph?.headIndent ?? 0) == 0 && following < lineEnd &&
             followingWordWidth(in: view, source: source, location: location, first: following) <= container.size.width - wrapped.maxX - padding
         if wrapped.minY > row.maxY {
             gap.appendRect(CGRect(x: 0, y: row.maxY + 0.25, width: container.size.width,
@@ -602,12 +835,15 @@ struct InlineWordCompletion {
 
     private func placeWrappedProse(_ field: NSTextField, text: String, in view: NSTextView, source: NSString,
                                    location: Int, caret: CGRect, rightEdge: CGFloat) -> Bool {
-        let leftEdge = view.textContainerOrigin.x + (view.textContainer?.lineFragmentPadding ?? 0)
+        let margin = view.textContainerOrigin.x + (view.textContainer?.lineFragmentPadding ?? 0)
+        let position = min(location, max(0, source.length - 1))
+        let paragraph = source.length > 0 ? view.textStorage?.attribute(.paragraphStyle, at: position, effectiveRange: nil) as? NSParagraphStyle : nil
+        let leftEdge = min(margin + (paragraph?.headIndent ?? 0), rightEdge)
         let width = rightEdge - leftEdge
         guard width > 0 else { return false }
         let split = proseLineEnd(text, in: field, width: rightEdge - caret.minX)
         let hasFirstLine = split != text.startIndex
-        var remaining = String(text[split...].drop(while: \.isWhitespace))
+        var remaining = hasFirstLine ? String(text[split...].drop(while: \.isWhitespace)) : text
         var lines: [NSTextField] = []
         var y = caret.maxY
         while !remaining.isEmpty {
@@ -642,10 +878,100 @@ struct InlineWordCompletion {
         return true
     }
 
+    private func placeWrappedCode(_ field: NSTextField, text: String, in view: NSTextView, source: NSString,
+                                  location: Int, caret: CGRect, rightEdge: CGFloat) -> Bool {
+        let leftEdge = view.textContainerOrigin.x + (view.textContainer?.lineFragmentPadding ?? 0)
+        guard rightEdge > leftEdge else { return false }
+        let normalised = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        let sourceLines = normalised.components(separatedBy: "\n")
+        var previews: [NSTextField] = []
+        var y = caret.minY
+        var first = true
+        for sourceLine in sourceLines {
+            var remaining = sourceLine[...]
+            repeat {
+                guard y + caret.height <= view.visibleRect.maxY else { return false }
+                let label = first ? field : NSTextField(labelWithString: "")
+                label.font = field.font
+                label.appearance = field.appearance
+                label.textColor = .secondaryLabelColor
+                label.alphaValue = 0.65
+                label.drawsBackground = false
+                label.isSelectable = false
+                label.maximumNumberOfLines = 1
+                let x = first ? caret.minX : leftEdge
+                let width = rightEdge - x
+                guard width > 0 else { return false }
+                let positions = Array(remaining.indices) + [remaining.endIndex]
+                var lower = 0, upper = positions.count - 1
+                while lower < upper {
+                    let middle = (lower + upper + 1) / 2
+                    label.stringValue = String(remaining[..<positions[middle]])
+                    label.sizeToFit()
+                    if label.frame.width <= width { lower = middle } else { upper = middle - 1 }
+                }
+                let end = positions[lower]
+                if end == remaining.startIndex && !remaining.isEmpty {
+                    guard first && width < rightEdge - leftEdge else { return false }
+                    label.stringValue = ""
+                    label.sizeToFit()
+                    label.frame.origin = CGPoint(x: x, y: y)
+                    previews.append(label)
+                    y += caret.height
+                    first = false
+                    continue
+                }
+                label.stringValue = String(remaining[..<end])
+                label.sizeToFit()
+                label.frame.origin = CGPoint(x: x, y: y)
+                previews.append(label)
+                y += caret.height
+                first = false
+                remaining = remaining[end...]
+            } while !remaining.isEmpty
+        }
+        guard let last = previews.last, last.frame.minY + caret.height <= view.visibleRect.maxY else { return false }
+        let lastLine = CGRect(x: last.frame.minX, y: last.frame.minY, width: last.frame.width, height: caret.height)
+        let reserved = previews.count == 1
+            ? (reserveGhostSpace(in: view, source: source, caret: NSRange(location: location, length: 0), frame: lastLine)
+               || reserveInlineTailSpace(in: view, source: source, caret: NSRange(location: location, length: 0), preview: lastLine, rightEdge: rightEdge))
+            : reserveWrappedGhostSpace(in: view, source: source, location: location, caret: caret, lastLine: lastLine)
+        guard reserved else { return false }
+        ghostContinuations = previews.filter { $0 !== field }
+        for label in ghostContinuations { view.addSubview(label) }
+        return true
+    }
+
+    static func shorterCodePrefix(_ text: String) -> String? {
+        if let newline = text.lastIndex(where: \.isNewline), newline > text.startIndex {
+            return String(text[..<newline])
+        }
+        guard text.count > 1 else { return nil }
+        var cut = text.index(text.startIndex, offsetBy: text.count / 2)
+        // Keep a TeX command name together when the visual boundary falls within it.
+        if let slash = text[..<cut].lastIndex(of: "\\"),
+           text[text.index(after: slash)..<cut].allSatisfy(\.isLetter),
+           cut < text.endIndex, text[cut].isLetter {
+            if slash > text.startIndex {
+                cut = slash
+            } else {
+                while cut < text.endIndex && text[cut].isLetter { cut = text.index(after: cut) }
+            }
+        } else if cut > text.startIndex, text[text.index(before: cut)] == "\\" {
+            cut = text.index(before: cut)
+        }
+        guard cut > text.startIndex, cut < text.endIndex else { return nil }
+        return String(text[..<cut])
+    }
+
     private func show(_ text: String, in view: NSTextView, source: String, selection: NSRange,
                       consumed: Int = 0, atomic: Bool = false, accepted: Acceptance? = nil) {
-        guard let window = view.window else { clearProposal(); return }
+        previewTruncated = false
+        previewedAtomicCharacters = nil
+        guard let window = view.window, text != " ", !atomic || text.utf16.count <= 65_536 else { clearProposal(); return }
         removeGhostGap()
+        let line = (source as NSString).lineRange(for: selection)
+        view.layoutManager?.ensureLayout(forCharacterRange: line)
         let caret = view.firstRect(forCharacterRange: selection, actualRange: nil)
         guard caret.height > 0 else { clearProposal(); return }
         let rect = view.convert(window.convertFromScreen(caret), from: nil)
@@ -671,9 +997,34 @@ struct InlineWordCompletion {
         field.preferredMaxLayoutWidth = 0
         field.sizeToFit()
         var size = field.frame.size
-        // Code and structured TeX can use a block preview when needed.
-        let allowsBlock = atomic || text.contains { $0 == "$" || $0 == "\\" }
-        if !allowsBlock {
+        if atomic && (multiline || size.width > inlineWidth) {
+            var displayed = text
+            let rows = max(0, Int((visible.maxY - rect.minY) / rect.height))
+            guard rows > 0 else { clearProposal(); return }
+            var breaks = 0
+            for index in text.indices where text[index].isNewline {
+                breaks += 1
+                if breaks == rows {
+                    displayed = String(text[..<index])
+                    break
+                }
+            }
+            guard !displayed.isEmpty else { clearProposal(); return }
+            while !placeWrappedCode(field, text: displayed, in: view, source: source as NSString,
+                                    location: selection.location, caret: rect, rightEdge: rightEdge) {
+                guard let shorter = Self.shorterCodePrefix(displayed) else {
+                    clearProposal()
+                    return
+                }
+                displayed = shorter
+            }
+            if displayed != text { previewedAtomicCharacters = displayed.count }
+            if field.superview == nil { view.addSubview(field) }
+            ghost = field
+            proposal = (source, selection, text, consumed, atomic, accepted)
+            return
+        }
+        if !atomic {
             guard rect.minY >= visible.minY, rect.maxY <= visible.maxY else { clearProposal(); return }
             if size.width > inlineWidth {
                 if placeWrappedProse(field, text: text, in: view, source: source as NSString,
@@ -683,21 +1034,21 @@ struct InlineWordCompletion {
                     proposal = (source, selection, text, consumed, atomic, accepted)
                     return
                 }
-                field.maximumNumberOfLines = 1
-                field.lineBreakMode = .byTruncatingTail
-                field.preferredMaxLayoutWidth = 0
+                field.stringValue = text
                 let first = text[..<InlineStructuredCompletion.acceptanceEnd(in: text)]
                 field.stringValue = String(first) + "…"
                 field.sizeToFit()
                 guard field.frame.width <= inlineWidth else { clearProposal(); return }
                 field.stringValue = text
+                previewTruncated = true
                 size.width = inlineWidth
             }
         }
-        let usesBlock = allowsBlock && (multiline || size.width > inlineWidth)
+        let usesBlock = atomic && (multiline || size.width > inlineWidth)
         var x = rect.minX
         if usesBlock {
-            let availableWidth = visible.width - 2 * inset
+            x = max(view.textContainerOrigin.x + padding, visible.minX + inset)
+            let availableWidth = rightEdge - x
             guard availableWidth > 0 else { clearProposal(); return }
             size.width = min(size.width, availableWidth)
             if atomic {
@@ -706,35 +1057,86 @@ struct InlineWordCompletion {
                 field.preferredMaxLayoutWidth = size.width
                 size.height = max(size.height, field.intrinsicContentSize.height)
             }
-            x = multiline ? visible.minX + inset : max(visible.minX + inset, min(x, visible.maxX - inset - size.width))
         }
         field.frame = CGRect(origin: CGPoint(x: x, y: rect.minY), size: size)
         let gapFrame = CGRect(x: x, y: rect.minY, width: size.width, height: rect.height)
-        let inline = !usesBlock && reserveGhostSpace(in: view, source: source as NSString, caret: selection, frame: gapFrame)
-        guard inline || allowsBlock else { clearProposal(); return }
-        field.drawsBackground = !inline
-        field.backgroundColor = .controlBackgroundColor
-        field.alphaValue = inline ? 0.65 : 1
-        if !inline {
-            // A word and its closing punctuation can be an indivisible TextKit run.
-            let below = rect.maxY + 2
-            let above = rect.minY - field.frame.height - 2
-            field.frame.origin.y = below + field.frame.height <= visible.maxY ? below : above
-            if field.frame.minY < visible.minY {
-                clearProposal()
-                return
+        let document = source as NSString
+        let closesBrace = selection.location < document.length && document.character(at: selection.location) == 125
+        let proseBrace: Bool
+        if closesBrace, !atomic {
+            let start = max(0, selection.location - InlineWordCompletion.contextBefore)
+            let leading = document.substring(with: NSRange(location: start, length: selection.location - start))
+            proseBrace = TeXProseGroup.atCaret(in: leading)?.allowsProse == true
+        } else {
+            proseBrace = false
+        }
+        var inline = !usesBlock &&
+            (((!closesBrace || atomic || proseBrace) && reserveGhostSpace(in: view, source: document, caret: selection, frame: gapFrame))
+             || reserveInlineTailSpace(in: view, source: document, caret: selection, preview: gapFrame, rightEdge: rightEdge))
+        if !inline && !atomic {
+            let end = InlineStructuredCompletion.acceptanceEnd(in: text)
+            if end < text.endIndex && !text.hasSuffix(" ") {
+                field.stringValue = String(text[..<end])
+                field.sizeToFit()
+                field.frame.origin = rect.origin
+                let shortFrame = CGRect(x: rect.minX, y: rect.minY, width: field.frame.width, height: rect.height)
+                if shortFrame.maxX <= rightEdge {
+                    inline = ((!closesBrace || proseBrace) && reserveGhostSpace(in: view, source: document, caret: selection, frame: shortFrame))
+                        || reserveInlineTailSpace(in: view, source: document, caret: selection, preview: shortFrame, rightEdge: rightEdge)
+                    if inline { previewTruncated = true }
+                }
             }
         }
+        guard inline else { clearProposal(); return }
+        field.drawsBackground = false
+        field.alphaValue = 0.65
         if field.superview == nil { view.addSubview(field) }
         ghost = field
         proposal = (source, selection, text, consumed, atomic, accepted)
     }
 
-    func accept(_ view: NSTextView) -> Bool {
-        guard Self.isEnabled, let proposal, ghost?.superview === view,
+    func acceptWholeSuggestion(_ event: NSEvent, in view: NSTextView) -> Bool {
+        guard event.keyCode == 48, event.modifierFlags.intersection([.command, .control, .option, .shift]) == .option,
+              proposal != nil else { return false }
+        return accept(view, whole: true)
+    }
+
+    static func acceptanceEnd(in text: String, atomic: Bool, whole: Bool, truncated: Bool) -> String.Index {
+        let acceptAll = atomic || (!truncated && (text.hasSuffix(" ") || whole))
+        var end = acceptAll ? text.endIndex : InlineStructuredCompletion.acceptanceEnd(in: text)
+        if !acceptAll, text.hasSuffix(" "), end < text.endIndex, text[end] == " " {
+            end = text.index(after: end)
+        }
+        return end
+    }
+
+    func viewportChanged(_ view: NSTextView, reflowAll: Bool = false) {
+        if let current = proposal, (reflowAll || previewTruncated || previewedAtomicCharacters != nil),
+           Self.matches(view, source: current.source, selection: current.selection) {
+            show(current.text, in: view, source: current.source, selection: current.selection,
+                 consumed: current.consumed, atomic: current.atomic, accepted: current.accepted)
+            if proposal == nil { pendingSuggestion = (current.source, current.selection, current.text, current.consumed, current.atomic, current.accepted) }
+            return
+        }
+        guard let pending = pendingSuggestion else { return }
+        guard Self.matches(view, source: pending.source, selection: pending.selection) else { pendingSuggestion = nil; return }
+        show(pending.text, in: view, source: pending.source, selection: pending.selection,
+             consumed: pending.consumed, atomic: pending.atomic, accepted: pending.accepted)
+        if proposal != nil { pendingSuggestion = nil }
+    }
+
+    func accept(_ view: NSTextView, whole: Bool = false) -> Bool {
+        guard let proposal else { return false }
+        guard Self.isEnabled, ghost?.superview === view,
               Self.matches(view, source: proposal.source, selection: proposal.selection) else { cancel(); return false }
         if usesCopilot != CopilotExtension.canComplete { cancel(); return false }
-        let end = proposal.atomic ? proposal.text.endIndex : InlineStructuredCompletion.acceptanceEnd(in: proposal.text)
+        // The separator belongs to the inserted word when the next word already exists.
+        let end: String.Index
+        if proposal.atomic, let count = previewedAtomicCharacters {
+            end = proposal.text.index(proposal.text.startIndex, offsetBy: count)
+        } else {
+            end = Self.acceptanceEnd(in: proposal.text, atomic: proposal.atomic, whole: whole, truncated: previewTruncated)
+        }
         let insertion = String(proposal.text[..<end])
         let remaining = String(proposal.text[end...])
         let length = insertion.utf16.count
@@ -757,7 +1159,10 @@ struct InlineWordCompletion {
         let consumed = proposal.consumed + length
         proposal.accepted?(consumed)
         if !remaining.isEmpty, Self.matches(view, source: expected, selection: selection) {
-            show(remaining, in: view, source: expected, selection: selection, consumed: consumed, accepted: proposal.accepted)
+            show(remaining, in: view, source: expected, selection: selection, consumed: consumed, atomic: proposal.atomic, accepted: proposal.accepted)
+            if self.proposal == nil {
+                pendingSuggestion = (expected, selection, remaining, consumed, proposal.atomic, proposal.accepted)
+            }
         }
         return true
     }

@@ -94,7 +94,6 @@ enum WorkspaceVisualTheme: String, CaseIterable {
     var controlFont: Font { self == .retro ? .system(size: controlPointSize, design: .monospaced) : RemileType.control }
     var panelHeadingFont: Font { controlFont.weight(.semibold) }
     var dialogHeadingFont: Font { self == .retro ? .system(size: 16.75, weight: .semibold, design: .monospaced) : RemileType.heading }
-    var settingsHeadingFont: Font { self == .retro ? .system(size: 20, weight: .semibold, design: .monospaced) : RemileType.windowTitle }
     var controlRadius: CGFloat { self == .retro ? 2 : 4 }
     var cardRadius: CGFloat { self == .retro ? controlRadius : 6 }
 }
@@ -211,6 +210,9 @@ enum RemileType {
     static let small = Font.system(size: 13)
     static let callout = Font.system(size: 15)
     static let heading = Font.system(size: 17, weight: .semibold)
+    static let pageTitle = Font.system(size: 24, weight: .semibold, design: .serif)
+    static let documentTitle = Font.system(size: 17, weight: .semibold, design: .serif)
+    static let entryTitle = Font.system(size: 15, weight: .semibold, design: .serif)
 }
 
 enum RemileRadius {

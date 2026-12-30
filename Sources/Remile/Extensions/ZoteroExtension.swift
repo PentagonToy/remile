@@ -167,7 +167,7 @@ struct ZoteroExtensionRow: View {
     @AppStorage(ZoteroAccess.enabledKey) private var enabled = false
     var body: some View {
         ExtensionRow(name: "Zotero", detail: "Use Zotero collections for references.", enabled: $enabled,
-                     manage: manage) { Text("Z").font(RemileType.section) }
+                     manage: manage) { SymbolIcon(systemName: "z.square", slot: 26, artwork: .zotero).accessibilityHidden(true) }
             .onChange(of: enabled) { _, enabled in
                 if !enabled {
                     disconnect()
@@ -249,7 +249,7 @@ struct ZoteroConnection: View {
                     model.importSelection(selected, to: references) { close(); showReference() }
                 }.disabled(selected.isEmpty || model.libraries.isEmpty || model.busy || references.busy)
             }
-        }.padding(RemileControl.rowSpacing * 2).frame(width: min(820, max(1, availableSize.width - 32)))
+        }.padding(RemileControl.rowSpacing * 2).frame(width: RemileDialogSize.splitBrowser.width(in: availableSize.width))
             .font(theme.controlFont).foregroundStyle(theme.ink).tint(theme.accent)
             .buttonStyle(RemileActionStyle())
             .task {

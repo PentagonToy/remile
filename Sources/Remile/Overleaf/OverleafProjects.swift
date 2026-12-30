@@ -110,7 +110,7 @@ struct OverleafProjects: View {
                     .buttonStyle(RemileActionStyle(emphasis: .primary))
                     .disabled(!online || library.busy || account == nil || (byLink ? OverleafConnection.projectID(url) == nil : selection == nil))
             }
-        }.padding(RemileControl.spacing * 3).frame(width: 540).font(RemileType.control).buttonStyle(RemileActionStyle())
+        }.padding(RemileControl.spacing * 3).remileDialogSize(.management, height: 480).font(RemileType.control).buttonStyle(RemileActionStyle())
             .background(RemileStyle.background).interactiveDismissDisabled(library.busy)
             .task(id: loadKey) { [key = loadKey] in
                 if key.profile != nil && !network.offline { library.watchReachability() }
@@ -165,8 +165,7 @@ struct OverleafProjects: View {
                     ForEach(results.projects) { item in projectRow(item) }
                 }
             }.padding(.trailing, 18)
-        }.frame(height: 240)
-            .animation(reduceMotion ? nil : RemileMotion.disclosure, value: expandedGroups)
+        }.animation(reduceMotion ? nil : RemileMotion.disclosure, value: expandedGroups)
             .overlay {
                 if !online && account != nil && visibleCatalogue.isEmpty {
                     Text("Projects are unavailable offline.").font(RemileType.caption).foregroundStyle(RemileStyle.secondaryInk)

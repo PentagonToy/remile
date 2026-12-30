@@ -25,7 +25,7 @@ struct PDFDocumentOCRSheet: View {
             RemileDialogTitle("Recognise PDF Text")
             RemileSegmentedControl(title: "Recognition scope", selection: Binding(get: { scope }, set: select),
                                    options: Scope.allCases, label: \.rawValue)
-                .frame(width: 300)
+                .frame(maxWidth: 300)
             VStack(alignment: .leading, spacing: RemileControl.spacing) {
                 Text(message ?? progressMessage).font(RemileType.callout)
                     .foregroundStyle(theme.secondaryInk).fixedSize(horizontal: false, vertical: true)
@@ -46,7 +46,7 @@ struct PDFDocumentOCRSheet: View {
             }
         }
         .padding(22)
-        .frame(width: 370)
+        .remileDialogSize(.confirmation)
         .onAppear { start(scope) }
         .onDisappear { work?.cancel() }
     }

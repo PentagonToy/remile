@@ -15,7 +15,7 @@ struct RemileDismiss: DynamicProperty {
     }
 }
 
-private final class RemileDialogPanel: NSPanel {
+final class RemileDialogPanel: NSPanel {
     var cancel: (() -> Void)?
 
     init(appearance: NSAppearance) {
@@ -45,30 +45,22 @@ private extension View {
     }
 }
 
-extension RemileSaveDecision {
-    /// Window delegates need a synchronous reply. Use the same surface as the document sheets.
-    @MainActor static func run(title: String = "Save changes?", document: String? = nil,
-                               message: String = "", save: String? = "Save", discard: String = "Discard Changes",
-                               cancel: String = "Cancel", defaultToSave: Bool = true, in window: NSWindow? = nil) -> Choice {
+extension RemileDialogPanel {
+    /// Synchronous decisions also serve window delegates that must return a result immediately.
+    static func run<Result, Dialog: View>(title: String, cancelling fallback: Result, in window: NSWindow?,
+                                           @ViewBuilder dialog: (@escaping (Result) -> Void) -> Dialog) -> Result {
         let application = NSApplication.shared
-        guard !(application.modalWindow is RemileDialogPanel) else { return .cancel }
+        guard !(application.modalWindow is RemileDialogPanel) else { return fallback }
         let parent = window ?? application.keyWindow ?? application.mainWindow
         let panel = RemileDialogPanel(appearance: parent?.effectiveAppearance ?? application.effectiveAppearance)
-        panel.title = title
-        panel.setAccessibilityLabel(title)
-        var choice = Choice.cancel
-        let finish: (Choice) -> Void = { [weak panel] selection in
+        var result = fallback
+        let finish: (Result) -> Void = { [weak panel] selection in
             guard let panel, application.modalWindow === panel else { return }
-            choice = selection
+            result = selection
             application.stopModal()
         }
-        panel.cancel = { finish(.cancel) }
-        let decision = RemileSaveDecision(title: title, document: document, message: message, saveTitle: save,
-                                         discardTitle: discard, cancelTitle: cancel, defaultToSave: defaultToSave,
-                                         choose: finish)
-        let host = NSHostingController(rootView: decision.remileDialogContent(theme: .current))
-        panel.contentViewController = host
-        panel.setContentSize(host.view.fittingSize)
+        panel.cancel = { finish(fallback) }
+        panel.loadDialog(dialog(finish), title: title, parent: parent)
         panel.center()
         if let parent, parent.isVisible, !parent.isMiniaturized, let screen = parent.screen {
             let size = panel.frame.size
@@ -80,7 +72,60 @@ extension RemileSaveDecision {
         }
         application.runModal(for: panel)
         panel.close()
-        return choice
+        return result
+    }
+
+    /// AppKit controls can present the same themed sheet as a SwiftUI workspace.
+    static func present<Dialog: View>(title: String, in parent: NSWindow,
+                                      @ViewBuilder dialog: (@escaping () -> Void) -> Dialog) {
+        let panel = RemileDialogPanel(appearance: parent.effectiveAppearance)
+        let close: () -> Void = { [weak parent, weak panel] in
+            guard let parent, let panel, panel.sheetParent === parent else { return }
+            parent.endSheet(panel)
+        }
+        panel.cancel = close
+        panel.loadDialog(dialog(close), title: title, parent: parent)
+        parent.beginSheet(panel) { _ in panel.orderOut(nil) }
+    }
+
+    private func loadDialog<Dialog: View>(_ dialog: Dialog, title: String, parent: NSWindow?) {
+        self.title = title
+        setAccessibilityLabel(title)
+        let host = NSHostingController(rootView: dialog.remileDialogContent(theme: .current)
+            .environment(\.remileDialogViewport, parent?.contentLayoutRect.size))
+        contentViewController = host
+        setContentSize(host.view.fittingSize)
+    }
+}
+
+extension RemileSaveDecision {
+    @MainActor static func run(title: String = "Save changes?", document: String? = nil,
+                               message: String = "", save: String? = "Save", discard: String = "Discard Changes",
+                               cancel: String = "Cancel", defaultToSave: Bool = true, in window: NSWindow? = nil) -> Choice {
+        RemileDialogPanel.run(title: title, cancelling: Choice.cancel, in: window) { choose in
+            RemileSaveDecision(title: title, document: document, message: message, saveTitle: save,
+                               discardTitle: discard, cancelTitle: cancel, defaultToSave: defaultToSave, choose: choose)
+        }
+    }
+}
+
+extension RemileNotice {
+    @MainActor static func run(_ title: String, message: String, in window: NSWindow? = nil) {
+        RemileDialogPanel.run(title: title, cancelling: (), in: window) { finish in
+            RemileNotice(title: title, message: message) { finish(()) }
+        }
+    }
+}
+
+extension RemilePrompt where Content == RemileDialogMessage {
+    @MainActor static func confirm(_ title: String, action: String, message: String,
+                                   destructive: Bool = false, in window: NSWindow? = nil) -> Bool {
+        RemileDialogPanel.run(title: title, cancelling: false, in: window) { finish in
+            RemilePrompt(title: title, actionTitle: action, destructive: destructive,
+                         cancel: { finish(false) }, confirm: { finish(true) }) {
+                RemileDialogMessage(message)
+            }
+        }
     }
 }
 
@@ -151,6 +196,7 @@ private struct RemileSheet: NSViewRepresentable {
         private var host: Host?
         private var presentation: Task<Void, Never>?
         private var resize: Task<Void, Never>?
+        private var parentResize: NSObjectProtocol?
 
         func updatePresentation() {
             guard presentation == nil else { return }
@@ -165,17 +211,20 @@ private struct RemileSheet: NSViewRepresentable {
             guard let content, let anchor, let window = anchor.window else { close(); return }
             if let panel, let host, parent === window {
                 panel.appearance = anchor.effectiveAppearance
-                host.rootView = content
+                host.rootView = sized(content, in: window)
                 return
             }
             close()
-            let host = Host(rootView: content)
+            let host = Host(rootView: sized(content, in: window))
             host.sizingOptions = [.preferredContentSize]
             let panel = RemileDialogPanel(appearance: anchor.effectiveAppearance)
             panel.contentViewController = host
             self.panel = panel
             self.host = host
             parent = window
+            parentResize = NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main) {
+                [weak self] _ in Task { @MainActor in self?.updatePresentation() }
+            }
             host.sizeChanged = { [weak self] in self?.scheduleResize() }
             fit()
             window.beginSheet(panel) { [weak self, weak panel, onDismiss] _ in
@@ -191,6 +240,10 @@ private struct RemileSheet: NSViewRepresentable {
                     onDismiss?()
                 }
             }
+        }
+
+        private func sized(_ content: AnyView, in window: NSWindow) -> AnyView {
+            AnyView(content.environment(\.remileDialogViewport, window.contentLayoutRect.size))
         }
 
         private func scheduleResize() {
@@ -210,6 +263,8 @@ private struct RemileSheet: NSViewRepresentable {
         }
 
         private func clearPanel() {
+            if let parentResize { NotificationCenter.default.removeObserver(parentResize) }
+            parentResize = nil
             resize?.cancel()
             resize = nil
             host?.sizeChanged = nil

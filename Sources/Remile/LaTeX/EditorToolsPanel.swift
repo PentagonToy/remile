@@ -4,12 +4,11 @@ struct EditorToolsPanel: View {
     @ObservedObject var project: TeXProject
     @Environment(\.workspaceVisualTheme) private var theme
     @Environment(\.undoManager) private var windowUndoManager
-    @FocusState private var focusedTool: Tool?
     private let availableSize: CGSize
     private let sourceUndoManager: () -> UndoManager?
     private let dismiss: () -> Void
     @AppStorage("editor.focusMode") private var focus = false
-    @State private var selection: Tool
+    @State private var section: Section
     @State private var proposal: Proposal?
     @State private var pendingBibliography: BibliographyRequest?
     @State private var message: String?
@@ -23,18 +22,20 @@ struct EditorToolsPanel: View {
         self.availableSize = availableSize
         self.sourceUndoManager = sourceUndoManager
         self.dismiss = dismiss
-        _selection = State(initialValue: tool)
+        _section = State(initialValue: tool.section)
     }
 
     private var bibliographyTool: Tool {
         TeXSourceTools.hasEmbeddedBibliography(project.buffers[project.main] ?? "") ? .restore : .bibliography
     }
 
-    private var toolChoices: [Tool] { [.focus, .notes, bibliographyTool, .unusedReferences, .unusedAcronyms] }
+    fileprivate enum Section: String, CaseIterable {
+        case write = "Write", references = "References", submit = "Submit"
+    }
 
     var body: some View {
-        let width = min(560, max(1, availableSize.width - 32))
-        let height = min(392, max(1, availableSize.height - 32))
+        let width = RemileDialogSize.management.width(in: availableSize.width)
+        let height = RemileDialogSize.management.height(520, in: availableSize.height)
         VStack(spacing: 0) {
             WorkspaceCommandBar {
                 RemileDialogTitle("Writing tools")
@@ -42,79 +43,144 @@ struct EditorToolsPanel: View {
             }
             if let proposal { review(proposal) }
             else if let usageProposal { reviewUsage(usageProposal) }
-            else { tools(sidebarWidth: min(224, width * 0.42)) }
-            WorkspaceRule(emphasized: true)
+            else { tools }
             footer.background(theme.toolbar)
         }
         .frame(width: width, height: height)
         .font(theme.controlFont).foregroundStyle(theme.ink).tint(theme.accent)
         .background(theme.canvas)
-        .onExitCommand(perform: dismiss)
-        .onChange(of: selection) { message = nil }
-        .onChange(of: bibliographyTool) { previous, current in
-            if selection == previous { selection = current }
+        .onExitCommand {
+            if proposal != nil { proposal = nil; message = nil }
+            else if usageProposal != nil { usageProposal = nil; message = nil }
+            else { dismiss() }
         }
+        .onChange(of: section) { message = nil }
         .onChange(of: project.compiling) { _, compiling in
             if !compiling { finishBibliography(); finishUsage() }
         }
         .onDisappear { usageTask?.cancel() }
     }
 
-    private func tools(sidebarWidth: CGFloat) -> some View {
-        HStack(spacing: 0) {
+    private var tools: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            categories
+                .disabled(pendingBibliography != nil || pendingUsage != nil || usageTask != nil)
+            WorkspaceRule(subdued: true).padding(.top, 12)
             ScrollView {
-                VStack(spacing: 4) {
-                    ForEach(toolChoices) { tool in toolButton(tool) }
-                }.padding(RemileControl.spacing)
-            }
-            .scrollBounceBehavior(.basedOnSize)
-            .accessibilityLabel("Writing tools")
-            .frame(width: sidebarWidth).background(theme.pane)
-            .disabled(pendingBibliography != nil || pendingUsage != nil || usageTask != nil)
-            .onMoveCommand(perform: moveToolSelection)
-            .task { focusedTool = selection }
-            WorkspaceRule(vertical: true)
-            ScrollView {
-                Example(tool: selection)
-                    .padding(16).frame(maxWidth: .infinity, alignment: .topLeading)
-            }
-            .scrollBounceBehavior(.basedOnSize)
-        }
-    }
-
-    private func toolButton(_ tool: Tool) -> some View {
-        let selected = tool == selection
-        let popSelected = theme == .pop && selected
-        let shape = RoundedRectangle(cornerRadius: theme.controlRadius)
-        return Button { selection = tool } label: {
-            SymbolLabel(tool.label, systemImage: tool.symbol)
-                .labelStyle(SymbolLabelStyle())
-                .font(theme.controlFont.weight(selected ? .semibold : .regular))
-                .lineLimit(1).foregroundStyle(popSelected ? theme.primaryInk : theme.ink)
-                .padding(.horizontal, RemileControl.spacing)
-                .frame(maxWidth: .infinity, minHeight: RemileControl.toolHit, alignment: .leading)
-                .background(selected ? (popSelected ? theme.primaryFill : theme.accent.opacity(0.13)) : .clear, in: shape)
-                .overlay {
-                    if focusedTool == tool && !popSelected {
-                        shape.strokeBorder(theme.accent.opacity(0.75)).allowsHitTesting(false)
+                VStack(alignment: .leading, spacing: 0) {
+                    switch section {
+                    case .write:
+                        actionRow(.focus)
+                        WorkspaceRule(subdued: true)
+                        actionRow(.notes)
+                        WorkspaceRule(subdued: true)
+                        actionRow(.unusedAcronyms)
+                    case .references:
+                        actionRow(.unusedReferences)
+                        WorkspaceRule(subdued: true)
+                        actionRow(bibliographyTool)
+                    case .submit:
+                        submissionRow
                     }
-                }
-                .popFrame(popSelected, radius: theme.controlRadius, depth: 2)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(RemilePressStyle()).modifier(RemilePointerFeedback())
-        .focused($focusedTool, equals: tool).focusEffectDisabled()
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .remileHelp(tool.label)
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
+                    .padding(.trailing, ScrollContentSpacing.gutter)
+            }.scrollBounceBehavior(.basedOnSize)
+        }.padding(.horizontal, 24).padding(.top, 18)
     }
 
-    private func moveToolSelection(_ direction: MoveCommandDirection) {
-        guard direction == .up || direction == .down,
-              let index = toolChoices.firstIndex(of: focusedTool ?? selection) else { return }
-        let next = index + (direction == .up ? -1 : 1)
-        guard toolChoices.indices.contains(next) else { return }
-        selection = toolChoices[next]
-        focusedTool = selection
+    private var categories: some View {
+        ViewThatFits(in: .horizontal) {
+            RemileSegmentedControl(title: "Writing tool categories", selection: $section,
+                                   options: Section.allCases, label: \.rawValue)
+                .frame(minWidth: 330)
+            VStack(spacing: 4) {
+                ForEach(Section.allCases, id: \.self) { option in
+                    Button { section = option } label: {
+                        HStack {
+                            Text(option.rawValue)
+                            Spacer(minLength: RemileControl.spacing)
+                            if section == option {
+                                SymbolIcon(systemName: "checkmark", slot: RemileSymbol.detailSize, pointSize: 10)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                    }
+                    .buttonStyle(PreferenceChoiceStyle(selected: section == option))
+                    .accessibilityAddTraits(section == option ? .isSelected : [])
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Writing tool categories")
+        }
+    }
+
+    private func actionRow(_ tool: Tool) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: 16) {
+                toolDescription(tool).frame(minWidth: 200, maxWidth: .infinity, alignment: .leading)
+                toolAction(tool).fixedSize()
+            }
+            VStack(alignment: .leading, spacing: RemileControl.spacing) {
+                toolDescription(tool)
+                toolAction(tool).frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }.padding(.vertical, 12)
+    }
+
+    private func toolDescription(_ tool: Tool) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(tool.label).font(theme.controlFont.weight(.semibold))
+            Text(tool.detail).font(RemileType.caption).foregroundStyle(theme.secondaryInk)
+                .fixedSize(horizontal: false, vertical: true)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private func toolAction(_ tool: Tool) -> some View {
+        if tool == .focus {
+            Toggle("Focus paragraph", isOn: $focus).toggleStyle(RemileSwitchStyle(showsLabel: false))
+        } else {
+            Button("Review…") {
+                switch tool {
+                case .notes: prepareNotes()
+                case .bibliography: prepareBibliography()
+                case .restore: prepareRestore()
+                case .unusedReferences: prepareUsage(.references)
+                case .unusedAcronyms: prepareUsage(.acronyms)
+                case .focus: break
+                }
+            }.buttonStyle(RemileActionStyle())
+                .accessibilityLabel("Review \(tool.label)")
+                .disabled(project.overleafEditingLocked || project.compiling || pendingBibliography != nil || pendingUsage != nil || usageTask != nil)
+        }
+    }
+
+    private var submissionRow: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 16) {
+                submissionDescription.frame(minWidth: 200, maxWidth: .infinity, alignment: .leading)
+                submissionAction.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: RemileControl.spacing) {
+                submissionDescription
+                submissionAction.frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }.padding(.vertical, 12)
+    }
+
+    private var submissionDescription: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Submission check").font(theme.controlFont.weight(.semibold))
+            Text("Check citations and prepare a copy without changing your project.")
+                .font(RemileType.caption).foregroundStyle(theme.secondaryInk)
+                .fixedSize(horizontal: false, vertical: true)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var submissionAction: some View {
+        Button("Check…") {
+            dismiss()
+            project.compareSubmission(compareEmbedded: true)
+        }.buttonStyle(RemileActionStyle()).disabled(project.compiling || project.overleafEditingLocked)
     }
 
     private func review(_ proposal: Proposal) -> some View {
@@ -122,9 +188,19 @@ struct EditorToolsPanel: View {
             Text(proposal.title).font(theme.panelHeadingFont)
             Text(proposal.file).font(RemileType.caption).foregroundStyle(RemileStyle.secondaryInk)
                 .truncationMode(.middle).lineLimit(1).remileHelp(proposal.file)
-            HStack(spacing: 12) {
-                sourcePreview("Before", proposal.before)
-                sourcePreview("After", proposal.after)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    sourcePreview("Before", proposal.before).frame(minWidth: 220)
+                    sourcePreview("After", proposal.after).frame(minWidth: 220)
+                }
+                VStack(spacing: 12) {
+                    sourcePreview("Before", proposal.before).frame(minHeight: 100)
+                    sourcePreview("After", proposal.after).frame(minHeight: 100)
+                }
+            }
+            if proposal.before.count > 150_000 || proposal.after.count > 150_000 {
+                Text("Each preview shows at most the first 150,000 characters.")
+                    .font(RemileType.caption).foregroundStyle(RemileStyle.secondaryInk)
             }
             Text(proposal.bibliography == nil
                  ? "Undo restores the edit. Save writes your project."
@@ -134,12 +210,20 @@ struct EditorToolsPanel: View {
     }
 
     private func sourcePreview(_ title: String, _ source: String) -> some View {
-        PreferenceSection(title) {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(RemileType.caption.weight(.semibold)).foregroundStyle(theme.secondaryInk)
             ScrollView([.horizontal, .vertical]) {
                 Text(verbatim: String(source.prefix(150_000)))
                     .font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
-                    .fixedSize().frame(maxWidth: .infinity, alignment: .topLeading)
+                    .fixedSize().frame(maxWidth: .infinity, alignment: .topLeading).padding(10)
             }
+            .background(theme.pane)
+            .overlay {
+                if theme == .retro {
+                    Rectangle().strokeBorder(theme.ink.opacity(0.25)).allowsHitTesting(false)
+                }
+            }
+            .popFrame(theme == .pop, radius: theme.controlRadius)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
@@ -167,46 +251,44 @@ struct EditorToolsPanel: View {
                 Text("\(proposal.cleanup.uncertain) uncertain entries will be kept.")
                     .font(RemileType.caption).foregroundStyle(RemileStyle.secondaryInk)
             }
+            Text("Undo restores removed entries.")
+                .font(RemileType.caption).foregroundStyle(theme.secondaryInk)
         }.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private var footer: some View {
-        HStack(spacing: 8) {
+        RemileActionBar {
             if pendingBibliography != nil {
-                RemileProgress().controlSize(.small)
-                Text("Compiling bibliography…").font(RemileType.caption)
+                HStack(spacing: RemileControl.spacing) {
+                    RemileProgress().controlSize(.small).accessibilityHidden(true)
+                    Text("Compiling bibliography…").font(RemileType.caption)
+                }
             } else if pendingUsage != nil || usageTask != nil {
-                RemileProgress().controlSize(.small)
-                Text(pendingUsage != nil ? "Compiling for review…" : "Reading usage records…").font(RemileType.caption)
+                HStack(spacing: RemileControl.spacing) {
+                    RemileProgress().controlSize(.small).accessibilityHidden(true)
+                    Text(pendingUsage != nil ? "Compiling for review…" : "Reading usage records…").font(RemileType.caption)
+                }
             } else if let message {
                 Text(message).font(RemileType.caption).foregroundStyle(RemileStyle.secondaryInk)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer(minLength: 8)
-            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                .buttonStyle(RemileActionStyle())
+        } actions: {
             if let proposal {
+                Button("Back") { self.proposal = nil; message = nil }.keyboardShortcut(.cancelAction)
+                    .buttonStyle(RemileActionStyle())
                 Button("Apply to editor") { apply(proposal) }
                     .buttonStyle(RemileActionStyle(emphasis: .primary)).keyboardShortcut(.defaultAction)
             } else if let usageProposal {
-                Button("Apply changes") { applyUsage(usageProposal) }
+                Button("Back") { self.usageProposal = nil; message = nil }.keyboardShortcut(.cancelAction)
+                    .buttonStyle(RemileActionStyle())
+                Button("Remove \(usageProposal.cleanup.removed)") { applyUsage(usageProposal) }
                     .buttonStyle(RemileActionStyle(emphasis: .primary))
+                    .accessibilityLabel(usageProposal.title)
             } else {
-                Button(selection == .focus ? (focus ? "Turn off" : "Turn on") : "Review changes") {
-                    switch selection {
-                    case .focus: focus.toggle(); dismiss()
-                    case .notes: prepareNotes()
-                    case .bibliography: prepareBibliography()
-                    case .restore: prepareRestore()
-                    case .unusedReferences: prepareUsage(.references)
-                    case .unusedAcronyms: prepareUsage(.acronyms)
-                    }
-                }
-                .buttonStyle(RemileActionStyle(emphasis: .primary)).keyboardShortcut(.defaultAction)
-                .disabled(selection != .focus && (project.overleafEditingLocked || project.compiling ||
-                    pendingBibliography != nil || pendingUsage != nil || usageTask != nil))
+                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+                    .buttonStyle(RemileActionStyle())
             }
-        }.padding(.horizontal, 14).padding(.vertical, RemileControl.spacing)
+        }
     }
 
     private func prepareNotes() {
@@ -344,6 +426,12 @@ extension EditorToolsPanel {
         case unusedAcronyms = "Remove unused acronyms"
 
         var id: Self { self }
+        fileprivate var section: Section {
+            switch self {
+            case .focus, .notes, .unusedAcronyms: .write
+            case .bibliography, .restore, .unusedReferences: .references
+            }
+        }
         var label: String {
             switch self {
             case .notes: "Remove notes"
@@ -352,26 +440,11 @@ extension EditorToolsPanel {
             default: rawValue
             }
         }
-        var symbol: String {
-            switch self {
-            case .focus: "text.alignleft"
-            case .notes: "text.bubble"
-            case .bibliography, .restore, .unusedReferences: "books.vertical"
-            case .unusedAcronyms: "text.bubble"
-            }
-        }
-        var usageKind: TeXUsageReview.Kind? {
-            switch self {
-            case .unusedReferences: .references
-            case .unusedAcronyms: .acronyms
-            default: nil
-            }
-        }
         var detail: String {
             switch self {
             case .focus: "Dim the text around the paragraph you are editing."
             case .notes: "Remove % notes from the current file. Keep TeX directives."
-            case .bibliography: "Embed the compiled bibliography."
+            case .bibliography: "Embed the compiled bibliography in your source."
             case .restore: "Reconnect the original .bib files."
             case .unusedReferences: "Remove uncited bibliography entries."
             case .unusedAcronyms: "Remove unused acronym definitions."
@@ -415,79 +488,4 @@ extension EditorToolsPanel {
         }
     }
 
-    struct Example: View {
-        let tool: Tool
-        @Environment(\.workspaceVisualTheme) private var theme
-
-        var body: some View {
-            VStack(alignment: .leading, spacing: RemileControl.spacing) {
-                Text(tool.usageKind == nil ? tool.rawValue : tool.label)
-                    .font(theme.panelHeadingFont).accessibilityAddTraits(.isHeader)
-                Text(tool.detail).font(RemileType.control).foregroundStyle(theme.secondaryInk)
-                    .fixedSize(horizontal: false, vertical: true)
-                PreferenceSection(exampleHeading) {
-                    switch tool {
-                    case .focus:
-                        VStack(alignment: .leading, spacing: RemileControl.spacing) {
-                            Text("We measured the inlet velocity.").foregroundStyle(theme.secondaryInk)
-                            Text("The model resolves the flame front.").fontWeight(.semibold)
-                            Text("The next section compares the results.").foregroundStyle(theme.secondaryInk)
-                        }.font(.system(size: 12, design: .monospaced))
-                    case .notes:
-                        comparison(before: "% Check caption units.\n" + #"\caption{Flame speed}"#,
-                                   after: #"\caption{Flame speed}"#)
-                    case .bibliography:
-                        comparison(before: #"\bibliography{references}"#, after: Self.inlineExample)
-                    case .restore:
-                        comparison(before: Self.inlineExample, after: #"\bibliography{references}"#)
-                    case .unusedReferences:
-                        comparison(before: Self.harbourReference + "\n" + Self.beaconReference, after: Self.harbourReference)
-                    case .unusedAcronyms:
-                        comparison(before: Self.sightAcronym + "\n" + #"\acro{fov}{Field of view}"#, after: Self.sightAcronym)
-                    }
-                }.padding(.top, 4)
-            }
-        }
-
-        private var exampleHeading: String {
-            switch tool {
-            case .unusedReferences: #"Example · with \cite{harbour}"#
-            case .unusedAcronyms: #"Example · with \ac{los}"#
-            default: "Example"
-            }
-        }
-
-        private static let harbourReference = """
-        @misc{harbour, title={Harbour},
-          author={{Pentagon Toy}}}
-        """
-        private static let beaconReference = """
-        @misc{beacon, title={Beacon},
-          author={{Pentagon Toy}}}
-        """
-        private static let sightAcronym = #"\acro{los}{Line of sight}"#
-
-        private static let inlineExample = #"""
-        \begin{thebibliography}{1}
-        \bibitem{harbour} Pentagon Toy.
-        \emph{Harbour}.
-        \end{thebibliography}
-        """#
-
-        private func comparison(before: String, after: String) -> some View {
-            VStack(alignment: .leading, spacing: RemileControl.spacing) {
-                sample("Before", before)
-                WorkspaceRule(subdued: true)
-                sample("After", after)
-            }
-        }
-
-        private func sample(_ title: String, _ text: String) -> some View {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(theme.controlFont.weight(.semibold)).foregroundStyle(theme.secondaryInk)
-                Text(verbatim: text).font(.system(size: 12, design: .monospaced))
-                    .fixedSize(horizontal: false, vertical: true)
-            }.frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
 }

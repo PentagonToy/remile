@@ -90,7 +90,7 @@ struct ReferencePaperSearch: View {
                 lookup
             }
         }
-        .frame(width: 740, height: 550)
+        .remileDialogSize(.browser, height: 550)
         .background(RemileStyle.background).tint(RemileStyle.accent)
         .onAppear {
             if let target { state.query = target.fields["doi"].flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 } ?? target.title; state.papers = [.init(record: target)]; state.selected = target.id; findPDF(.init(record: target)) }
@@ -110,7 +110,16 @@ struct ReferencePaperSearch: View {
                     .focused($queryFocused).onSubmit { search() }
                 Button(waitingForQuery ? "Searching…" : "Search", action: search).disabled(waitingForQuery || state.adding || query.isEmpty)
             }
-            if state.loading { RemileProgress().frame(maxWidth: .infinity, maxHeight: .infinity) }
+            if state.loading { RemileProgress().accessibilityLabel("Searching papers").frame(maxWidth: .infinity, maxHeight: .infinity) }
+            else if state.searched && state.papers.isEmpty, let error = state.error {
+                VStack(spacing: RemileControl.spacing) {
+                    Text("Search could not be completed").font(visualTheme.panelHeadingFont)
+                    Text(error).font(RemileType.caption).foregroundStyle(visualTheme.secondaryInk)
+                        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                    Button("Try again", action: search).buttonStyle(RemileActionStyle())
+                        .disabled(network.offline || state.adding || query.isEmpty)
+                }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
             else if state.searched && state.papers.isEmpty {
                 Text("No matching papers").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else { ScrollView {
@@ -127,11 +136,12 @@ struct ReferencePaperSearch: View {
                             }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
                                 .background(state.selected == paper.id ? RemileStyle.accent.opacity(0.14) : RemileStyle.surface, in: RoundedRectangle(cornerRadius: visualTheme.controlRadius)).contentShape(Rectangle())
                         }.buttonStyle(.plain).disabled(state.adding)
+                            .accessibilityAddTraits(state.selected == paper.id ? .isSelected : [])
                     }
                 }.padding(.vertical, 3).scrollContentGutter()
             }.frame(maxHeight: .infinity) }
             if chosen != nil {
-                if state.findingPDF { HStack { RemileProgress().controlSize(.small); Text("Looking for a PDF…").foregroundStyle(.secondary) }.font(RemileType.caption) }
+                if state.findingPDF { HStack { RemileProgress().controlSize(.small).accessibilityHidden(true); Text("Looking for a PDF…").foregroundStyle(.secondary) }.font(RemileType.caption) }
                 else if let url = state.pdfs.first {
                     SymbolLabel(url.isFileURL ? url.lastPathComponent : "PDF ready", systemImage: "paperclip")
                         .font(RemileType.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -140,16 +150,23 @@ struct ReferencePaperSearch: View {
                     Text(message).font(RemileType.caption).foregroundStyle(.secondary)
                 }
             }
-            if let error = state.error ?? model.error { Text(error).font(RemileType.caption).foregroundStyle(RemileStyle.warning).fixedSize(horizontal: false, vertical: true) }
-            HStack {
-                Button("Cancel") { state.searchTask?.cancel(); state.pdfTask?.cancel(); state.addTask?.cancel(); dismiss() }.keyboardShortcut(.cancelAction).disabled(model.busy)
-                Spacer()
+            if let error = state.error ?? model.error, !(state.searched && state.papers.isEmpty && state.error != nil) {
+                Text(error).font(RemileType.caption).foregroundStyle(RemileStyle.warning).fixedSize(horizontal: false, vertical: true)
+            }
+            RemileActionRow {
                 let commands = moreActions
                 if !commands.isEmpty {
                     RemileCommandMenu(title: "More actions", iconOnly: true, commands: commands) {
                         SymbolIcon(systemName: "ellipsis")
                     }.remileHelp("More actions").disabled(state.adding || model.busy)
                 }
+                Button("Cancel", role: .cancel) {
+                    state.searchTask?.cancel()
+                    state.pdfTask?.cancel()
+                    state.addTask?.cancel()
+                    dismiss()
+                }
+                .buttonStyle(RemileActionStyle(emphasis: .quiet)).keyboardShortcut(.cancelAction).disabled(model.busy)
                 if canAddCitationOnly || canChoosePDF || !state.pdfs.isEmpty {
                     Button(primaryActionTitle) {
                         if !state.pdfs.isEmpty {
@@ -162,7 +179,7 @@ struct ReferencePaperSearch: View {
                             chooseLocalPDF()
                         }
                     }
-                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(RemileActionStyle(emphasis: .primary)).keyboardShortcut(.defaultAction)
                     .disabled(state.adding || model.busy)
                 }
             }
@@ -217,7 +234,7 @@ struct ReferencePaperSearch: View {
         let records = model.records, repository = model.repository
         state.pdfTask = Task { @MainActor in
             do {
-                let work = Task.detached(priority: .userInitiated) {
+                let local = try await DocumentWorkerPool.shared.run {
                     var candidates = Array(open.prefix(20))
                     for record in records {
                         if candidates.count == 20 { break }
@@ -228,7 +245,6 @@ struct ReferencePaperSearch: View {
                     }
                     return try ReferencePaperLookup.localPDFs(for: paper.record, candidates: candidates)
                 }
-                let local = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
                 try Task.checkCancellation()
                 guard state.selected == paper.id else { return }
                 if !local.isEmpty {
@@ -259,7 +275,7 @@ struct ReferencePaperSearch: View {
         state.pdfMessage = nil; state.findingPDF = true
         state.pdfTask = Task { @MainActor in
             do {
-                let bytes = try await Task.detached { try ReferencePDFResolver.readLocal(url, for: paper.record) }.value
+                let bytes = try await DocumentWorkerPool.shared.run { try ReferencePDFResolver.readLocal(url, for: paper.record) }
                 try Task.checkCancellation()
                 guard state.selected == paper.id else { return }
                 state.fetched = .init(data: bytes, source: url, version: "")
@@ -286,7 +302,7 @@ struct ReferencePaperSearch: View {
                 let pdf: Data?
                 if let fetched { pdf = fetched.data }
                 else if let local = urls.first, local.isFileURL {
-                    pdf = try await Task.detached { try ReferencePDFResolver.readLocal(local, for: paper.record) }.value
+                    pdf = try await DocumentWorkerPool.shared.run { try ReferencePDFResolver.readLocal(local, for: paper.record) }
                 } else { pdf = nil }
                 try Task.checkCancellation()
                 if let target {

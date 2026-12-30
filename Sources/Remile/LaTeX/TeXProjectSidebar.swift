@@ -17,7 +17,6 @@ struct TeXProjectSidebar: View {
     @FocusState private var filterFocused: Bool
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.displayScale) private var displayScale
     @Environment(\.workspaceVisualTheme) private var theme
     private let contentInset: CGFloat = 14
 
@@ -66,6 +65,9 @@ struct TeXProjectSidebar: View {
         return ViewThatFits(in: .horizontal) {
             navigatorTabs().fixedSize(horizontal: true, vertical: false).padding(.trailing, 5)
             navigatorTabs(horizontalPadding: 1).fixedSize(horizontal: true, vertical: false)
+            RemileMenuPicker(title: "Project navigator", value: state.pane.rawValue, selection: $state.pane,
+                             options: TeXSidebarState.Pane.allCases, label: \.rawValue)
+                .padding(.vertical, 4).padding(.trailing, contentInset)
         }
         .padding(.leading, contentInset - indicatorInset)
         .frame(maxWidth: .infinity, alignment: .leading).background(theme.toolbar)
@@ -110,7 +112,8 @@ struct TeXProjectSidebar: View {
             state.filter = ""
             filterFocused = true
         }) {
-            TextField("Filter files", text: $state.filter).focused($filterFocused)
+            TextField(state.pane == .collections ? "Filter files and groups" : "Filter files", text: $state.filter)
+                .focused($filterFocused)
                 .onExitCommand { state.filter = "" }
         }
     }
@@ -171,10 +174,7 @@ struct TeXProjectSidebar: View {
         let collapsed = collapsedHeadings.contains(row.id)
         let indent: CGFloat = 18
         return HStack(spacing: 0) {
-            ForEach(0..<row.depth, id: \.self) { _ in
-                Rectangle().fill(RemileStyle.secondaryInk.opacity(contrast == .increased ? 0.8 : 0.45))
-                    .frame(width: 1 / max(1, displayScale)).frame(width: indent).accessibilityHidden(true)
-            }
+            Color.clear.frame(width: CGFloat(row.depth) * indent).accessibilityHidden(true)
             if row.hasChildren {
                 Button {
                     if !collapsedHeadings.insert(row.id).inserted { collapsedHeadings.remove(row.id) }

@@ -16,6 +16,20 @@ enum ReferenceKeyRule: String, Codable, CaseIterable, Sendable {
         reference.fields = ["author": "Toy, Pentagon", "year": "2026", "title": "Filter Methods"]
         return key(for: reference)
     }
+    func provisionalReplacement(for record: ReferenceRecord) -> String? {
+        guard record.citationKeyLocked != true, record.citationKeyManuallySet != true,
+              record.originalKey == nil, record.remarkable == nil, record.zotero == nil,
+              !record.contributors.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              record.usesEditors || !ReferencePDFMetadata.unreliableAuthor(record.authors, title: record.title),
+              record.year.range(of: #"^[0-9]{4}$"#, options: .regularExpression) != nil else { return nil }
+        let parts = record.key.split(separator: "_", maxSplits: 2)
+        guard parts.count >= 2, parts[0] == "Reference" || parts[1] == "nd" else { return nil }
+        let replacement = key(for: record)
+        let prefix = replacement + "_"
+        let suffix = record.key.hasPrefix(prefix) ? Int(record.key.dropFirst(prefix.count)) : nil
+        return replacement == record.key || (suffix ?? 0) >= 2 ? nil : replacement
+    }
+
     func key(for record: ReferenceRecord) -> String {
         let author = ReferenceText.authors(record.contributors).first ?? ""
         let family = author.contains(",") ? author.components(separatedBy: ",")[0] : author.split(whereSeparator: \.isWhitespace).last.map(String.init) ?? ""

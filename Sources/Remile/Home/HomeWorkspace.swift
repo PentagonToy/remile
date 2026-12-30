@@ -11,6 +11,7 @@ struct HomeWorkspace: View {
     @RemileMotionDisabled private var reduceMotion
     @ObservedObject private var overleaf: OverleafLibrary
     @State private var clearHistory = false
+    @State private var surfTraySelection: Set<UUID>?
     @StateObject private var ownedTour = WelcomeTourProgress()
 
     init(model: HomeModel, loadOnAppear: Bool = true, tourProgress: WelcomeTourProgress? = nil, showsNavigation: Bool = true) {
@@ -64,9 +65,18 @@ struct HomeWorkspace: View {
                 }, didRemove: model.removeRecent, showsWorkspaceBack: false)
                 .modifier(RemileNavigationContent()).transition(RemileMotion.arrival)
             } else if model.page == .reference {
-                ReferenceWorkspace(model: model.references, goHome: nil, openPDF: model.openReferencePDF).modifier(RemileNavigationContent()).transition(RemileMotion.arrival)
+                ReferenceWorkspace(model: model.references, goHome: nil, openPDF: model.openReferencePDF) { papers in
+                    let selection = SurfDownloadTray.shared.add(papers)
+                    guard !selection.isEmpty else { return }
+                    surfTraySelection = selection
+                    model.showWorkspace(.surf)
+                }
+                .modifier(RemileNavigationContent()).transition(RemileMotion.arrival)
             } else if model.page == .search {
                 LibrarySearchView(model: model, open: { model.openLibraryDocument($0, from: .search) })
+                    .modifier(RemileNavigationContent()).transition(RemileMotion.arrival)
+            } else if model.page == .surf {
+                SurfWorkspace(incomingTraySelection: $surfTraySelection, returnToReference: { model.showWorkspace(.reference) })
                     .modifier(RemileNavigationContent()).transition(RemileMotion.arrival)
             } else if model.page == .shelter {
                 ShelterWorkspace(vault: model.shelter).modifier(RemileNavigationContent()).transition(RemileMotion.arrival)

@@ -210,22 +210,20 @@ struct SearchPDFPreview: View {
     var citation: AssistantCitation? = nil
     var askSelection: ((PDFSelectionContext) -> Void)? = nil
     let resultNavigation: SearchResultNavigation?
-    let citationDestination: ReferenceSaveButton.CitationDestination?
     private let ownsModel: Bool
     @StateObject private var presentation = Presentation()
     private final class Presentation: ObservableObject { @Published var translation: SelectionTranslation? }
     @StateObject private var model = SearchPDFModel()
     @State private var documentFocused = false
     @Environment(\.workspaceForeground) private var workspaceForeground
+    @Environment(\.workspaceVisualTheme) private var theme
     @AppStorage(HighlightColor.preference) private var highlightColor: HighlightColor = .yellow
     @StateObject private var zoom = ReaderZoom()
     init(hit: LibraryHit?, query: String, revision: UUID, open: @escaping (URL) -> Void, revealID: UUID? = nil, citation: AssistantCitation? = nil,
          askSelection: ((PDFSelectionContext) -> Void)? = nil, editing: SearchPDFModel? = nil,
-         resultNavigation: SearchResultNavigation? = nil,
-         citationDestination: ReferenceSaveButton.CitationDestination? = nil) {
+         resultNavigation: SearchResultNavigation? = nil) {
         self.hit = hit; self.query = query; self.revision = revision; self.open = open; self.revealID = revealID; self.citation = citation; self.askSelection = askSelection
         self.resultNavigation = resultNavigation
-        self.citationDestination = citationDestination
         ownsModel = editing == nil
         _model = StateObject(wrappedValue: editing ?? SearchPDFModel())
     }
@@ -234,12 +232,12 @@ struct SearchPDFPreview: View {
             if let hit {
                 VStack(spacing: 4) {
                     SearchPreviewToolbar(location: hit.location, navigation: resultNavigation, zoom: zoom) {
-                        Text(hit.name).font(RemileType.heading).lineLimit(2).multilineTextAlignment(.leading).remileHelp(hit.name)
+                        Text(hit.name).font(theme.panelHeadingFont).lineLimit(2).multilineTextAlignment(.leading).remileHelp(hit.name)
                             .contentShape(Rectangle())
                             .contextMenu { SearchOpenPDFButton(hit: hit, query: query, open: open) }
                     } action: {
-                        ReferenceSaveButton(source: URL(fileURLWithPath: hit.path), fingerprint: model.referenceFingerprint, passage: citation,
-                                            citationDestination: citationDestination).id(hit.path + revision.uuidString)
+                        ReferenceSaveButton(source: URL(fileURLWithPath: hit.path), fingerprint: model.referenceFingerprint, passage: citation)
+                            .id(hit.path + revision.uuidString)
                     } evidence: {
                         if hit.assessment != nil {
                             WorkspaceRule()
@@ -266,16 +264,16 @@ struct SearchPDFPreview: View {
                 if let message = model.citationMessage { Text(message).font(RemileType.caption).foregroundStyle(.secondary).padding([.horizontal, .bottom], 12) }
                 WorkspaceRule()
                 if model.loading { RemileProgress("Loading PDF…", layout: .stacked).frame(maxWidth: .infinity, maxHeight: .infinity) }
-                else if let error = model.error { RemileEmptyState(error, systemImage: "exclamationmark.triangle") }
+                else if let error = model.error { RemileEmptyState(error) }
                 else if let document = model.document {
                     if hit.page > 0 && hit.page <= document.pageCount {
                         PDFContentNoticeOverlay { notice in
                             SearchPDFCanvas(document: document, page: hit.page, query: query, editing: model,
                                             revealID: revealID, citation: citation, zoom: zoom, selectionActions: selectionActions(hit, notice: notice))
                         }
-                    } else { RemileEmptyState("Page changed. Update the Library index.", systemImage: "arrow.clockwise") }
+                    } else { RemileEmptyState("Page changed. Update the Library index.") }
                 }
-            } else { RemileEmptyState(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Search your library" : "Select a result", systemImage: "doc.text.magnifyingglass").frame(maxWidth: .infinity, maxHeight: .infinity) }
+            } else { RemileEmptyState(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Search your library" : "Select a result").frame(maxWidth: .infinity, maxHeight: .infinity) }
         }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(WindowResponderObserver { responder in
                 let focused = model.containsKeyboardResponder(responder)
@@ -293,7 +291,7 @@ struct SearchPDFPreview: View {
                 PDFProtectionButton(protection: model.protection, document: model.document, unlock: model.authoriseEditing)
             }
             Button { model.highlight() } label: {
-                SymbolIcon(systemName: "highlighter", opticalOffset: RemileSymbol.highlighterOffset)
+                SymbolIcon(systemName: "highlighter")
             }
             .remileHelp("Highlight selected text and save to PDF").accessibilityLabel("Highlight selected text")
             .disabled(!model.selectionAvailable || model.saving)

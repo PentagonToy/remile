@@ -31,51 +31,79 @@ struct ReferenceCleanupReview: View {
         }.sorted { $0.records[0].displayTitle.localizedStandardCompare($1.records[0].displayTitle) == .orderedAscending }
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text(targets == nil ? "Clean up library" : "Update metadata").font(.title2.weight(.semibold))
+        let duplicates = targets == nil ? duplicateGroups : []
+        return VStack(spacing: 0) {
+            WorkspaceCommandBar {
+                RemileDialogTitle(targets == nil ? "Clean up library" : "Update metadata")
+                Spacer(minLength: RemileControl.spacing)
+                Button { dismiss() } label: { SymbolIcon(systemName: "xmark") }
+                    .buttonStyle(RemileToolStyle()).keyboardShortcut(.cancelAction)
+                    .accessibilityLabel("Close review").remileHelp("Close review")
+            }
             if targets == nil {
                 RemileSegmentedControl(title: "Review", selection: $state.tab, options: [0, 1],
-                                       label: { $0 == 0 ? "Metadata · \(state.changes.count)" : "Duplicates · \(duplicateGroups.count)" })
+                                       label: { $0 == 0 ? "Metadata · \(state.changes.count)" : "Duplicates · \(duplicates.count)" })
                     .disabled(state.loading)
+                    .padding(.horizontal, 20).padding(.vertical, 12)
+                WorkspaceRule(subdued: true)
             }
-            if state.loading { VStack(spacing: 12) { RemileProgress(); if let progress = state.progress { Text(progress).font(RemileType.caption).foregroundStyle(.secondary) } }.frame(maxWidth: .infinity, maxHeight: .infinity) }
-            else if state.tab == 0 && state.changes.isEmpty { empty("No metadata changes") }
-            else if state.tab == 1 && duplicateGroups.isEmpty { empty("No duplicate candidates") }
+            if state.loading {
+                VStack(spacing: 12) {
+                    RemileProgress()
+                    if let progress = state.progress { Text(progress).font(RemileType.caption).foregroundStyle(RemileStyle.secondaryInk) }
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            else if state.tab == 0 && state.changes.isEmpty {
+                RemileEmptyState("No metadata changes").frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            else if state.tab == 1 && duplicates.isEmpty {
+                RemileEmptyState("No duplicate candidates").frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
             else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 0) {
                         if state.tab == 0 {
-                            ForEach(state.changes) { change in metadata(change) }
+                            ForEach(state.changes) { change in
+                                metadata(change)
+                                if change.id != state.changes.last?.id { WorkspaceRule(subdued: true) }
+                            }
                         } else if state.tab == 1 {
-                            ForEach(duplicateGroups) { duplicate($0) }
+                            ForEach(duplicates) { group in
+                                duplicate(group)
+                                if group.id != duplicates.last?.id { WorkspaceRule(subdued: true) }
+                            }
                         }
-                    }.padding(.vertical, 4).scrollContentGutter()
+                    }.padding(.horizontal, 20).padding(.vertical, 4).scrollContentGutter()
                 }.frame(maxHeight: .infinity)
             }
-            if let error = state.error ?? model.error { Text(error).font(RemileType.caption).foregroundStyle(RemileStyle.warning) }
-            HStack {
-                Button("Close") { dismiss() }.buttonStyle(RemileActionStyle()).keyboardShortcut(.cancelAction)
-                if state.progress != nil { Button("Stop") { state.lookupTask?.cancel() } }
+            RemileActionBar {
+                if let error = state.error ?? model.error {
+                    Text(error).font(RemileType.caption).foregroundStyle(RemileStyle.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } actions: {
+                if state.progress != nil {
+                    Button("Stop lookup") { state.lookupTask?.cancel() }
+                        .buttonStyle(RemileActionStyle(emphasis: .quiet))
+                }
                 else if targets == nil && state.tab == 0 {
                     Button("Look up missing") { startLookup(model.libraryRecords.filter(ReferenceCleanup.needsLookup)) }
+                        .buttonStyle(RemileActionStyle(emphasis: .quiet))
                         .disabled(state.loading || model.busy || network.offline)
                         .remileHelp("Find missing metadata and abstracts online. Review before applying.")
                 }
-                Spacer()
                 if state.tab == 0 {
-                    Button("Apply selected") { model.applyCleanup(state.changes.filter { state.included.contains($0.id) }) { dismiss() } }
+                    Button("Apply \(state.included.count) selected") { model.applyCleanup(state.changes.filter { state.included.contains($0.id) }) { dismiss() } }
                         .buttonStyle(RemileActionStyle(emphasis: .primary))
                         .disabled(state.loading || state.included.isEmpty || model.busy).keyboardShortcut(.defaultAction)
-                        .remileHelp("Apply checked metadata changes. Citation keys stay unchanged.")
                 } else {
-                    Button(state.duplicateIncluded.count == duplicateGroups.count ? "Merge all" : "Merge selected") {
-                        let groups = duplicateGroups.filter { state.duplicateIncluded.contains($0.id) }.map(\.records)
+                    Button("Merge \(state.duplicateIncluded.count) \(state.duplicateIncluded.count == 1 ? "group" : "groups")") {
+                        let groups = duplicates.filter { state.duplicateIncluded.contains($0.id) }.map(\.records)
                         model.mergeAll(groups) { Task { await refresh() } }
                     }.buttonStyle(RemileActionStyle(emphasis: .primary)).disabled(state.loading || model.busy || state.duplicateIncluded.isEmpty)
-                        .keyboardShortcut(.defaultAction)
                 }
             }
-        }.padding(24).frame(width: 580, height: 430).background(RemileStyle.background).tint(RemileStyle.accent)
+        }.remileDialogSize(.management, height: 430).background(RemileStyle.background).tint(RemileStyle.accent)
             .task {
                 await refresh()
                 if let targets, state.error == nil, !NetworkAccess.offline, !Task.isCancelled {
@@ -93,19 +121,35 @@ struct ReferenceCleanupReview: View {
                 VStack(alignment: .leading, spacing: 12) {
                     ForEach(change.fields, id: \.self) { field in
                         VStack(alignment: .leading, spacing: 5) {
-                            Text(field == "@type" ? "TYPE" : field.uppercased()).font(RemileType.small).foregroundStyle(.secondary)
-                            if let old = (field == "@type" ? change.before.type : change.before.fields[field]), !old.isEmpty { Text(old).foregroundStyle(.secondary) }
-                            Text(field == "@type" ? change.after.type : (change.after.fields[field] ?? "Remove field")).textSelection(.enabled)
+                            Text(fieldLabel(field)).font(RemileType.caption.weight(.semibold))
+                            metadataValue("Current", change.value(field, in: change.before), missing: "Not set")
+                            metadataValue("Proposed", change.value(field, in: change.after), missing: "Remove field")
                         }.font(RemileType.caption).frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }.padding(.top, 10)
             } label: {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(change.before.displayTitle).font(RemileType.callout.weight(.medium)).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
-                    Text(change.fields.map { $0 == "@type" ? "Type" : $0 == "doi" ? "DOI" : $0.capitalized }.joined(separator: " · ")).font(RemileType.caption).foregroundStyle(.secondary)
+                    Text(change.fields.map(fieldLabel).joined(separator: " · ")).font(RemileType.caption).foregroundStyle(.secondary)
                 }.remileHelp(change.before.displayTitle)
             }
-        }.padding(14).background(RemileStyle.surface, in: RoundedRectangle(cornerRadius: visualTheme.cardRadius))
+        }.padding(.vertical, 12)
+    }
+
+    private func metadataValue(_ title: String, _ value: String?, missing: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(RemileType.small).foregroundStyle(visualTheme.secondaryInk)
+            Text(value.map { $0.isEmpty ? "Empty" : $0 } ?? missing)
+                .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+    private func fieldLabel(_ field: String) -> String {
+        switch field {
+        case "@type": return "Type"
+        case "@key": return "Citation key"
+        case "doi": return "DOI"
+        default: return field.capitalized
+        }
     }
     private func duplicate(_ group: DuplicateGroup) -> some View {
         let first = group.records[0]
@@ -115,22 +159,14 @@ struct ReferenceCleanupReview: View {
             })).toggleStyle(RemileCheckboxStyle(showsLabel: false))
             Button { state.group = group } label: {
             HStack(spacing: 14) {
-                SymbolIcon(systemName: "doc.on.doc").foregroundStyle(RemileStyle.accent).frame(width: 22)
                 VStack(alignment: .leading, spacing: 6) {
                     Text(first.displayTitle).font(RemileType.callout.weight(.medium)).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
                     Text("\(group.records.count) references · " + [first.shortContributors, first.year].filter { !$0.isEmpty }.joined(separator: " · ")).font(RemileType.caption).foregroundStyle(.secondary)
                 }
-                SymbolIcon(systemName: "chevron.right").foregroundStyle(.secondary)
+                Text("Review").font(RemileType.small).foregroundStyle(visualTheme.accent)
             }
             }.buttonStyle(.plain).remileHelp("Review duplicates: " + first.displayTitle).accessibilityLabel("Review duplicates: " + first.displayTitle)
-        }.padding(14).background(RemileStyle.surface, in: RoundedRectangle(cornerRadius: visualTheme.cardRadius)).disabled(model.busy)
-    }
-    private func empty(_ text: String) -> some View {
-        VStack(spacing: 10) {
-            SymbolIcon(systemName: "checkmark.circle", slot: RemileSymbol.emptySlot, pointSize: RemileSymbol.emptySize)
-                .foregroundStyle(RemileStyle.accent).accessibilityHidden(true)
-            Text(text).font(RemileType.callout).foregroundStyle(.secondary)
-        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        }.padding(.vertical, 12).disabled(model.busy)
     }
     @MainActor private func startLookup(_ records: [ReferenceRecord]) {
         let locals = Dictionary(uniqueKeysWithValues: state.changes.map { ($0.id, $0.after) })
@@ -153,7 +189,8 @@ struct ReferenceCleanupReview: View {
                 state.progress = "Looking up \(completed) of \(records.count)…"
                 guard let record = originals[local.id], let fetched else { failed += 1; return }
                 do {
-                    if let change = try ReferenceCleanup.onlineChange(record, local: local, fetched: fetched, reviewExisting: targets != nil) {
+                    if let change = try ReferenceCleanup.onlineChange(record, local: local, fetched: fetched, reviewExisting: targets != nil,
+                                                                     keyRule: model.repository.citationKeyRule) {
                         if let existing = state.changes.firstIndex(where: { $0.id == record.id }) { state.changes[existing] = change }
                         else { state.changes.append(change); state.included.insert(change.id) }
                         if change.requiresReview {

@@ -35,7 +35,7 @@ struct PDFDocumentTabs: View {
                     HStack(spacing: spacing) {
                         ForEach(tabs) { tab in
                             HStack(spacing: 2) {
-                                Text(tab.title).font(theme.controlFont).lineLimit(1).truncationMode(.middle)
+                                Text(tab.title).font(RemileType.entryTitle).lineLimit(1).truncationMode(.middle)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .padding(.leading, DocumentTabMetrics.inset).frame(height: DocumentTabMetrics.labelHeight).contentShape(Rectangle())
                                     .accessibilityHidden(true)

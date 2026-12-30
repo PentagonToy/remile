@@ -95,6 +95,11 @@ final class PDFContentMenu: NSObject {
             }
         } catch { finish(error.localizedDescription) }
     }
+    func report(_ message: String) {
+        cancel()
+        finish(message)
+    }
+
     private func finish(_ message: String) {
         presentNotice(Notice(text: message, cancel: nil))
         let token = generation

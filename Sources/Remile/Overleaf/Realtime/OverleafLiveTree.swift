@@ -65,6 +65,8 @@ struct OverleafLiveTree: Codable, Sendable {
         }
     }
 
+    func parent(of id: String) -> String? { entries[id]?.parent }
+
     func files() throws -> [String: File] {
         guard Self.validID(root), entries.count <= 10_000, entries[root] == nil else {
             throw OverleafLiveWire.Failure.protocolMismatch

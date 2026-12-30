@@ -62,6 +62,7 @@ struct PDFWorkspace: View {
                     Text(message).font(RemileType.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button("Dismiss") { session.dismissCitationStatus() }
+                        .buttonStyle(RemileActionStyle(emphasis: .quiet))
                 }.padding(10).background(RemileStyle.editorBar)
             }
             PDFDocumentTabs(reader: readingSession?.allowsWindowTabs == true ? readingSession : nil)
@@ -182,7 +183,6 @@ struct PDFWorkspace: View {
                 }
             } else if session.document?.isLocked == true {
                 VStack(spacing: 16) {
-                    SymbolIcon(systemName: "lock.doc", slot: RemileSymbol.emptySlot, pointSize: RemileSymbol.emptySize).foregroundStyle(.secondary)
                     Text("Unlock this PDF").font(RemileType.heading)
                     SecureField("Password", text: $session.password)
                         .modifier(PreferenceFieldStyle()).frame(width: 260).onSubmit { session.unlock() }
@@ -190,7 +190,7 @@ struct PDFWorkspace: View {
                     Button("Unlock") { session.unlock() }.buttonStyle(RemileActionStyle(emphasis: .primary)).disabled(session.password.isEmpty)
                 }
             } else {
-                RemileEmptyState("Unable to open PDF", systemImage: "exclamationmark.triangle", detail: "The document may be damaged or unsupported.")
+                RemileEmptyState("Unable to open PDF", detail: "The document may be damaged or unsupported.")
             }
         }.frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -222,7 +222,9 @@ struct PDFWorkspace: View {
                             SymbolIcon(systemName: "exclamationmark.circle").foregroundStyle(.red)
                             Text(error).font(RemileType.callout)
                             Spacer()
-                            Button { session.dismissEditingError() } label: { SymbolIcon(systemName: "xmark") }.buttonStyle(.plain).remileHelp("Dismiss message")
+                            Button { session.dismissEditingError() } label: { SymbolIcon(systemName: "xmark") }
+                                .buttonStyle(RemileCompactToolStyle())
+                                .accessibilityLabel("Dismiss message").remileHelp("Dismiss message")
                         }.padding(.horizontal, 16).padding(.vertical, 6)
                     }
                 }.background(RemileStyle.surface)
@@ -329,13 +331,12 @@ struct PDFWorkspace: View {
             Button { session.beginComment() } label: { SymbolIcon(systemName: "square.and.pencil") }.accessibilityLabel("Add note")
                 .disabled(session.document?.allowsCommenting != true).remileHelp("Add a note at the selection or current page")
             Button { session.highlightSelection() } label: {
-                SymbolIcon(systemName: "highlighter", opticalOffset: RemileSymbol.highlighterOffset)
+                SymbolIcon(systemName: "highlighter")
             }.accessibilityLabel("Highlight selected text")
                 .disabled(!session.canHighlight).remileHelp("Highlight selected text")
             RemileCommandMenu(title: "Draw or add shapes", iconOnly: true, showsIndicator: true, commands: drawingCommands) {
                 let tool = session.drawingTool ?? .ink
-                SymbolIcon(systemName: tool.symbol,
-                           opticalOffset: tool == .ink ? RemileSymbol.drawingPencilOffset : 0)
+                SymbolIcon(systemName: tool.symbol)
                     .foregroundStyle(session.drawingTool != nil ? RemileStyle.accent : RemileStyle.ink)
             }
             .fixedSize().accessibilityValue(session.drawingTool?.rawValue ?? "Select Text")
@@ -476,7 +477,7 @@ struct PDFWorkspace: View {
         Group {
             if session.loadingComments && session.highlights.isEmpty {
                 PreferenceProgress("Loading highlights…").frame(maxHeight: .infinity)
-            } else if session.highlights.isEmpty { RemileEmptyState("No highlights", systemImage: "highlighter").frame(maxWidth: .infinity, maxHeight: .infinity) }
+            } else if session.highlights.isEmpty { RemileEmptyState("No highlights").frame(maxWidth: .infinity, maxHeight: .infinity) }
             else {
                 List(session.highlights) { mark in
                     Button { session.reveal(mark) } label: {

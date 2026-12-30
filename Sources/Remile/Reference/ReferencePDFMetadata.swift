@@ -11,13 +11,15 @@ enum ReferencePDFMetadata {
     private static let repositoryCover = try! NSRegularExpression(pattern: #"^\h*(?:originally published in|citation for (?:the )?published version|link to publication)\b"#, options: [.caseInsensitive, .anchorsMatchLines])
     private static let legacyMasthead = try! NSRegularExpression(pattern: #"^(.{4,100}?)\s+(\d{1,5})\s*:\s*(\d{1,7}\s*[-–—]\s*\d{1,7})\s+\(((?:18|19|20)\d{2})\)(?:\s+\d{1,7})?$"#)
 
-    struct Extraction {
+    struct Extraction: Sendable {
         let fields: [String: String]
         let kind: ReferenceKind
         let truncatedDOI: String?
         let book: ReferenceBookLookup.Evidence?
+        var bookDOI: String? = nil
         var embeddedTitle: String? = nil
         var embeddedAuthor: String? = nil
+        var acceptedManuscript = false
 
         var draft: ReferenceRecord { kind.applying(to: ReferenceRecord(fields: fields)) }
     }
@@ -27,6 +29,7 @@ enum ReferencePDFMetadata {
         let title: String
         let doi: String
         let journal: String?
+        let acceptedManuscript: Bool
     }
 
     static func fields(_ pdf: PDFDocument, fallback: String) -> [String: String] {
@@ -37,6 +40,7 @@ enum ReferencePDFMetadata {
         var fields: [String: String] = [:]
         var truncatedDOI: String?
         var hasArticleHeader = false
+        var acceptedManuscript = false
         let attributes = pdf.documentAttributes ?? [:]
         let infoTitle = attributes[PDFDocumentAttribute.titleAttribute] as? String ?? ""
         if !placeholderTitle(infoTitle) { fields["title"] = compact(infoTitle) }
@@ -51,6 +55,12 @@ enum ReferencePDFMetadata {
             let cover = String(text.prefix(6000))
             front.append(cover)
             let lines = cover.components(separatedBy: .newlines).map(compact).filter { !$0.isEmpty }
+            let acceptanceBanner = lines.first?.lowercased().hasPrefix("accepted for publication in ") == true
+            // Some repositories add the acceptance stamp as a PDF annotation.
+            acceptedManuscript = acceptanceBanner || page.annotations.prefix(16).contains {
+                $0.type == "FreeText" && $0.contents.map { compact(String($0.prefix(128))).lowercased()
+                    .hasPrefix("accepted for publication in ") } == true
+            }
             let legacy = fields["pii"] == nil ? nil : lines.prefix(4).compactMap(legacyJournal).first
             if let legacy { fields.merge(legacy) { current, _ in current } }
             let journal = legacy?["journal"] ?? journalHeader(in: text)
@@ -67,6 +77,7 @@ enum ReferencePDFMetadata {
                     fields["title"] = article.title
                     fields["doi"] = article.doi
                     fields["journal"] = article.journal
+                    acceptedManuscript = article.acceptedManuscript
                 }
             } else {
                 let joined = joiningDOILines(in: text)
@@ -84,7 +95,8 @@ enum ReferencePDFMetadata {
             }
             if fields["title"] == nil {
                 let embedded = metadataTitle.flatMap { placeholderTitle($0, journal: journal) ? nil : $0 }
-                fields["title"] = embedded ?? prominentTitle(page, journal: journal, minimumSize: legacy == nil ? 13 : 11)
+                fields["title"] = embedded ?? prominentTitle(page, journal: journal,
+                    minimumSize: legacy == nil && !acceptanceBanner ? 13 : 11, skipAcceptanceBanner: acceptanceBanner)
             }
         }
         for index in front.count..<min(3, pdf.pageCount) {
@@ -93,15 +105,25 @@ enum ReferencePDFMetadata {
         let degree = degree(in: front.joined(separator: "\n"))
         if let degree { fields["type"] = degree == .mastersThesis ? "Master's thesis" : "PhD dissertation" }
         var book: ReferenceBookLookup.Evidence?
-        if fields["doi"] == nil, fields["eprint"] == nil, fields["journal"] == nil, fields["type"] == nil,
+        var bookDOI: String?
+        let copyrightDOI = fields["doi"].flatMap { doi in
+            ReferenceBookLookup.frontISBNs(in: front).lazy.compactMap {
+                ReferenceBookLookup.copyrightDOI(in: front, matching: $0)
+            }.first { $0 == doi }
+        }
+        if fields["doi"] == nil || copyrightDOI != nil, fields["eprint"] == nil, fields["journal"] == nil, fields["type"] == nil,
            !hasArticleHeader, fields["pii"] == nil {
             let keywords = attributes[PDFDocumentAttribute.keywordsAttribute] as? [String] ?? []
             let pages = ReferenceBookLookup.frontMatter(pdf, firstPages: front, keywords: keywords)
             let imprint = ReferenceBookLookup.imprint(in: pages, fields: fields, keywords: keywords)
+            bookDOI = imprint?["isbn"].flatMap { ReferenceBookLookup.copyrightDOI(in: pages, matching: $0) }
+            if let bookDOI, fields["doi"] == bookDOI { fields.removeValue(forKey: "doi") }
             if let imprint { fields.merge(imprint) { current, _ in current } }
             book = ReferenceBookLookup.evidence(in: pages, title: fields["title"] ?? fallback)
             fields["edition"] = book?.edition
-            if imprint?["title"] != nil { return Extraction(fields: fields, kind: .book, truncatedDOI: nil, book: book) }
+            if imprint?["title"] != nil {
+                return Extraction(fields: fields, kind: .book, truncatedDOI: nil, book: book, bookDOI: bookDOI)
+            }
         }
         if fields["title"] == nil { fields["title"] = fallback.lowercased().hasSuffix(".pdf") ? String(fallback.dropLast(4)) : fallback }
         let kind: ReferenceKind
@@ -109,7 +131,8 @@ enum ReferencePDFMetadata {
         else if fields["entrysubtype"] == "preprint" { kind = .preprint }
         else if hasArticleHeader || fields["doi"] != nil || fields["journal"] != nil { kind = .article }
         else { kind = .other }
-        return Extraction(fields: fields, kind: kind, truncatedDOI: truncatedDOI, book: book)
+        return Extraction(fields: fields, kind: kind, truncatedDOI: truncatedDOI, book: book, bookDOI: bookDOI,
+                          acceptedManuscript: acceptedManuscript)
     }
 
     private static func joiningDOILines(in source: String) -> String {
@@ -141,23 +164,31 @@ enum ReferencePDFMetadata {
         // shortcut: Check the next two pages of recognised covers until other layouts have verified fixtures.
         let coverDOIs = dois(in: joiningDOILines(in: cover))
         let coverText = compact(cover).lowercased()
+        let acceptedManuscript = cover.range(
+            of: #"(?im)^\h*document version\h*:\s*(?:peer[ -]reviewed version|accepted manuscript)\b"#,
+            options: .regularExpression
+        ) != nil
         var article: PublishedArticle?
         for index in 1..<min(3, pdf.pageCount) {
             guard let page = pdf.page(at: index), let pageText = page.string else { continue }
             let journal = journalHeader(in: pageText)
             let lines = String(pageText.prefix(6000)).components(separatedBy: .newlines).prefix(40)
             guard let abstract = lines.firstIndex(where: { compact($0).lowercased().hasPrefix("abstract") }),
-                  let title = prominentTitle(page, journal: journal) else { continue }
+                  let title = prominentTitle(page, journal: journal, minimumSize: acceptedManuscript ? 11 : 13) else { continue }
             let cleanTitle = coverTitle(in: cover, matching: title)
             var values = dois(in: joiningDOILines(in: lines[..<abstract].joined(separator: "\n")))
             if values.isEmpty, cleanTitle != nil {
                 // Some articles print their DOI in the first-page footer below the abstract.
                 values = coverDOIs.intersection(dois(in: joiningDOILines(in: String(pageText.prefix(12_000)))))
+                if values.isEmpty, acceptedManuscript, coverDOIs.count == 1 { values = coverDOIs }
             }
             guard values.count == 1, let doi = values.first,
                   coverDOIs.contains(doi) || cleanTitle != nil || coverText.contains(title.lowercased()) else { return nil }
             if let article, article.doi != doi { return nil }
-            if article == nil { article = PublishedArticle(page: index, title: cleanTitle ?? title, doi: doi, journal: journal) }
+            if article == nil {
+                article = PublishedArticle(page: index, title: cleanTitle ?? title, doi: doi, journal: journal,
+                                           acceptedManuscript: acceptedManuscript)
+            }
         }
         return article
     }
@@ -277,13 +308,17 @@ enum ReferencePDFMetadata {
         if value.range(of: #"^[A-Z]{2,12}[_-][0-9]{5,}[0-9 ._-]*$"#, options: [.regularExpression, .caseInsensitive]) != nil { return false }
         return !value.lowercased().hasPrefix("arxiv:") && !value.lowercased().hasPrefix("arxiv ") && !value.lowercased().contains("arxiv.org/") && !value.isEmpty && value.count < 600 && !["untitled", "untitled reference", "unknown", "author", "title", "user"].contains(value.lowercased()) && !value.lowercased().hasPrefix("microsoft word") && !value.lowercased().hasSuffix(".pdf") && !value.lowercased().hasSuffix(".docx")
     }
-    private static func prominentTitle(_ page: PDFPage, journal: String?, minimumSize: CGFloat = 13) -> String? {
+    private static func prominentTitle(_ page: PDFPage, journal: String?, minimumSize: CGFloat = 13,
+                                       skipAcceptanceBanner: Bool = false) -> String? {
         guard let attributed = page.attributedString, attributed.length <= 200_000 else { return nil }
         let text = attributed.string as NSString
         var lines: [(text: String, size: CGFloat)] = []
         text.enumerateSubstrings(in: NSRange(location: 0, length: text.length), options: .byLines) { value, range, _, stop in
             guard lines.count < 70 else { stop.pointee = true; return }
             let value = compact(value ?? "")
+            if skipAcceptanceBanner && lines.isEmpty,
+               value.lowercased().hasPrefix("accepted for publication in ") ||
+               value.range(of: #"(?i)^on\s+\d{1,2}[/ .-][A-Z0-9]+[/ .-]\d{4}$"#, options: .regularExpression) != nil { return }
             if value.lowercased().hasPrefix("abstract") { stop.pointee = true; return }
             guard !value.isEmpty, !placeholderTitle(value, journal: journal),
                 !value.lowercased().contains("contents lists available"),

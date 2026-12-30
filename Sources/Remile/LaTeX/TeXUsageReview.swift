@@ -106,10 +106,29 @@ enum TeXUsageReview {
             guard !item.needsReview, item.range.location >= 0, item.range.length > 0, NSMaxRange(item.range) <= end else {
                 throw failure("An item changed. Review the current source again.")
             }
-            text.deleteCharacters(in: item.range)
+            if item.kind == .references { removeReference(in: text, at: item.range) }
+            else { text.deleteCharacters(in: item.range) }
             end = item.range.location
         }
         return text as String
+    }
+
+    private static func removeReference(in text: NSMutableString, at range: NSRange) {
+        func spacing(_ code: unichar) -> Bool { code == 32 || code == 9 || code == 10 || code == 13 }
+        var start = range.location, end = NSMaxRange(range)
+        while start > 0, spacing(text.character(at: start - 1)) { start -= 1 }
+        while end < text.length, spacing(text.character(at: end)) { end += 1 }
+        let before = text.substring(with: NSRange(location: start, length: range.location - start))
+        let after = text.substring(with: NSRange(location: NSMaxRange(range), length: end - NSMaxRange(range)))
+        let separator = before + after
+        let line = separator.first(where: \.isNewline).map(String.init)
+        let indentation = after.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).last ?? ""
+        let replacement: String
+        if end == text.length { replacement = start == 0 ? "" : (line ?? "") }
+        else if start == 0 { replacement = String(indentation) }
+        else if let line { replacement = line + line + indentation }
+        else { replacement = separator.isEmpty ? "" : " " }
+        text.replaceCharacters(in: NSRange(location: start, length: end - start), with: replacement)
     }
 
     private static func reviewReferences(_ build: TeXBuild, output: URL, aux: [Token], multipleMains: Bool) throws -> [Item] {

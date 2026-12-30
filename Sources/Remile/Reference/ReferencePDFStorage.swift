@@ -225,7 +225,7 @@ extension ReferenceRepository {
         }
     }
 
-    private func verifiedBytes(_ file: ReferenceAttachment) throws -> Data? {
+    func verifiedBytes(_ file: ReferenceAttachment) throws -> Data? {
         let url = attachmentURL(file)
         let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
         guard values.isRegularFile == true, values.isSymbolicLink != true, values.fileSize == file.bytes, file.bytes <= 200_000_000 else { return nil }

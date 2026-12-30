@@ -52,6 +52,9 @@ import PDFKit
         try await compile(project)
         XCTAssertTrue(project.outputCurrent, project.log)
         XCTAssertTrue(project.pdf?.string?.contains("Repaired preview") == true)
+        for _ in 0..<100 where FileManager.default.fileExists(atPath: confirmedBuild.pdf.path) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         XCTAssertFalse(FileManager.default.fileExists(atPath: confirmedBuild.pdf.path))
     }
 
@@ -98,32 +101,6 @@ import PDFKit
         XCTAssertEqual(try TeXFileSystem.folders(root), snapshot.folders)
     }
 
-    func testTabStripLightDarkAndNarrowCaptures() throws {
-        _ = NSApplication.shared
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        for file in ["main.tex", "method-with-a-long-file-name.tex", "references.bib"] {
-            try "\\documentclass{article}\n\\begin{document}Text\\end{document}".write(to: root.appendingPathComponent(file), atomically: true, encoding: .utf8)
-        }
-        let project = try TeXProject(root, historyEnabled: false)
-        project.selected = "references.bib"; project.selected = "method-with-a-long-file-name.tex"
-        for dark in [false, true] {
-            for width in [560.0, 1200.0] {
-                let host = NSHostingView(rootView: TeXFileTabs(project: project, showFiles: {}).environment(\.colorScheme, dark ? .dark : .light))
-                host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-                host.frame = NSRect(x: 0, y: 0, width: width, height: 39)
-                host.layoutSubtreeIfNeeded()
-                let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-                host.cacheDisplay(in: host.bounds, to: bitmap)
-                if let directory = ProcessInfo.processInfo.environment["REMILE_SOURCE_TAB_CAPTURE"] {
-                    let name = "source-tabs-\(dark ? "dark" : "light")-\(Int(width)).png"
-                    try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: directory).appendingPathComponent(name))
-                }
-            }
-        }
-    }
-
     func testNativeFileTooltipsFollowWorkspaceVisibility() async throws {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
@@ -136,10 +113,7 @@ import PDFKit
         let frame = NSRect(x: 0, y: 0, width: 650, height: 350)
         let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
         func workspace(_ active: Bool) -> some View {
-            VStack {
-                TeXFileTabs(project: project, showFiles: {})
-                TeXFileTree(project: project)
-            }
+            TeXFileTree(project: project)
             .opacity(active ? 1 : 0)
             .allowsHitTesting(active)
             .environment(\.workspaceForeground, active)
@@ -152,22 +126,18 @@ import PDFKit
         func find<NativeView: NSView>(_ type: NativeView.Type, in view: NSView) -> NativeView? {
             (view as? NativeView) ?? view.subviews.lazy.compactMap { find(type, in: $0) }.first
         }
-        let tab = try XCTUnwrap(find(TeXFileTabButton.self, in: host))
         let outline = try XCTUnwrap(find(NSOutlineView.self, in: host))
         let cell = try XCTUnwrap(outline.view(atColumn: 0, row: 0, makeIfNecessary: true))
-        let tabTooltip = try XCTUnwrap(tab.toolTip)
         let fileTooltip = try XCTUnwrap(cell.toolTip)
 
         for active in [false, true] {
             host.rootView = workspace(active)
             for _ in 0..<20 {
                 host.layoutSubtreeIfNeeded()
-                if tab.toolTip == (active ? tabTooltip : nil), cell.toolTip == (active ? fileTooltip : nil) { break }
+                if cell.toolTip == (active ? fileTooltip : nil) { break }
                 try await Task.sleep(for: .milliseconds(10))
             }
-            XCTAssertEqual(tab.toolTip, active ? tabTooltip : nil)
             XCTAssertEqual(cell.toolTip, active ? fileTooltip : nil)
-            XCTAssertTrue(find(TeXFileTabButton.self, in: host) === tab)
             XCTAssertTrue(outline.view(atColumn: 0, row: 0, makeIfNecessary: false) === cell)
         }
     }
@@ -250,7 +220,7 @@ import PDFKit
         XCTAssertEqual(project.treeFolders, ["Artwork"])
         let renamedRow = try XCTUnwrap(row("Artwork/after.svg"))
         outline.selectRowIndexes(IndexSet(integer: renamedRow), byExtendingSelection: false)
-        XCTAssertEqual(project.openFiles, ["main.tex"], "Selecting alone must not open another tab.")
+        XCTAssertEqual(project.openFiles, ["main.tex"], "Selecting a row alone must not open another file.")
         let coordinator = try XCTUnwrap(outline.delegate as? TeXFileTree.Coordinator)
         coordinator.activateSelection()
         XCTAssertEqual(project.selected, "Artwork/after.svg")
@@ -352,6 +322,22 @@ import PDFKit
         editor.update("\\section{Other}", size: 15, serif: false, document: "other.tex")
         XCTAssertNil(editor.caretLine(in: "main.tex"))
         XCTAssertEqual(editor.caretLine(in: "other.tex"), 0)
+    }
+
+    @MainActor func testTeXFileSwitchRestoresEachCaret() throws {
+        let editor = MarkdownEditorController()
+        editor.texTheme = .remile
+        let scroll = editor.makeView()
+        let view = try XCTUnwrap(scroll.documentView as? NSTextView)
+        editor.update("First source", size: 15, serif: false, document: "first.tex")
+        view.setSelectedRange(NSRange(location: 5, length: 0))
+        editor.update("Second source", size: 15, serif: false, document: "second.tex")
+        XCTAssertEqual(view.selectedRange().location, 0)
+        view.setSelectedRange(NSRange(location: 8, length: 0))
+        editor.update("First source", size: 15, serif: false, document: "first.tex")
+        XCTAssertEqual(view.selectedRange().location, 5)
+        editor.update("Second source", size: 15, serif: false, document: "second.tex")
+        XCTAssertEqual(view.selectedRange().location, 8)
     }
 
     func testOutlineSelectionAndFileContextMenu() throws {
@@ -521,7 +507,7 @@ import PDFKit
         XCTAssertEqual(TeXFileTree.Coordinator.fileSymbol(for: "PDF"), "doc.richtext")
     }
 
-    func testCLIFileEditsKeepTabsAndActiveSelection() async throws {
+    func testCLIFileEditsKeepFileHistoryAndActiveSelection() async throws {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
         let source = root.appendingPathComponent("project")
@@ -589,7 +575,9 @@ import PDFKit
         let commands = try XCTUnwrap(overview["commands"] as? [String])
         XCTAssertEqual(Set(commands.compactMap { $0.split(separator: " ").first.map(String.init) }), EditorCLIArguments.commands)
         let help = try await cli(["reference", "detach", "--help", "--json"])
-        XCTAssertEqual(help["commands"] as? [String], ["reference detach"])
+        XCTAssertEqual(help["commands"] as? [String], [
+            "reference detach --id UUID --expected-revision UUID --attachment UUID"
+        ])
         XCTAssertEqual(help["options"] as? [String], ["--attachment", "--expected-revision", "--id", "--json"])
 
         let denied = try await call(.init(operation: "open", file: source.path))
@@ -763,37 +751,26 @@ import PDFKit
         }
     }
 
-    func testSelectReorderAndCloseKeepUnsavedBuffers() throws {
+    func testSelectingFilesKeepsEachUnsavedBufferAndSavesBoth() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        for file in ["main.tex", "one.tex", "two.tex"] {
-            try "\\documentclass{article}\n\\begin{document}Text\\end{document}".write(to: root.appendingPathComponent(file), atomically: true, encoding: .utf8)
+        for file in ["main.tex", "section.tex"] {
+            try "\\documentclass{article}\n\\begin{document}Original\\end{document}".write(to: root.appendingPathComponent(file), atomically: true, encoding: .utf8)
         }
         let project = try TeXProject(root, historyEnabled: false)
-        XCTAssertEqual(project.openFiles, [project.main])
-        project.selected = "one.tex"; project.selected = "two.tex"; project.selected = "one.tex"
-        XCTAssertEqual(project.openFiles, ["main.tex", "one.tex", "two.tex"])
-        project.cycleFileTab(forward: false)
-        XCTAssertEqual(project.selected, "main.tex")
-        project.cycleFileTab(forward: false)
-        XCTAssertEqual(project.selected, "two.tex")
-        project.cycleFileTab(forward: true)
-        XCTAssertEqual(project.selected, "main.tex")
-        project.updateBuffer("one.tex", to: "Unsaved writing")
-        project.moveFileTab("two.tex", to: "main.tex", after: false)
-        XCTAssertEqual(project.openFiles, ["two.tex", "main.tex", "one.tex"])
-        XCTAssertEqual(project.selected, "two.tex")
-        project.closeFileTab("one.tex")
-        XCTAssertEqual(project.buffers["one.tex"], "Unsaved writing")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("one.tex").path))
-        XCTAssertTrue(project.closeSelectedFileTab())
-        XCTAssertEqual(project.selected, "main.tex")
-        project.closeFileTab("main.tex")
-        XCTAssertFalse(project.closeSelectedFileTab())
-        XCTAssertEqual(project.openFiles, ["main.tex"])
-        project.selected = "one.tex"
-        XCTAssertEqual(project.buffers["one.tex"], "Unsaved writing")
-        XCTAssertEqual(project.openFiles, ["main.tex", "one.tex"])
+        defer { project.stop() }
+        project.selected = "main.tex"
+        project.source.wrappedValue = "Main edit"
+        project.selected = "section.tex"
+        project.source.wrappedValue = "Section edit"
+        project.selected = "main.tex"
+        XCTAssertEqual(project.source.wrappedValue, "Main edit")
+        XCTAssertEqual(project.buffers["section.tex"], "Section edit")
+        XCTAssertTrue(project.save())
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("main.tex"), encoding: .utf8), "Main edit")
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("section.tex"), encoding: .utf8), "Section edit")
     }
+
+
 }

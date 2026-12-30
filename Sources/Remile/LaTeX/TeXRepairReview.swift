@@ -89,7 +89,7 @@ struct TeXRepairReview: View {
                     if state.error != nil { Button("View build log") { openLog(); close() } }
                 }
             }
-        }.padding(18).frame(width: 460).background(RemileStyle.background)
+        }.padding(18).remileDialogSize(.form).background(RemileStyle.background)
             .remileSheet(isPresented: $state.settings) { ChatGPTSettings() }
             .onDisappear { state.task?.cancel() }
     }
@@ -153,12 +153,20 @@ struct TeXRepairReview: View {
         state.task = Task {
             defer { state.busy = false }
             do {
-                let response: String
-                if provider == .gemma { response = try await gemma.respond(payload) }
-                else { response = try await connection.respond(payload, instructions: AssistantPrompts.latexRepair) }
-                try Task.checkCancellation()
-                guard !needsRecompile, project.buffers == state.buffers, project.log == state.log, project.main == state.main else { throw ChatGPTIdentity.Failure("Recompile to check the current source.") }
-                let reply = try? ChatGPTEdit.parseRepair(response, source: source)
+                @MainActor func checkSource() throws {
+                    guard !needsRecompile, project.buffers == state.buffers, project.log == state.log, project.main == state.main else {
+                        throw ChatGPTIdentity.Failure("Recompile to check the current source.")
+                    }
+                }
+                let reply: (edit: ChatGPTEdit?, nextStep: String?)?
+                if provider == .gemma {
+                    reply = try await gemma.suggest(payload, source: source, checkSource: checkSource)
+                } else {
+                    let response = try await connection.respond(payload, instructions: AssistantPrompts.latexRepair)
+                    try Task.checkCancellation()
+                    try checkSource()
+                    reply = try? ChatGPTEdit.parseRepair(response, source: source)
+                }
                 guard let edit = reply?.edit else {
                     state.explanation = reply?.nextStep ?? "Check the first error in the build log."
                     return

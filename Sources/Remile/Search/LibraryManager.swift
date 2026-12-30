@@ -32,23 +32,23 @@ struct LibraryManager: View {
     }
 
     var body: some View {
-        let maxWidth = max(1, availableSize.width - 32)
-        let maxHeight = max(1, availableSize.height - 32)
+        let width = RemileDialogSize.management.width(in: availableSize.width)
+        let height = RemileDialogSize.management.height(480, in: availableSize.height)
         Group {
             if let scope = statusScope {
                 LibraryIndexStatus(model: model, folder: scope.folder, close: { statusScope = nil }) { url in
                     statusScope = nil
                     model.libraryPresented = false
                     open(url)
-                }.frame(width: min(640, maxWidth), height: min(480, maxHeight))
+                }.frame(width: width, height: height)
             } else {
-                libraryDialog(width: min(500, maxWidth), height: maxHeight)
+                libraryDialog(width: width, height: height)
                 .task { doneFocused = true }
             }
         }
         .background(theme.canvas)
         .foregroundStyle(theme.ink).tint(theme.accent)
-        .font(RemileType.control).buttonStyle(RemileActionStyle())
+        .font(theme.controlFont).buttonStyle(RemileActionStyle())
         .remileNotice("Unable to update Library", message: $model.error, when: statusScope == nil)
     }
 
@@ -79,7 +79,7 @@ struct LibraryManager: View {
         VStack(alignment: .leading, spacing: 16) {
             if folders.isEmpty {
                 VStack(spacing: RemileControl.rowSpacing) {
-                    RemileEmptyState("No folders yet", systemImage: "folder")
+                    RemileEmptyState("No folders yet")
                     addFolder
                 }
                 .frame(maxWidth: .infinity)
@@ -148,22 +148,17 @@ struct LibraryManager: View {
                 if folder.id != folders.last?.id { WorkspaceRule() }
             }
         }
-        return Group {
-            if !scrolls || folders.count <= 4 {
-                rows
-            } else {
-                ScrollView {
-                    rows.padding(.trailing, 18)
-                }.frame(maxHeight: 252)
-            }
-        }
-        .padding(.horizontal, RemileControl.rowSpacing)
-        .background(theme.field, in: RoundedRectangle(cornerRadius: theme.cardRadius))
-        .popFrame(theme == .pop, radius: theme.cardRadius)
-        .overlay {
-            if theme == .retro {
-                RoundedRectangle(cornerRadius: theme.cardRadius)
-                    .strokeBorder(theme.ink.opacity(0.23)).allowsHitTesting(false)
+        return VStack(alignment: .leading, spacing: RemileControl.spacing) {
+            Text("Indexed folders").font(RemileType.caption.weight(.medium))
+                .foregroundStyle(theme.secondaryInk).accessibilityAddTraits(.isHeader)
+            Group {
+                if !scrolls || folders.count <= 4 {
+                    rows
+                } else {
+                    ScrollView {
+                        rows.padding(.trailing, 8)
+                    }.frame(maxHeight: 252)
+                }
             }
         }
     }
@@ -171,7 +166,6 @@ struct LibraryManager: View {
     private func folderRow(_ folder: LibraryFolder, showLocation: Bool) -> some View {
         let actions = folderActions(folder)
         return HStack(spacing: RemileControl.rowSpacing) {
-            SymbolIcon(systemName: "folder").foregroundStyle(RemileStyle.accent).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(folder.name).font(RemileType.section).lineLimit(1).truncationMode(.middle)
                 if showLocation {
@@ -190,6 +184,9 @@ struct LibraryManager: View {
                 .font(RemileType.caption).foregroundStyle(theme.secondaryInk)
                 .accessibilityLabel("Removing " + folder.name + " from Library")
             } else {
+                Button("Search") { searchFolder(folder) }
+                    .buttonStyle(RemileActionStyle(emphasis: .quiet))
+                    .accessibilityLabel("Search " + folder.name)
                 actionMenu("Actions for " + folder.name, commands: actions)
             }
         }
@@ -207,11 +204,7 @@ struct LibraryManager: View {
     private func folderActions(_ folder: LibraryFolder) -> [RemileMenuCommand] {
         guard model.removingFolder?.id != folder.id else { return [] }
         return [
-            .init(title: "Search This Folder") {
-                var filter = model.searchFilter
-                filter.folderID = folder.id
-                if model.applySearchFilter(filter) { model.libraryPresented = false }
-            },
+            .init(title: "Search This Folder") { searchFolder(folder) },
             .init(title: "Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder.path)]) },
             .init(title: "Update Index", enabled: !model.updatingLibrary, startsGroup: true) { model.refresh(folderID: folder.id) },
             .init(title: "Update Index with OCR…", enabled: !model.updatingLibrary) { ocrScope = .folder(folder) },
@@ -219,6 +212,12 @@ struct LibraryManager: View {
             .init(title: "Index Status") { statusScope = StatusScope(folder: folder) },
             .init(title: "Remove from Library", enabled: !model.updatingLibrary, startsGroup: true, role: .destructive) { model.removeFolder(folder) }
         ]
+    }
+
+    private func searchFolder(_ folder: LibraryFolder) {
+        var filter = model.searchFilter
+        filter.folderID = folder.id
+        if model.applySearchFilter(filter) { model.libraryPresented = false }
     }
 
     private func ocrConfirmation(_ scope: OCRScope) -> some View {
@@ -325,26 +324,25 @@ private struct LibraryIndexStatus: View {
                     Text(coverageSummary).font(RemileType.caption).foregroundStyle(.secondary)
                 }
             }
-            HStack(spacing: 12) {
-                RemileMenuPicker(title: "Show", value: coverage.rawValue, selection: $coverage,
-                                 options: LibraryCoverage.allCases, label: \.rawValue).fixedSize()
-                WorkspaceQueryField(hasQuery: !fileName.isEmpty, isFocused: queryFocused, clear: {
-                    fileName = ""
-                    queryFocused = true
-                }) {
-                    TextField("Filter by file name", text: $fileName).focused($queryFocused)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    coveragePicker
+                    statusQuery
+                }
+                VStack(alignment: .leading, spacing: RemileControl.spacing) {
+                    coveragePicker
+                    statusQuery
                 }
             }
             .onChange(of: coverage) { offset = 0 }
             .onChange(of: fileName) { offset = 0 }
 
             if loadedRequest != request {
-                RemileProgress().frame(maxWidth: .infinity, maxHeight: .infinity)
+                RemileProgress("Loading files…", layout: .stacked).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let loadError {
                 Text(loadError).foregroundStyle(RemileStyle.warning).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if documents.isEmpty {
-                RemileEmptyState(request.fileName.isEmpty && coverage == .attention ? "No coverage issues" : "No matching files",
-                                 systemImage: "magnifyingglass").frame(maxWidth: .infinity, maxHeight: .infinity)
+                RemileEmptyState(request.fileName.isEmpty && coverage == .attention ? "No coverage issues" : "No matching files").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(documents, rowContent: documentRow).listStyle(.plain).scrollContentBackground(.hidden)
             }
@@ -360,15 +358,31 @@ private struct LibraryIndexStatus: View {
             .task(id: request) { await load(request) }
     }
 
+    private var coveragePicker: some View {
+        RemileMenuPicker(title: "Show", value: coverage.rawValue, selection: $coverage,
+                         options: LibraryCoverage.allCases, label: \.rawValue).fixedSize()
+    }
+
+    private var statusQuery: some View {
+        WorkspaceQueryField(hasQuery: !fileName.isEmpty, isFocused: queryFocused, clear: {
+            fileName = ""
+            queryFocused = true
+        }) {
+            TextField("Filter by file name", text: $fileName).focused($queryFocused)
+        }
+    }
+
     private func documentRow(_ document: LibraryIndexedDocument) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text(document.name).lineLimit(1).truncationMode(.middle)
-                Spacer()
+            Text(document.name).lineLimit(1).truncationMode(.middle)
+            HStack(spacing: RemileControl.spacing) {
                 Text(document.status).font(RemileType.caption)
                     .foregroundStyle(document.failed || document.emptyPages > 0 ? RemileStyle.warning : RemileStyle.ink.opacity(0.65))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: RemileControl.spacing)
                 if document.emptyPages > 0 && !document.failed {
                     Button("Open for OCR") { open(URL(fileURLWithPath: document.path)) }
+                        .buttonStyle(RemileActionStyle(emphasis: .quiet))
                         .accessibilityLabel("Open \(document.name) for Scan & OCR")
                 }
             }
@@ -380,18 +394,37 @@ private struct LibraryIndexStatus: View {
     }
 
     private var footer: some View {
-        HStack(spacing: 12) {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                indexAction
+                Spacer(minLength: 12)
+                pagination
+            }.fixedSize(horizontal: true, vertical: false)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: RemileControl.spacing) {
+                indexAction
+                pagination
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder private var indexAction: some View {
+        HStack(spacing: RemileControl.spacing) {
             if model.indexing {
                 Button("Stop", action: model.cancelIndexing)
                 if let progress = model.progress {
                     Text(progress.total > 0 && !progress.preparingSearch ? "\(progress.completed) of \(progress.total)" : progress.name)
-                        .font(RemileType.caption).foregroundStyle(.secondary)
+                        .font(RemileType.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             } else if hasFailures {
                 Button("Retry failed files") { model.refresh(folderID: folder?.id, retryFailures: true) }
                     .disabled(model.updatingLibrary)
             }
-            Spacer()
+        }
+    }
+
+    @ViewBuilder private var pagination: some View {
+        HStack(spacing: 12) {
             if offset > 0 || hasMore {
                 Button("Previous") { offset = max(0, offset - Self.pageSize) }.disabled(offset == 0)
                 Text("Page \(offset / Self.pageSize + 1)").font(RemileType.caption).monospacedDigit()

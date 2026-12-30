@@ -174,7 +174,7 @@ final class HomeModel: ObservableObject {
     let overleaf: OverleafLibrary
     @Published var texProject: TeXProject?
     private(set) lazy var assistant = DocumentAssistant(historyKey: "search")
-    enum Page { case home, search, reference, shelter, extensions }
+    enum Page { case home, search, surf, reference, shelter, extensions }
     @Published var focusedExtension: ExtensionCommands.Extension?
     @Published var writer: WriterModel?
     let references = ReferenceModel()
@@ -244,6 +244,15 @@ final class HomeModel: ObservableObject {
     private let searchBoost = SearchBoost()
     @Published var exploring = false
     @Published var showingEvidence = false
+    enum EvidenceStage: Equatable {
+        case connecting
+        case planning
+        case finding
+        case checking(checked: Int, total: Int)
+    }
+    @Published private(set) var evidenceStage: EvidenceStage?
+    @Published private(set) var evidenceProvider = "ChatGPT"
+    @Published private(set) var resultEvidenceProvider = "ChatGPT"
     @Published private(set) var evidenceProgress: String?
     @Published private(set) var evidenceFailure: String?
     private(set) var evidenceStartedAt = Date()
@@ -527,12 +536,15 @@ final class HomeModel: ObservableObject {
         searching = false
         boosting = false
         exploring = true
+        evidenceProvider = submission.copilotEvidence ? "GitHub Copilot" : "ChatGPT"
+        evidenceStage = submission.copilotEvidence && suppliedEngine == nil ? .connecting : .planning
         evidenceProgress = submission.copilotEvidence ? "Connecting to GitHub Copilot…" : "Finding relevant passages…"
         searchTask = Task {
             var copilot: CopilotEvidence?
             defer {
                 copilot?.stop()
                 if generation == searchGeneration {
+                    evidenceStage = nil
                     exploring = false
                     searchTask = nil
                 }
@@ -552,6 +564,9 @@ final class HomeModel: ObservableObject {
                     let client = try CopilotEvidence()
                     copilot = client
                     scope = try await client.accountScope()
+                    try Task.checkCancellation()
+                    guard generation == searchGeneration, submission == currentSearch else { return }
+                    evidenceStage = .planning
                     evidenceProgress = "Finding relevant passages…"
                     engine = AssistantEngine(status: { (true, "GitHub Copilot") }) { input, instructions, _ in
                         guard self.currentSearch == submission else { throw CancellationError() }
@@ -565,13 +580,18 @@ final class HomeModel: ObservableObject {
                     }
                 }
                 let batch = try await SearchEvidence.find(submission.query, index: index, filter: submission.filter,
-                                                          engine: engine, cacheScope: scope) { checked, total in
+                                                          engine: engine, cacheScope: scope, finding: {
                     guard generation == self.searchGeneration, submission == self.currentSearch else { return }
+                    self.evidenceStage = .finding
+                }) { checked, total in
+                    guard generation == self.searchGeneration, submission == self.currentSearch else { return }
+                    self.evidenceStage = .checking(checked: checked, total: total)
                     self.evidenceProgress = "Checking passages · \(checked) of \(total)"
                 }
                 try Task.checkCancellation()
                 guard generation == searchGeneration, submission == currentSearch else { return }
                 previousSearch = submission
+                resultEvidenceProvider = submission.copilotEvidence ? "GitHub Copilot" : "ChatGPT"
                 searchStartedAt = evidenceStartedAt
                 searchDuration = ProcessInfo.processInfo.systemUptime - started
                 queryError = nil
@@ -599,6 +619,7 @@ final class HomeModel: ObservableObject {
     }
     func cancelExploration() {
         if exploring { evidenceProgress = nil }
+        evidenceStage = nil
         searchTask?.cancel()
         searchTask = nil
         searchGeneration = UUID()
@@ -874,19 +895,17 @@ final class HomeModel: ObservableObject {
         if let supplied { inputs = supplied }
         else {
             let panel = NSOpenPanel()
-            panel.title = operation == .images ? "Choose images in page order" : "Choose documents to combine"
-            panel.allowedContentTypes = operation == .images ? [.image] : [.pdf]
+            panel.title = "Choose images in page order"
+            panel.allowedContentTypes = [.image]
             panel.allowsMultipleSelection = true
             guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
             inputs = panel.urls.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
         }
-        let confirmation = NSAlert()
-        confirmation.messageText = operation == .images ? "Create a document from these images?" : "Combine these documents?"
-        confirmation.informativeText = "Page order:\n" + inputs.map(\.lastPathComponent).joined(separator: "\n") + (operation == .combine ? "\n\nPage annotations are copied. Document bookmarks and internal links may change. Signed, encrypted, form and threaded-comment documents are not supported." : "")
-        confirmation.addButton(withTitle: "Continue"); confirmation.addButton(withTitle: "Cancel")
-        guard confirmation.runModal() == .alertFirstButtonReturn else { return }
+        let order = inputs.map(\.lastPathComponent).joined(separator: "\n")
+        guard RemilePrompt.confirm("Create a document from these images?", action: "Continue",
+                                   message: "Page order:\n" + order) else { return }
         let save = NSSavePanel()
-        save.allowedContentTypes = [.pdf]; save.nameFieldStringValue = operation == .images ? "Images.pdf" : "Combined.pdf"
+        save.allowedContentTypes = [.pdf]; save.nameFieldStringValue = "Images.pdf"
         guard save.runModal() == .OK, let destination = save.url else { return }
         guard !inputs.contains(where: { $0.resolvingSymlinksInPath() == destination.resolvingSymlinksInPath() }) else {
             error = "Choose a new filename to keep the original documents."; return
