@@ -33,36 +33,42 @@ final class ExtensionPanelTests: XCTestCase {
         let references = ReferenceModel(repository: ReferenceRepository(root: root))
         let sizes = [CGSize(width: 560, height: 500), CGSize(width: 1000, height: 660)]
 
-        for size in sizes {
-            let loading = try await capture(
-                ExtensionsWorkspace(references: references, showReference: {}, initialPanel: .remarkable, cloud: cloud),
-                defaults: defaults, size: size, name: "remarkable-loading-\(Int(size.width))")
-            let indicator = try progressInk(in: loading, size: size)
-            let hasSidebar = RemileDialogSize.splitBrowser.width(in: size.width) >= RemileDialogSize.splitBrowser.rawValue
-            let detailCentre = hasSidebar ? (size.width + 200 + 2 * RemileControl.rowSpacing + 1) / 2 : size.width / 2
-            XCTAssertEqual(indicator.midX, detailCentre, accuracy: 6, "Centre the spinner in the detail pane")
-            XCTAssertGreaterThan(indicator.midY, size.height * 0.38, "Keep loading away from the top of the pane")
-            XCTAssertLessThan(indicator.midY, size.height * 0.60, "Keep loading near the centre of the pane")
+        for theme in WorkspaceVisualTheme.allCases {
+            for dark in [false, true] {
+                let appearance = try XCTUnwrap(NSAppearance(named: dark ? .darkAqua : .aqua))
+                var resolvedAccent: NSColor?
+                appearance.performAsCurrentDrawingAppearance {
+                    resolvedAccent = NSColor(theme.accent).usingColorSpace(.sRGB)
+                }
+                let accent = try XCTUnwrap(resolvedAccent)
+                // Keep the Pop Dark capture names used by check_ui_regressions.sh.
+                let baseline = theme == .pop && dark
+                let prefix = baseline ? "" : theme.rawValue.lowercased() + (dark ? "-dark-" : "-light-")
+                for size in sizes {
+                    let name = prefix + String(Int(size.width))
+                    let loading = try await capture(
+                        ExtensionsWorkspace(references: references, showReference: {}, initialPanel: .remarkable, cloud: cloud),
+                        defaults: defaults, size: size, name: "remarkable-loading-\(name)", theme: theme, dark: dark)
+                    let hasSidebar = RemileDialogSize.splitBrowser.width(in: size.width) >= RemileDialogSize.splitBrowser.rawValue
+                    let detailCentre = hasSidebar ? (size.width + 200 + 2 * RemileControl.rowSpacing + 1) / 2 : size.width / 2
+                    let indicator = try progressInk(in: loading, size: size, centre: detailCentre, accent: accent)
+                    XCTAssertEqual(indicator.midX, detailCentre, accuracy: 6, "\(name) spinner centre")
+                    XCTAssertGreaterThan(indicator.midY, size.height * 0.38, "\(name) spinner above detail")
+                    XCTAssertLessThan(indicator.midY, size.height * 0.60, "\(name) spinner below detail")
 
-            _ = try await capture(
-                ExtensionsWorkspace(references: references, showReference: {}, initialPanel: .zotero, zotero: zotero),
-                defaults: defaults, size: size, name: "zotero-connection-\(Int(size.width))")
-        }
-        for (theme, dark) in [(WorkspaceVisualTheme.pop, false), (.retro, false), (.retro, true)] {
-            let size = sizes[0]
-            let appearance = theme.rawValue.lowercased() + (dark ? "-dark" : "-light")
-            _ = try await capture(
-                ExtensionsWorkspace(references: references, showReference: {}, initialPanel: .remarkable, cloud: cloud),
-                defaults: defaults, size: size, name: "remarkable-loading-\(appearance)-560", theme: theme, dark: dark)
-            _ = try await capture(
-                ExtensionsWorkspace(references: references, showReference: {}, initialPanel: .zotero, zotero: zotero),
-                defaults: defaults, size: size, name: "zotero-connection-\(appearance)-560", theme: theme, dark: dark)
+                    if baseline || !hasSidebar {
+                        _ = try await capture(
+                            ExtensionsWorkspace(references: references, showReference: {}, initialPanel: .zotero, zotero: zotero),
+                            defaults: defaults, size: size, name: "zotero-connection-\(name)", theme: theme, dark: dark)
+                    }
+                }
+            }
         }
     }
 
     @MainActor private func capture(_ workspace: ExtensionsWorkspace, defaults: UserDefaults, size: CGSize,
-                                    name: String, theme: WorkspaceVisualTheme = .pop,
-                                    dark: Bool = true) async throws -> NSBitmapImageRep {
+                                    name: String, theme: WorkspaceVisualTheme,
+                                    dark: Bool) async throws -> NSBitmapImageRep {
         _ = NSApplication.shared
         let frame = CGRect(origin: CGPoint(x: -3000, y: -3000), size: size)
         let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
@@ -92,20 +98,27 @@ final class ExtensionPanelTests: XCTestCase {
         return bitmap
     }
 
-    private func progressInk(in bitmap: NSBitmapImageRep, size: CGSize) throws -> CGRect {
+    private func progressInk(in bitmap: NSBitmapImageRep, size: CGSize, centre: CGFloat, accent: NSColor) throws -> CGRect {
         let scale = CGFloat(bitmap.pixelsWide) / size.width
-        let scan = CGRect(x: size.width * 0.45, y: size.height * 0.20,
-                          width: size.width * 0.42, height: size.height * 0.58)
+        // Leave a full icon slot beyond the tolerance so an off-centre mark still fails.
+        let margin = RemileControl.iconSlot + 6
+        let scan = CGRect(x: centre - margin, y: size.height * 0.38 - margin,
+                          width: margin * 2, height: size.height * 0.22 + margin * 2)
+        // A window capture includes display colour conversion and antialiasing.
+        // Sample the opaque part of the glyph, ignoring the neutral label and track.
+        let tolerance: CGFloat = 0.13
+        let red = accent.redComponent, green = accent.greenComponent, blue = accent.blueComponent
         var ink: CGRect?
         for y in Int(scan.minY * scale)..<Int(scan.maxY * scale) {
             for x in Int(scan.minX * scale)..<Int(scan.maxX * scale) {
                 guard let colour = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
-                      colour.blueComponent > 0.9, colour.greenComponent > 0.65,
-                      colour.blueComponent - colour.redComponent > 0.17 else { continue }
+                      abs(colour.redComponent - red) < tolerance,
+                      abs(colour.greenComponent - green) < tolerance,
+                      abs(colour.blueComponent - blue) < tolerance else { continue }
                 let point = CGRect(x: CGFloat(x) / scale, y: CGFloat(y) / scale, width: 1 / scale, height: 1 / scale)
                 ink = ink?.union(point) ?? point
             }
         }
-        return try XCTUnwrap(ink, "Expected the themed progress indicator in the connection detail pane")
+        return try XCTUnwrap(ink, "Expected a progress indicator near sRGB \(red), \(green), \(blue) in the connection detail pane")
     }
 }

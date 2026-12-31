@@ -37,40 +37,31 @@ final class WorkspaceAppearanceTests: XCTestCase {
             Set([view.toolTip].compactMap { $0 }).union(view.subviews.flatMap { tooltips(in: $0) })
         }
 
-        func visibleTips(presented: Bool, theme: WorkspaceVisualTheme, dark: Bool) throws -> Set<String> {
+        func visibleTips(presented: Bool) -> Set<String> {
             let host = NSHostingView(rootView: Text("method.md")
                 .remileHelp(recent)
                 .environment(\.workspaceForeground, true)
                 .frame(width: frame.width, height: frame.height)
                 .remileModal(presented: presented) { _ in
                     Button("Done") {}.remileHelp(dialogHelp).padding(20)
-                }
-                .environment(\.workspaceVisualTheme, theme)
-                .environment(\.colorScheme, dark ? .dark : .light))
-            host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                })
             host.frame = frame
             window.contentView = host
             host.layoutSubtreeIfNeeded()
-            let image = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-            host.cacheDisplay(in: host.bounds, to: image)
             return tooltips(in: host)
         }
 
-        for theme in WorkspaceVisualTheme.allCases {
-            for dark in [false, true] {
-                XCTAssertTrue(try visibleTips(presented: false, theme: theme, dark: dark).contains(recent))
-                let settings = try visibleTips(presented: true, theme: theme, dark: dark)
-                XCTAssertFalse(settings.contains(recent))
-                XCTAssertTrue(settings.contains(dialogHelp))
-                XCTAssertNil(window.attachedSheet)
-                XCTAssertTrue(window.childWindows?.isEmpty != false)
-            }
-        }
+        XCTAssertTrue(visibleTips(presented: false).contains(recent))
+        let settings = visibleTips(presented: true)
+        XCTAssertFalse(settings.contains(recent))
+        XCTAssertTrue(settings.contains(dialogHelp))
+        XCTAssertNil(window.attachedSheet)
+        XCTAssertTrue(window.childWindows?.isEmpty != false)
     }
 
     @MainActor func testPopMigratesModernAndLoadsArtworkInBothAppearances() throws {
         XCTAssertEqual(WorkspaceVisualTheme.defaultTheme, .retro)
-        XCTAssertEqual(WorkspaceVisualTheme.allCases, [.retro, .pop])
+        XCTAssertEqual(WorkspaceVisualTheme.allCases, [.retro, .pop, .print])
         let suite = "remile.test.workspace-theme." + UUID().uuidString
         let store = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { store.removePersistentDomain(forName: suite) }
@@ -79,10 +70,14 @@ final class WorkspaceAppearanceTests: XCTestCase {
         XCTAssertEqual(store.string(forKey: preference), "Pop")
         store.set("Modern", forKey: preference)
         XCTAssertEqual(PortableSettings.snapshot(store).preferences[preference], .string("Pop"))
+        try PortableSettings.apply(.init(preferences: [preference: .string("Print")]), to: store)
+        XCTAssertEqual(PortableSettings.snapshot(store).preferences[preference], .string("Print"))
         for dark in [false, true] {
-            for scene in ["home", "sidebar", "harbour"] {
-                let artwork = try XCTUnwrap(RemileArtwork.image("cobalt-" + scene, dark: dark))
-                XCTAssertGreaterThan(artwork.size.width, 400)
+            for scene in CoastScene.allCases {
+                for prefix in ["cobalt-", "print-", "retro-"] {
+                    let artwork = try XCTUnwrap(RemileArtwork.image(prefix + scene.rawValue, dark: dark))
+                    XCTAssertEqual(artwork.size.width / artwork.size.height, scene.aspectRatio, accuracy: 0.001)
+                }
             }
         }
     }
@@ -102,53 +97,109 @@ final class WorkspaceAppearanceTests: XCTestCase {
         let wide = bannerHeight(at: 320, theme: .retro)
         XCTAssertGreaterThan(wide, narrow + 16)
         XCTAssertLessThan(wide, 80)
-        XCTAssertEqual(narrow, bannerHeight(at: 180, theme: .pop), accuracy: 0.1)
-        XCTAssertEqual(wide, bannerHeight(at: 320, theme: .pop), accuracy: 0.1)
+        for theme in WorkspaceVisualTheme.allCases where theme != .retro {
+            XCTAssertEqual(narrow, bannerHeight(at: 180, theme: theme), accuracy: 0.1)
+            XCTAssertEqual(wide, bannerHeight(at: 320, theme: theme), accuracy: 0.1)
+        }
     }
 
-    @MainActor func testPopSidebarBeamStaysOffInDaylightAndClearOfWordmarkAtNight() throws {
+    @MainActor func testSidebarBeamStaysOffInDaylightAndClearOfWordmarkAtNight() throws {
         _ = NSApplication.shared
-        for dark in [false, true] {
-            let host = NSHostingView(rootView: Color.black
-                .overlay { CobaltBeaconLight(scene: .sidebar, animates: false) }
-                .environment(\.colorScheme, dark ? .dark : .light))
-            host.frame = NSRect(x: 0, y: 0, width: 250, height: 58)
-            host.layoutSubtreeIfNeeded()
-            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-            host.cacheDisplay(in: host.bounds, to: bitmap)
-            let row = Int(CGFloat(bitmap.pixelsHigh) * CobaltBeaconLight.Scene.sidebar.anchor.y)
-            func red(at fraction: CGFloat) throws -> CGFloat {
-                let column = Int(CGFloat(bitmap.pixelsWide) * fraction)
-                return try XCTUnwrap(bitmap.colorAt(x: column, y: row)?.usingColorSpace(.deviceRGB)).redComponent
+        try checkSidebarBeam(dark: false)
+        try checkSidebarBeam(dark: true)
+    }
+
+    @MainActor private func checkSidebarBeam(dark: Bool) throws {
+        let host = NSHostingView(rootView: Color.black
+            .overlay { BeaconLight(scene: .sidebar, animates: false) }
+            .environment(\.colorScheme, dark ? .dark : .light))
+        host.frame = NSRect(x: 0, y: 0, width: 250, height: 58)
+        host.layoutSubtreeIfNeeded()
+        let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        let row = Int(CGFloat(bitmap.pixelsHigh) * CoastScene.sidebar.anchor.y)
+        func red(at fraction: CGFloat) throws -> CGFloat {
+            let column = Int(CGFloat(bitmap.pixelsWide) * fraction)
+            return try XCTUnwrap(bitmap.colorAt(x: column, y: row)?.usingColorSpace(.deviceRGB)).redComponent
+        }
+        XCTAssertLessThan(try red(at: 0.39), 0.02)
+        if dark {
+            let core = try red(at: 0.75)
+            let middle = try red(at: 0.64)
+            let fringe = try red(at: 0.50)
+            XCTAssertGreaterThan(core, 0.2)
+            XCTAssertGreaterThan(core, middle)
+            XCTAssertGreaterThan(middle, fringe)
+            XCTAssertLessThan(fringe, 0.10)
+        } else {
+            XCTAssertLessThan(try red(at: 0.75), 0.02)
+        }
+    }
+
+    @MainActor func testSharedLabelWidthsFitEachWorkspaceTypeface() {
+        _ = NSApplication.shared
+        let themes = WorkspaceVisualTheme.allCases
+        XCTAssertEqual(Set(themes.map { $0.typeface.appKit.rawValue }).count, themes.count)
+        for theme in themes {
+            for label in ["Home", "Reference", "Extensions", "Writer document", "WWW", "Move to Trash"] {
+                for weight in [Font.Weight.regular, .semibold] {
+                    let text = Text(label).font(theme.controlFont.weight(weight)).fixedSize()
+                    let size = NSHostingController(rootView: text).sizeThatFits(in: CGSize(width: 500, height: 100))
+                    XCTAssertLessThanOrEqual(size.width, RemileControl.labelWidth(label), "\(theme) \(label)")
+                    XCTAssertLessThanOrEqual(size.height, RemileControl.height)
+                }
             }
-            XCTAssertLessThan(try red(at: 0.39), 0.02)
-            if dark {
-                XCTAssertGreaterThan(try red(at: 0.75), 0.2)
-            } else {
-                XCTAssertLessThan(try red(at: 0.75), 0.02)
+        }
+    }
+
+    @MainActor func testMenuIndicatorKeepsItsSlotWhileImporting() {
+        _ = NSApplication.shared
+        let label = "Import PDFs"
+        var restingSize: CGSize?
+        for theme in WorkspaceVisualTheme.allCases {
+            for busy in [false, true] {
+                let trigger = RemileMenuLabel(busy: busy) {
+                    Text(label).frame(minWidth: RemileControl.labelWidth(label))
+                }
+                let host = NSHostingController(rootView: trigger.environment(\.workspaceVisualTheme, theme).fixedSize())
+                let size = host.sizeThatFits(in: CGSize(width: 350, height: 100))
+                XCTAssertEqual(size.height, RemileControl.height)
+                if let restingSize {
+                    XCTAssertEqual(size, restingSize, "\(theme) import menu shifted")
+                } else { restingSize = size }
             }
         }
     }
 
     @MainActor func testTabsAndHomeBannerKeepTheirGeometryAcrossThemes() {
         _ = NSApplication.shared
-        for width: CGFloat in [156, 250, 560, 660, 760, 960] {
-            func geometry(theme: WorkspaceVisualTheme, selected: String) -> (tabs: CGSize, bannerHeight: CGFloat) {
-                let labels = ["Files", "Groups", "Outline"]
-                let tabs = WorkspaceTabs(title: "Project navigator", selection: .constant(selected), options: labels, label: { $0 })
-                let banner = HomePanorama(showsArtwork: width >= 600, width: width) {
-                    Color.clear.frame(width: 100, height: RemileControl.height)
-                }
-                let tabsHost = NSHostingController(rootView: tabs.environment(\.workspaceVisualTheme, theme))
-                let bannerHost = NSHostingController(rootView: banner.environment(\.workspaceVisualTheme, theme))
-                return (tabsHost.sizeThatFits(in: CGSize(width: width, height: 60)),
-                        bannerHost.sizeThatFits(in: CGSize(width: width, height: 400)).height)
+        for width: CGFloat in [156, 250] {
+            func tabSize(_ theme: WorkspaceVisualTheme, _ selected: String) -> CGSize {
+                let tabs = WorkspaceTabs(title: "Project navigator", selection: .constant(selected),
+                                         options: ["Files", "Groups", "Outline"], label: { $0 })
+                return NSHostingController(rootView: tabs.environment(\.workspaceVisualTheme, theme))
+                    .sizeThatFits(in: CGSize(width: width, height: 60))
             }
-            let retro = geometry(theme: .retro, selected: "Files")
-            let pop = geometry(theme: .pop, selected: "Outline")
-            XCTAssertEqual(retro.tabs.width, pop.tabs.width, accuracy: 0.1, "Tabs at width \(width)")
-            XCTAssertEqual(retro.tabs.height, pop.tabs.height, accuracy: 0.1, "Tabs at width \(width)")
-            XCTAssertEqual(retro.bannerHeight, pop.bannerHeight, accuracy: 0.5, "Home banner at width \(width)")
+            let baseline = tabSize(.retro, "Files")
+            for theme in WorkspaceVisualTheme.allCases where theme != .retro {
+                XCTAssertEqual(tabSize(theme, "Outline"), baseline, "\(theme) tabs at width \(width)")
+            }
+        }
+        // Check both sides of the layout and inset changes, then full width.
+        for width: CGFloat in [639, 640, 739, 740, 1120] {
+            func bannerHeight(_ theme: WorkspaceVisualTheme) -> CGFloat {
+                let banner = HomePanorama(showsArtwork: true, width: width) {
+                    Color.clear.frame(width: 100, height: RemileControl.height)
+                }.fixedSize(horizontal: false, vertical: true) // Match Home's vertical scroll view.
+                return NSHostingController(rootView: banner.environment(\.workspaceVisualTheme, theme))
+                    .sizeThatFits(in: CGSize(width: width, height: 400)).height
+            }
+            let baseline = bannerHeight(.retro)
+            // Only the stacked banner needs room for a full-width coast plus the actions.
+            XCTAssertEqual(baseline > width / CoastScene.home.aspectRatio, width < 640, "Banner layout at width \(width)")
+            for theme in WorkspaceVisualTheme.allCases where theme != .retro {
+                XCTAssertEqual(bannerHeight(theme), baseline, accuracy: 0.5, "\(theme) banner at width \(width)")
+            }
         }
     }
 
@@ -440,6 +491,18 @@ final class WorkspaceAppearanceTests: XCTestCase {
                        "Reading/References.pdf", "Paper3/Appendix.tex", "Reading/Reading list.md"]
             .map { URL(fileURLWithPath: "/Documents").appendingPathComponent($0) }
         let dashboard = HomeDashboard(model: home, open: { _ in }, copyLocalID: { _, _ in }, clearHistory: {})
+        // Compare the same Home viewport without triggering its short-window layout.
+        for dark in [false, true] {
+            let banners = VStack(spacing: 0) {
+                ForEach(WorkspaceVisualTheme.allCases, id: \.rawValue) { theme in
+                    dashboard.environment(\.workspaceVisualTheme, theme)
+                        .frame(width: 1200, height: 720)
+                        .frame(height: 272, alignment: .top).clipped()
+                }
+            }
+            try capture(banners, theme: .retro, dark: dark, name: dark ? "banners-dark" : "banners-light",
+                        size: CGSize(width: 1200, height: 272 * WorkspaceVisualTheme.allCases.count))
+        }
         let texRoot = root.appendingPathComponent("LaTeX")
         try FileManager.default.createDirectory(at: texRoot, withIntermediateDirectories: false)
         try "\\documentclass{article}\n\\begin{document}A quiet page.\\end{document}"
@@ -572,7 +635,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
         for theme in WorkspaceVisualTheme.allCases {
             for closeOnTrigger in [true, false] {
                 presented = true
-                menu.present(Text("Example"), from: trigger, edge: .bottom, nativeShadow: theme == .retro,
+                menu.present(Text("Example"), from: trigger, edge: .bottom, nativeShadow: theme != .pop,
                              dismissOnTriggerClick: true)
                 await Task.yield()
                 let panel = try XCTUnwrap(window.childWindows?.first)

@@ -2,7 +2,7 @@ import SwiftUI
 
 extension OverleafPresence.Peer {
     func ink(_ theme: WorkspaceVisualTheme) -> NSColor {
-        let swatches = theme == .retro ? RemilePalette.retroPeople : RemilePalette.popPeople
+        let swatches = theme == .pop ? RemilePalette.popPeople : RemilePalette.retroPeople
         return RemileStyle.adaptiveNSColor(swatches[colour % swatches.count])
     }
 }
@@ -52,7 +52,7 @@ private struct PeerBadge: View {
     var body: some View {
         let colour = Color(nsColor: peer.ink(theme))
         return Text(verbatim: text)
-            .font(.system(size: 12, weight: .semibold, design: theme == .retro ? .monospaced : .default))
+            .font(.system(size: 12, weight: .semibold, design: theme != .pop ? .monospaced : .default))
             .foregroundStyle(colour).lineLimit(1).minimumScaleFactor(0.75)
             .frame(width: 24, height: 24)
             .background(colour.opacity(0.09), in: RoundedRectangle(cornerRadius: theme.controlRadius))

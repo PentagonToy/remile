@@ -121,7 +121,7 @@ struct AssistantPanel: View {
                 .remileHelp(assistant.question.isEmpty ? "Summarise document" : "Send message").accessibilityLabel("Send message")
         }
         .background(RemileStyle.sidebar, in: RoundedRectangle(cornerRadius: theme.controlRadius))
-        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).strokeBorder(composing ? RemileStyle.accent : RemileStyle.ink.opacity(theme == .retro ? 0.38 : 0.15)).allowsHitTesting(false))
+        .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).strokeBorder(composing ? RemileStyle.accent : RemileStyle.ink.opacity(theme != .pop ? 0.38 : 0.15)).allowsHitTesting(false))
         .padding(12)
     }
     private func conversation(_ turn: AssistantTurn) -> some View {

@@ -19,7 +19,7 @@ struct WriterLaTeXSheet: View {
                     .background(theme.field, in: RoundedRectangle(cornerRadius: theme.controlRadius))
                     .overlay {
                         RoundedRectangle(cornerRadius: theme.controlRadius)
-                            .strokeBorder(RemileStyle.ink.opacity(theme == .retro ? 0.32 : 0.15)).allowsHitTesting(false)
+                            .strokeBorder(RemileStyle.ink.opacity(theme != .pop ? 0.32 : 0.15)).allowsHitTesting(false)
                     }
             }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             RemileActionBar {

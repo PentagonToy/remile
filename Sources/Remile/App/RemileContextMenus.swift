@@ -153,7 +153,7 @@ final class RemileContextMenus {
             .modifier(RemileMenuSurface(theme: theme))
             .environment(\.workspaceVisualTheme, theme)
             .environment(\.colorScheme, dark ? .dark : .light)
-        panel.present(content, from: anchor, edge: .bottom, nativeShadow: theme == .retro, at: location)
+        panel.present(content, from: anchor, edge: .bottom, nativeShadow: theme != .pop, at: location)
     }
 
     private func close() {

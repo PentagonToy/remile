@@ -130,10 +130,9 @@ struct OverleafReviewPanel: View {
 
     private var reviewHeader: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 0) {
-                reviewTabs.fixedSize()
-                Spacer(minLength: RemileControl.spacing)
-                reviewActions(showStatus: true).fixedSize()
+            ViewThatFits(in: .horizontal) {
+                reviewTitleRow(compact: false)
+                reviewTitleRow(compact: true)
             }
             scopeSelector
             HStack(spacing: RemileControl.spacing) {
@@ -154,6 +153,14 @@ struct OverleafReviewPanel: View {
             .overlay(alignment: .bottom) { WorkspaceRule() }
     }
 
+    private func reviewTitleRow(compact: Bool) -> some View {
+        HStack(spacing: 0) {
+            reviewTabs.fixedSize()
+            Spacer(minLength: RemileControl.spacing / 2)
+            reviewActions(showStatus: true, hideOfflineRefresh: compact).fixedSize()
+        }
+    }
+
     private var reviewTabs: some View {
         WorkspaceTabs(title: "Review entries", selection: $state.tab, options: Section.allCases,
                       height: RemileControl.toolHit, label: \.rawValue)
@@ -169,14 +176,16 @@ struct OverleafReviewPanel: View {
         Text("Offline").font(RemileType.small).foregroundStyle(RemileStyle.secondaryInk)
     }
 
-    private func reviewActions(showStatus: Bool) -> some View {
+    private func reviewActions(showStatus: Bool, hideOfflineRefresh: Bool = false) -> some View {
         HStack(spacing: 0) {
             if showStatus && network.offline { offlineStatus }
-            Button { state.refreshID = UUID() } label: {
-                if refreshingSnapshot { RemileProgress().controlSize(.small) }
-                else { SymbolIcon(systemName: "arrow.clockwise", pointSize: 15) }
-            }.disabled(state.busy || state.applying || reply.sending || network.offline)
-                .remileHelp("Refresh review").accessibilityLabel(refreshingSnapshot ? "Refreshing review" : "Refresh review")
+            if !hideOfflineRefresh || !network.offline {
+                Button { state.refreshID = UUID() } label: {
+                    if refreshingSnapshot { RemileProgress().controlSize(.small) }
+                    else { SymbolIcon(systemName: "arrow.clockwise", pointSize: 15) }
+                }.disabled(state.busy || state.applying || reply.sending || network.offline)
+                    .remileHelp("Refresh review").accessibilityLabel(refreshingSnapshot ? "Refreshing review" : "Refresh review")
+            }
             let canExport = state.snapshot != nil && !state.busy && !state.applying
             RemileCommandMenu(title: "Review actions", iconOnly: true, commands: [
                 .init(title: "Open in Overleaf", enabled: !network.offline) {

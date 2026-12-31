@@ -9,7 +9,12 @@ enum RemileStyle {
     static let editorBar = Color.green
     static func divider(_ contrast: ColorSchemeContrast) -> Color { .white }
 }
-enum WorkspaceVisualTheme { case retro, pop; var field: Color { .black }; var controlRadius: CGFloat { self == .retro ? 2 : 6 } }
+enum WorkspaceVisualTheme: CaseIterable {
+    case retro, pop, print
+    var field: Color { .black }
+    var ink: Color { .white }
+    var controlRadius: CGFloat { self == .pop ? 4 : 2 }
+}
 private struct WorkspaceVisualThemeKey: EnvironmentKey { static let defaultValue = WorkspaceVisualTheme.pop }
 extension EnvironmentValues {
     var workspaceVisualTheme: WorkspaceVisualTheme {
@@ -164,7 +169,7 @@ Task { @MainActor in
     precondition(restored, "The same editor restores native hover when it returns to the foreground")
     print("Passed workspace switches release and restore AppKit hover without replacing the editor")
     window.orderOut(nil)
-    for theme in [WorkspaceVisualTheme.retro, .pop] {
+    for theme in WorkspaceVisualTheme.allCases {
         for overlay in [false, true] {
             checkSurfaceBoundary(in: window, side: .leading, overlay: overlay, theme: theme)
             checkSurfaceBoundary(in: window, side: .trailing, overlay: overlay, theme: theme)

@@ -393,17 +393,17 @@ enum EditorCompletion {
         button.title = ""
         let heading = CompletionRowLabel(labelWithString: title)
         heading.font = citationFont(13)
-        heading.textColor = NSColor(RemileStyle.ink)
+        heading.textColor = NSColor(visualTheme.ink)
         let metadata = CompletionRowLabel(labelWithString: citation.metadata)
         metadata.font = citationFont(11)
-        metadata.textColor = NSColor(RemileStyle.secondaryInk)
+        metadata.textColor = NSColor(visualTheme.secondaryInk)
         metadata.alignment = .right
         let labels = citation.metadata.isEmpty ? [heading] : [heading, metadata]
         var leading: CGFloat = 9
         if citation.appends {
             let icon = CompletionRowIcon()
             icon.image = SymbolIcon.nativeImage(systemName: "plus", description: nil, pointSize: RemileSymbol.detailSize)
-            icon.contentTintColor = NSColor(RemileStyle.accent)
+            icon.contentTintColor = NSColor(visualTheme.accent)
             icon.translatesAutoresizingMaskIntoConstraints = false
             icon.setAccessibilityElement(false)
             button.addSubview(icon)
@@ -472,7 +472,7 @@ enum EditorCompletion {
     }
 
     private func citationFont(_ size: CGFloat) -> NSFont {
-        visualTheme == .retro ? .monospacedSystemFont(ofSize: size, weight: .regular) : .systemFont(ofSize: size)
+        visualTheme != .pop ? .monospacedSystemFont(ofSize: size, weight: .regular) : .systemFont(ofSize: size)
     }
 
     private func addRule(to stack: NSStackView, width: CGFloat) {
@@ -502,7 +502,7 @@ enum EditorCompletion {
             button.contentTintColor = NSColor(visualTheme.ink)
             button.wantsLayer = true
             button.effectiveAppearance.performAsCurrentDrawingAppearance {
-                let selection = NSColor(RemileStyle.accent).withAlphaComponent(isCitation ? 0.26 : 0.18)
+                let selection = NSColor(visualTheme.accent).withAlphaComponent(isCitation ? 0.26 : 0.18)
                 button.layer?.backgroundColor = (number == index ? selection : .clear).cgColor
             }
             button.layer?.cornerRadius = isCitation ? 0 : max(0, visualTheme.controlRadius - 2)

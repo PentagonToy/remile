@@ -110,7 +110,7 @@ struct StorageUsageSection: View {
                             .monospacedDigit()
                     } label: {
                         HStack(spacing: RemileControl.spacing) {
-                            RoundedRectangle(cornerRadius: theme == .retro ? 0 : 2)
+                            RoundedRectangle(cornerRadius: theme == .pop ? 2 : 0)
                                 .fill(color(category)).frame(width: 9, height: 9).accessibilityHidden(true)
                             Text(category.rawValue)
                         }
@@ -153,7 +153,7 @@ struct StorageUsageSection: View {
 
     private func color(_ category: StorageUsage.Category) -> Color {
         switch category {
-        case .reference: theme == .retro ? theme.accent : RemileStyle.adaptive(RemilePalette.storageReference)
+        case .reference: theme == .pop ? RemileStyle.adaptive(RemilePalette.storageReference) : theme.accent
         case .overleaf: RemileStyle.success
         case .other: RemileStyle.adaptive(RemilePalette.storageMetadata)
         case .application: RemileStyle.adaptive(RemilePalette.storageApp)

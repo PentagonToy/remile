@@ -41,21 +41,22 @@ private struct RemileProgressStyle: ProgressViewStyle {
         let color = tint ?? theme.accent
         let indicatorSize: CGFloat = controlSize == .mini ? 14 : controlSize == .small ? 16 : RemileControl.iconSlot
         let railHeight: CGFloat = controlSize == .mini || controlSize == .small ? 8 : 10
+        let label = configuration.label?.frame(minHeight: RemileControl.iconSlot)
         switch layout {
         case .inline:
             HStack(spacing: RemileControl.spacing) {
                 RemileProgressGlyph(theme: theme, color: color, size: indicatorSize)
-                configuration.label?.frame(minHeight: RemileControl.iconSlot)
+                label
             }
         case .stacked:
             VStack(spacing: RemileControl.spacing) {
                 RemileProgressGlyph(theme: theme, color: color, size: indicatorSize)
-                configuration.label
+                label
             }
             .multilineTextAlignment(.center)
         case .rail:
             VStack(alignment: .leading, spacing: RemileControl.spacing) {
-                configuration.label
+                label
                 RemileProgressRail(theme: theme, color: color, fraction: configuration.fractionCompleted)
                     .frame(height: railHeight)
             }

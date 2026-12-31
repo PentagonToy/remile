@@ -793,6 +793,7 @@ struct TeXWorkspace: View {
 
 struct TeXCompileControl: View {
     private static let labelledActionWidth: CGFloat = 134
+    private static let labelWidth = RemileControl.labelWidth("Compiling")
     @ObservedObject var project: TeXProject
     let compact: Bool
     let recompile: RemileMenuCommand
@@ -817,7 +818,7 @@ struct TeXCompileControl: View {
         .background(theme.primaryFill, in: frame)
         .clipShape(frame)
         .overlay {
-            if theme == .retro { frame.strokeBorder(theme.ink.opacity(0.62)).allowsHitTesting(false) }
+            if theme != .pop { frame.strokeBorder(theme.ink.opacity(0.62)).allowsHitTesting(false) }
         }
         .popFrame(theme == .pop, radius: theme.controlRadius, depth: 3)
         .onChange(of: project.compiling) { _, compiling in if compiling { showsOptions = false } }
@@ -827,7 +828,7 @@ struct TeXCompileControl: View {
     private var primaryAction: some View {
         let title = project.compiling ? "Compiling PDF" : "Compile PDF"
         return Button(action: compile) {
-            HStack(spacing: 5) {
+            HStack(spacing: RemileControl.spacing) {
                 if project.compiling {
                     RemileProgress(tint: theme.primaryInk).controlSize(.small)
                         .frame(width: RemileControl.iconSlot, height: RemileControl.iconSlot)
@@ -836,9 +837,9 @@ struct TeXCompileControl: View {
                     SymbolIcon(systemName: "play.fill")
                 }
                 if !compact {
-                    Text(project.compiling ? "Compiling…" : "Compile")
+                    Text(project.compiling ? "Compiling" : "Compile")
                         .lineLimit(1)
-                        .offset(y: theme == .retro ? 0 : -0.5)
+                        .frame(width: Self.labelWidth)
                 }
             }
             .font(theme.controlFont.weight(theme == .pop ? .semibold : .regular))

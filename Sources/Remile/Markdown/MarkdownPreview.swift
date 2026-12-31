@@ -171,13 +171,26 @@ final class MarkdownPreviewModel: NSObject, ObservableObject, WKNavigationDelega
         """
     private static func json(_ value: String) -> String { String(data: try! JSONEncoder().encode(value), encoding: .utf8)! }
     private var themeCSS: String {
-        let pop = theme == .pop
         let canvas = theme.canvasPair.css(dark: dark)
         let ink = theme.inkPair.css(dark: dark)
-        let code = pop ? RemilePalette.popSurface.css(dark: dark) : dark ? "#2b3740" : "#e3dbcf"
-        let header = pop ? RemilePalette.popToolbar.css(dark: dark) : dark ? "#34424c" : "#e3dbcf"
-        let rule = pop ? RemilePalette.popEdge.css(dark: dark) : dark ? "#596b77" : "#c4bdb3"
-        let link = (pop ? RemilePalette.popCodeReference : RemilePalette.accent).css(dark: dark)
+        let (code, header, rule, link): (String, String, String, String)
+        switch theme {
+        case .retro:
+            code = dark ? "#2b3740" : "#e3dbcf"
+            header = dark ? "#34424c" : "#e3dbcf"
+            rule = dark ? "#596b77" : "#c4bdb3"
+            link = RemilePalette.accent.css(dark: dark)
+        case .pop:
+            code = RemilePalette.popSurface.css(dark: dark)
+            header = RemilePalette.popToolbar.css(dark: dark)
+            rule = RemilePalette.popEdge.css(dark: dark)
+            link = RemilePalette.popCodeReference.css(dark: dark)
+        case .print:
+            code = RemilePalette.printPane.css(dark: dark)
+            header = RemilePalette.printToolbar.css(dark: dark)
+            rule = RemilePalette.printSecondary.css(dark: dark)
+            link = RemilePalette.printAccent.css(dark: dark)
+        }
         let radius = Int(theme.controlRadius)
         return """
         \(RemileScrollbars.webStyle(dark: dark))

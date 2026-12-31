@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.2 — 31 December 2026
+
+### Workspace
+
+- Choose the new Print style alongside Retro and Pop. Each style has its own typography and matching coastal artwork in Home, the sidebar and Harbour, with Light and Dark appearances.
+- Keep navigation, menus and loading indicators aligned as styles change. Home adapts its artwork and actions to the available window width.
+
+### Write and review
+
+- Check a LaTeX submission against the original, review suggested changes and recheck a submission copy before export or application to the source.
+- Reuse local build files when possible and return to previous source locations with back and forward shortcuts.
+- See collaborators in Overleaf live sync. Use improved local maths and inline writing suggestions in Markdown and LaTeX.
+
+### Find and organise
+
+- Manage Surf library access and OpenAlex settings in Settings. Review PDF availability and collect papers in the tray.
+- Navigate and manage Reference, Shelter and Overleaf with clearer controls and consistent compact layouts.
+
 ## 0.1.1 — 30 December 2026
 
 ### Find and organise research

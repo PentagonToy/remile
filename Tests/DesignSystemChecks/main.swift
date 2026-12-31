@@ -87,8 +87,7 @@ struct ProgressSpecimen: View {
                     Button("Stop") {}.buttonStyle(RemileActionStyle(emphasis: .quiet))
                 }
                 RemileProgress(value: 18, total: 29)
-                Text("Preparing search")
-                RemileProgress(layout: .rail)
+                RemileProgress("Preparing search", layout: .rail)
             }
             PreferenceSection("Connections") {
                 HStack {
@@ -116,7 +115,12 @@ func controlHeights(theme: WorkspaceVisualTheme, dark: Bool) -> [String: CGFloat
         ("switch", AnyView(Toggle("Writing suggestions", isOn: .constant(true)).toggleStyle(RemileSwitchStyle()))),
         ("segmented control", AnyView(RemileSegmentedControl(title: "Page", selection: .constant(1), options: [1, 2], label: { String($0) }))),
         ("menu", AnyView(RemileCommandMenu(title: "Actions", commands: [.init(title: "Update Index with OCR…") {}]) { Text("Options") })),
+        ("busy menu", AnyView(RemileCommandMenu(title: "Actions", busy: true, commands: [.init(title: "Update Index with OCR…") {}]) { Text("Options") })),
         ("progress spinner", AnyView(RemileProgress("Connecting…").controlSize(.small))),
+        ("stacked spinner", AnyView(RemileProgress("Loading review…", layout: .stacked))),
+        ("labelled rail", AnyView(RemileProgress("Preparing search", layout: .rail))),
+        ("labelled progress", AnyView(RemileProgress("Updating index", value: 18, total: 29))),
+        ("progress section", AnyView(ProgressSpecimen())),
         ("progress rail", AnyView(RemileProgress(value: 18, total: 29))),
         ("indeterminate rail", AnyView(RemileProgress(layout: .rail))),
         ("settings section", AnyView(PreferenceSection("Display") {
@@ -205,7 +209,7 @@ Task { @MainActor in
                         }
                     }
                     let storageColors: [(String, Color)] = [
-                        ("reference", theme == .retro ? theme.accent : RemileStyle.adaptive(RemilePalette.storageReference)),
+                        ("reference", theme == .pop ? RemileStyle.adaptive(RemilePalette.storageReference) : theme.accent),
                         ("overleaf", RemileStyle.success),
                         ("metadata", RemileStyle.adaptive(RemilePalette.storageMetadata)),
                         ("app", RemileStyle.adaptive(RemilePalette.storageApp)),
@@ -247,15 +251,14 @@ Task { @MainActor in
                 }
             }
             let retroHeights = controlHeights(theme: .retro, dark: dark)
-            let popHeights = controlHeights(theme: .pop, dark: dark)
-            for (name, height) in retroHeights {
-                precondition(height > 0 && abs(height - popHeights[name]!) <= 0.5,
-                             "\(name) shifts vertically from \(height) to \(popHeights[name]!)")
-            }
-            precondition(retroHeights["progress rail"] == retroHeights["indeterminate rail"])
-            heights[dark ? "dark-retro" : "light-retro"] = retroHeights
-            heights[dark ? "dark-pop" : "light-pop"] = popHeights
             for theme in WorkspaceVisualTheme.allCases {
+                let measures = theme == .retro ? retroHeights : controlHeights(theme: theme, dark: dark)
+                for (name, height) in retroHeights {
+                    precondition(height > 0 && abs(height - measures[name]!) <= 0.5,
+                                 "\(theme.rawValue) \(name) shifts vertically from \(height) to \(measures[name]!)")
+                }
+                precondition(measures["progress rail"] == measures["indeterminate rail"])
+                heights[(dark ? "dark-" : "light-") + theme.rawValue.lowercased()] = measures
                 precondition(preferenceRowHeight(width: 170, theme: theme) > preferenceRowHeight(width: 480, theme: theme),
                              "A narrow preference row must stack its label and value")
                 for compact in [false, true] {

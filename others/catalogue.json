@@ -42,52 +42,28 @@
       "bundle": "Brand/remile_icon_light_rounded.svg"
     },
     {
-      "source": "brand/scenes/remile_cobalt-harbour-beam_dark.svg",
-      "bundle": "Brand/remile_cobalt-harbour-beam_dark.svg"
+      "source": "brand/scenes/remile_cobalt-harbour_dark.jpg",
+      "bundle": "Brand/remile_cobalt-harbour_dark.jpg"
     },
     {
-      "source": "brand/scenes/remile_cobalt-harbour-beam_light.svg",
-      "bundle": "Brand/remile_cobalt-harbour-beam_light.svg"
+      "source": "brand/scenes/remile_cobalt-harbour_light.jpg",
+      "bundle": "Brand/remile_cobalt-harbour_light.jpg"
     },
     {
-      "source": "brand/scenes/remile_cobalt-harbour_dark.svg",
-      "bundle": "Brand/remile_cobalt-harbour_dark.svg"
+      "source": "brand/scenes/remile_cobalt-home_dark.jpg",
+      "bundle": "Brand/remile_cobalt-home_dark.jpg"
     },
     {
-      "source": "brand/scenes/remile_cobalt-harbour_light.svg",
-      "bundle": "Brand/remile_cobalt-harbour_light.svg"
+      "source": "brand/scenes/remile_cobalt-home_light.jpg",
+      "bundle": "Brand/remile_cobalt-home_light.jpg"
     },
     {
-      "source": "brand/scenes/remile_cobalt-home-beam_dark.svg",
-      "bundle": "Brand/remile_cobalt-home-beam_dark.svg"
+      "source": "brand/scenes/remile_cobalt-sidebar_dark.jpg",
+      "bundle": "Brand/remile_cobalt-sidebar_dark.jpg"
     },
     {
-      "source": "brand/scenes/remile_cobalt-home-beam_light.svg",
-      "bundle": "Brand/remile_cobalt-home-beam_light.svg"
-    },
-    {
-      "source": "brand/scenes/remile_cobalt-home_dark.svg",
-      "bundle": "Brand/remile_cobalt-home_dark.svg"
-    },
-    {
-      "source": "brand/scenes/remile_cobalt-home_light.svg",
-      "bundle": "Brand/remile_cobalt-home_light.svg"
-    },
-    {
-      "source": "brand/scenes/remile_cobalt-sidebar-beam_dark.svg",
-      "bundle": "Brand/remile_cobalt-sidebar-beam_dark.svg"
-    },
-    {
-      "source": "brand/scenes/remile_cobalt-sidebar-beam_light.svg",
-      "bundle": "Brand/remile_cobalt-sidebar-beam_light.svg"
-    },
-    {
-      "source": "brand/scenes/remile_cobalt-sidebar_dark.svg",
-      "bundle": "Brand/remile_cobalt-sidebar_dark.svg"
-    },
-    {
-      "source": "brand/scenes/remile_cobalt-sidebar_light.svg",
-      "bundle": "Brand/remile_cobalt-sidebar_light.svg"
+      "source": "brand/scenes/remile_cobalt-sidebar_light.jpg",
+      "bundle": "Brand/remile_cobalt-sidebar_light.jpg"
     },
     {
       "source": "brand/scenes/remile_harbour-focus_dark.svg",
@@ -112,6 +88,54 @@
     {
       "source": "brand/scenes/remile_lighthouse_light.svg",
       "bundle": "Brand/remile_lighthouse_light.svg"
+    },
+    {
+      "source": "brand/scenes/remile_print-harbour_dark.jpg",
+      "bundle": "Brand/remile_print-harbour_dark.jpg"
+    },
+    {
+      "source": "brand/scenes/remile_print-harbour_light.jpg",
+      "bundle": "Brand/remile_print-harbour_light.jpg"
+    },
+    {
+      "source": "brand/scenes/remile_print-home_dark.jpg",
+      "bundle": "Brand/remile_print-home_dark.jpg"
+    },
+    {
+      "source": "brand/scenes/remile_print-home_light.jpg",
+      "bundle": "Brand/remile_print-home_light.jpg"
+    },
+    {
+      "source": "brand/scenes/remile_print-sidebar_dark.jpg",
+      "bundle": "Brand/remile_print-sidebar_dark.jpg"
+    },
+    {
+      "source": "brand/scenes/remile_print-sidebar_light.jpg",
+      "bundle": "Brand/remile_print-sidebar_light.jpg"
+    },
+    {
+      "source": "brand/scenes/remile_retro-harbour_dark.png",
+      "bundle": "Brand/remile_retro-harbour_dark.png"
+    },
+    {
+      "source": "brand/scenes/remile_retro-harbour_light.png",
+      "bundle": "Brand/remile_retro-harbour_light.png"
+    },
+    {
+      "source": "brand/scenes/remile_retro-home_dark.png",
+      "bundle": "Brand/remile_retro-home_dark.png"
+    },
+    {
+      "source": "brand/scenes/remile_retro-home_light.png",
+      "bundle": "Brand/remile_retro-home_light.png"
+    },
+    {
+      "source": "brand/scenes/remile_retro-sidebar_dark.png",
+      "bundle": "Brand/remile_retro-sidebar_dark.png"
+    },
+    {
+      "source": "brand/scenes/remile_retro-sidebar_light.png",
+      "bundle": "Brand/remile_retro-sidebar_light.png"
     },
     {
       "source": "brand/wordmarks/remile_wordmark_dark.svg",

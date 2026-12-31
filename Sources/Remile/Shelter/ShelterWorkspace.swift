@@ -410,8 +410,8 @@ struct ShelterWorkspace: View {
 
     private var selectedBackground: some View {
         let shape = RoundedRectangle(cornerRadius: theme.controlRadius)
-        return shape.fill(theme.accent.opacity(theme == .retro ? 0.13 : 0.16))
-            .overlay { if theme == .retro { shape.strokeBorder(theme.ink.opacity(0.36)) } }
+        return shape.fill(theme.accent.opacity(theme != .pop ? 0.13 : 0.16))
+            .overlay { if theme != .pop { shape.strokeBorder(theme.ink.opacity(0.36)) } }
     }
 
     private var selectedIDs: Set<String> {

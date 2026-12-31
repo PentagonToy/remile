@@ -61,7 +61,7 @@ struct TeXProjectSidebar: View {
     }
 
     private var navigator: some View {
-        let indicatorInset = theme == .retro ? WorkspaceTabSelection.borderInset : WorkspaceTabSelection.popUnderlineInset
+        let indicatorInset = theme != .pop ? WorkspaceTabSelection.borderInset : WorkspaceTabSelection.popUnderlineInset
         return ViewThatFits(in: .horizontal) {
             navigatorTabs().fixedSize(horizontal: true, vertical: false).padding(.trailing, 5)
             navigatorTabs(horizontalPadding: 1).fixedSize(horizontal: true, vertical: false)

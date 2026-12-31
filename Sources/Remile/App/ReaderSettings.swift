@@ -49,8 +49,11 @@ struct ReaderSettings: View {
                                      options: Page.allCases, label: \.rawValue)
                 }
                 Spacer(minLength: 0)
-                Button("Done") { if let close { close() } else { dismiss() } }
-                    .keyboardShortcut(.cancelAction).focused($doneFocused).fixedSize()
+                Button {
+                    if let close { close() } else { dismiss() }
+                } label: {
+                    settingsLabel("Done", alignment: .center)
+                }.keyboardShortcut(.cancelAction).focused($doneFocused).fixedSize()
             }
             if compact {
                 settingsContent
@@ -70,7 +73,8 @@ struct ReaderSettings: View {
                     settingsContent
                 }
             }
-        }.font(RemileType.control).buttonStyle(RemileActionStyle()).toggleStyle(RemileSwitchStyle())
+        }.font(theme.controlFont).foregroundStyle(theme.ink).tint(theme.accent)
+            .buttonStyle(RemileActionStyle()).toggleStyle(RemileSwitchStyle())
             .frame(width: windowSize.width, height: windowSize.height).background(theme.canvas).presentationBackground(theme.canvas)
             .task { if close != nil { doneFocused = true } }
             .remileModal(presented: confirmsDefaultPreferences) { size in restorePreferencesPrompt(width: size.width) }
@@ -81,8 +85,7 @@ struct ReaderSettings: View {
     private var settingsContent: some View {
         VStack(alignment: .leading, spacing: 0) {
             if !compact {
-                Text(section.rawValue).font(RemileType.pageTitle)
-                    .accessibilityAddTraits(.isHeader)
+                WorkspacePageTitle(title: section.rawValue)
                     .padding(.horizontal, RemileDialogSize.margin)
                     .padding(.bottom, RemileControl.spacing)
             }
@@ -140,9 +143,15 @@ struct ReaderSettings: View {
                 Toggle("Elastic scrolling", isOn: $elasticScrolling)
             }
             PreferenceSection("Version & updates") { RemileUpdateSettings() }
-            Button("Restore Default Preferences…") { confirmsDefaultPreferences = true }
-                .buttonStyle(RemileActionStyle(emphasis: .quiet))
+            Button { confirmsDefaultPreferences = true } label: {
+                settingsLabel("Restore Default Preferences…")
+            }.buttonStyle(RemileActionStyle(emphasis: .quiet))
         }
+    }
+
+    private func settingsLabel(_ title: String, alignment: Alignment = .leading) -> some View {
+        let width = RemileControl.labelWidth(title)
+        return Text(title).frame(idealWidth: width, maxWidth: width, alignment: alignment)
     }
 
     private var styleChoices: some View {
@@ -161,7 +170,7 @@ struct ReaderSettings: View {
     private var colorMode: some View {
         ViewThatFits(in: .horizontal) {
             HStack {
-                Text("Color mode").fixedSize()
+                settingsLabel("Color mode").fixedSize()
                 Spacer(minLength: RemileControl.spacing)
                 colorModePicker.frame(width: 220)
             }
@@ -201,6 +210,7 @@ struct ReaderSettings: View {
             .contentShape(outline)
         }
         .buttonStyle(RemilePressStyle()).modifier(RemilePointerFeedback())
+        .accessibilityIdentifier("appearance.style." + option.rawValue.lowercased())
         .accessibilityLabel(option.rawValue)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }

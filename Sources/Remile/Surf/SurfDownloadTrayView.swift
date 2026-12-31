@@ -130,10 +130,8 @@ struct SurfDownloadTrayView: View {
                             : "Sign in with Chrome. Surf uses this library session to open the paper here.")
                          : "Open the paper in your browser or install Chrome for Surf’s separate session.")
                     if chromeTask != nil {
-                        HStack(spacing: RemileControl.spacing) {
-                            RemileProgress().controlSize(.small)
-                            Text(chromeBatch.isEmpty ? "Finding PDF…" : "Finding PDFs… \(chromeBatchFinished) of \(chromeBatchTotal)")
-                        }
+                        RemileProgress(chromeBatch.isEmpty ? "Finding PDF…" : "Finding PDFs… \(chromeBatchFinished) of \(chromeBatchTotal)")
+                            .controlSize(.small).monospacedDigit()
                     }
                     if let chromeError { Text(chromeError).foregroundStyle(RemileStyle.warning) }
                     if chromeBatch.isEmpty, let item = chromeRequest, chromeTask == nil,
@@ -252,19 +250,16 @@ struct SurfDownloadTrayView: View {
         let importable = Set(selectedItems.filter { $0.acceptsPDF && $0.status != .queued }.map(\.id))
         if !importable.isEmpty || tray.importing {
             let canCollect = tray.collectingFolder == nil && !tray.preparingCollection
-            RemileCommandMenu(title: "Import PDFs", commands: [
+            let title = "Import PDFs"
+            RemileCommandMenu(title: title, busy: tray.importing, commands: [
                 .init(title: "Choose PDFs…") { importPDFs(importable) },
                 .init(title: "Start auto-import", enabled: canCollect, startsGroup: true) { collectPDFs(importable, false) },
                 .init(title: "Choose folder and start…", enabled: canCollect) { collectPDFs(importable, true) }
             ]) {
-                if tray.importing {
-                    RemileProgress("Import PDFs").controlSize(.small)
-                } else {
-                    Text("Import PDFs")
-                }
+                Text(title).frame(minWidth: RemileControl.labelWidth(title))
             }
             .fixedSize()
-            .disabled(tray.importing || tray.saving)
+            .disabled(tray.saving)
             .accessibilityValue(tray.importing ? "Matching PDFs" : "")
         }
     }

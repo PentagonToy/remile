@@ -62,6 +62,7 @@ enum RemileStyle {
 enum WorkspaceVisualTheme: String, CaseIterable {
     case retro = "Retro"
     case pop = "Pop"
+    case print = "Print"
 
     static let preference = "appearance.workspaceTheme"
     static let defaultTheme: Self = .retro
@@ -73,29 +74,46 @@ enum WorkspaceVisualTheme: String, CaseIterable {
 
     static var current: Self { stored(UserDefaults.standard.string(forKey: preference)) ?? defaultTheme }
 
-    var canvasPair: RemilePalette.Pair { self == .retro ? RemilePalette.canvas : RemilePalette.popCanvas }
-    var inkPair: RemilePalette.Pair { self == .retro ? RemilePalette.ink : RemilePalette.popInk }
+    private func pair(_ retro: RemilePalette.Pair, _ pop: RemilePalette.Pair, _ paper: RemilePalette.Pair) -> RemilePalette.Pair {
+        switch self {
+        case .retro: retro
+        case .pop: pop
+        case .print: paper
+        }
+    }
 
+    var canvasPair: RemilePalette.Pair { pair(RemilePalette.canvas, RemilePalette.popCanvas, RemilePalette.printCanvas) }
+    var inkPair: RemilePalette.Pair { pair(RemilePalette.ink, RemilePalette.popInk, RemilePalette.printInk) }
     var canvas: Color { RemileStyle.adaptive(canvasPair) }
-    var navigation: Color { RemileStyle.adaptive(self == .retro ? RemilePalette.retroNavigation : RemilePalette.popNavigation) }
-    var toolbar: Color { RemileStyle.adaptive(self == .retro ? RemilePalette.retroToolbar : RemilePalette.popToolbar) }
-    var pane: Color { RemileStyle.adaptive(self == .retro ? RemilePalette.sidebar : RemilePalette.popPane) }
-    var field: Color { RemileStyle.adaptive(self == .retro ? RemilePalette.retroField : RemilePalette.popField) }
-    var surface: Color { RemileStyle.adaptive(self == .retro ? RemilePalette.surface : RemilePalette.popSurface) }
+    var navigation: Color { RemileStyle.adaptive(pair(RemilePalette.retroNavigation, RemilePalette.popNavigation, RemilePalette.printCanvas)) }
+    var toolbar: Color { RemileStyle.adaptive(pair(RemilePalette.retroToolbar, RemilePalette.popToolbar, RemilePalette.printToolbar)) }
+    var pane: Color { RemileStyle.adaptive(pair(RemilePalette.sidebar, RemilePalette.popPane, RemilePalette.printPane)) }
+    var field: Color { RemileStyle.adaptive(pair(RemilePalette.retroField, RemilePalette.popField, RemilePalette.printField)) }
+    var surface: Color { RemileStyle.adaptive(pair(RemilePalette.surface, RemilePalette.popSurface, RemilePalette.printPaper)) }
     var ink: Color { RemileStyle.adaptive(inkPair) }
-    var secondaryInk: Color { RemileStyle.adaptive(self == .retro ? RemilePalette.secondaryInk : RemilePalette.popSecondaryInk) }
-    var accent: Color { RemileStyle.adaptive(self == .retro ? RemilePalette.accent : RemilePalette.popAccent) }
-    var onAccent: Color { RemileStyle.adaptive(self == .retro ? RemilePalette.onAccent : RemilePalette.popOnAccent) }
-    var navigationInk: Color { self == .retro ? ink : RemileStyle.adaptive(RemilePalette.popNavigationInk) }
-    var primaryFill: Color { self == .retro ? accent : RemileStyle.adaptive(RemilePalette.popGold) }
-    var primaryInk: Color { self == .retro ? onAccent : RemileStyle.adaptive(RemilePalette.popOnColor) }
-    // Match the faces by cap height and mixed-case ink height.
-    var controlPointSize: CGFloat { self == .retro ? 13.75 : RemileType.controlPointSize }
-    var controlFont: Font { self == .retro ? .system(size: controlPointSize, design: .monospaced) : RemileType.control }
+    var secondaryInk: Color { RemileStyle.adaptive(pair(RemilePalette.secondaryInk, RemilePalette.popSecondaryInk, RemilePalette.printSecondary)) }
+    var accent: Color { RemileStyle.adaptive(pair(RemilePalette.accent, RemilePalette.popAccent, RemilePalette.printAccent)) }
+    var onAccent: Color { RemileStyle.adaptive(pair(RemilePalette.onAccent, RemilePalette.popOnAccent, RemilePalette.printOnAccent)) }
+    var navigationInk: Color { self == .pop ? RemileStyle.adaptive(RemilePalette.popNavigationInk) : ink }
+    var primaryFill: Color { self == .pop ? RemileStyle.adaptive(RemilePalette.popGold) : accent }
+    var primaryInk: Color { self == .pop ? RemileStyle.adaptive(RemilePalette.popOnColor) : onAccent }
+
+    // Keep SwiftUI labels and their AppKit width measurements on the same face.
+    var typeface: (size: CGFloat, swiftUI: Font.Design, appKit: NSFontDescriptor.SystemDesign) {
+        switch self {
+        case .retro: (13.75, .monospaced, .monospaced)
+        case .pop: (RemileType.controlPointSize, .rounded, .rounded)
+        case .print: (14.5, .serif, .serif)
+        }
+    }
+
+    var controlFont: Font { .system(size: typeface.size, design: typeface.swiftUI) }
     var panelHeadingFont: Font { controlFont.weight(.semibold) }
-    var dialogHeadingFont: Font { self == .retro ? .system(size: 16.75, weight: .semibold, design: .monospaced) : RemileType.heading }
-    var controlRadius: CGFloat { self == .retro ? 2 : 4 }
-    var cardRadius: CGFloat { self == .retro ? controlRadius : 6 }
+    var dialogHeadingFont: Font {
+        .system(size: self == .retro ? 16.75 : 17, weight: .semibold, design: typeface.swiftUI)
+    }
+    var controlRadius: CGFloat { self == .pop ? 4 : 2 }
+    var cardRadius: CGFloat { self == .print ? 0 : self == .retro ? controlRadius : 6 }
 }
 
 /// Pop uses a firm printed edge and an unblurred offset on raised surfaces.
@@ -182,17 +200,25 @@ enum RemileArtwork {
         switch kind {
         case "icon": return "brand/icons"
         case "wordmark": return "brand/wordmarks"
-        case "lighthouse", "harbour", "harbour-focus", "cobalt-home", "cobalt-sidebar", "cobalt-harbour",
-             "cobalt-home-beam", "cobalt-sidebar-beam", "cobalt-harbour-beam": return "brand/scenes"
+        case "lighthouse", "harbour", "harbour-focus": return "brand/scenes"
+        case _ where kind.hasSuffix("-home") || kind.hasSuffix("-sidebar") || kind.hasSuffix("-harbour"):
+            return "brand/scenes"
         default: return "brand/banners"
         }
     }
     static func image(_ kind: String, dark: Bool) -> NSImage? {
         let name = "remile_\(kind)_\(dark ? "dark" : "light")" + (kind == "icon" ? "_rounded" : "")
+        let format: String
+        switch kind {
+        case "retro-home", "retro-sidebar", "retro-harbour": format = "png"
+        case "print-home", "print-sidebar", "print-harbour", "cobalt-home", "cobalt-sidebar", "cobalt-harbour": format = "jpg"
+        default: format = "svg"
+        }
+        let filename = name + "." + format
         if let image = cache[name] { return image }
         let sourceRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let urls = [Bundle.main.resourceURL?.appendingPathComponent("Brand/\(name).svg"),
-                    sourceRoot.appendingPathComponent("others/\(directory(kind))/\(name).svg")]
+        let urls = [Bundle.main.resourceURL?.appendingPathComponent("Brand/\(filename)"),
+                    sourceRoot.appendingPathComponent("others/\(directory(kind))/\(filename)")]
         guard let image = urls.compactMap({ $0 }).compactMap({ NSImage(contentsOf: $0) }).first else { return nil }
         cache[name] = image
         return image
@@ -210,9 +236,18 @@ enum RemileType {
     static let small = Font.system(size: 13)
     static let callout = Font.system(size: 15)
     static let heading = Font.system(size: 17, weight: .semibold)
-    static let pageTitle = Font.system(size: 24, weight: .semibold, design: .serif)
     static let documentTitle = Font.system(size: 17, weight: .semibold, design: .serif)
     static let entryTitle = Font.system(size: 15, weight: .semibold, design: .serif)
+}
+
+struct WorkspacePageTitle: View {
+    let title: String
+    @Environment(\.workspaceVisualTheme) private var theme
+
+    var body: some View {
+        Text(title).font(.system(size: 24, weight: .semibold, design: theme.typeface.swiftUI))
+            .frame(minHeight: 30).accessibilityAddTraits(.isHeader)
+    }
 }
 
 enum RemileRadius {

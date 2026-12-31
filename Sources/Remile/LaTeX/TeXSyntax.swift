@@ -16,8 +16,19 @@ enum TeXEditorTheme: String, CaseIterable {
 
     func palette(for theme: WorkspaceVisualTheme) -> Palette {
         if self == .paper { return Self.paperPalette }
+        if theme == .print { return Self.printPalette }
         return theme == .pop ? Self.popPalette : Self.adaptivePalette
     }
+
+    private static let printPalette = Palette(
+        background: RemileStyle.adaptiveNSColor(RemilePalette.printCanvas),
+        ink: RemileStyle.adaptiveNSColor(RemilePalette.printInk),
+        command: RemileStyle.adaptiveNSColor(RemilePalette.printAccent),
+        comment: RemileStyle.adaptiveNSColor(RemilePalette.success),
+        punctuation: RemileStyle.adaptiveNSColor(RemilePalette.printSecondary),
+        reference: RemileStyle.adaptiveNSColor(RemilePalette.popCodeReference),
+        externalEdit: RemileStyle.adaptiveNSColor(RemilePalette.popCodeExternalEdit)
+    )
 
     private static let popPalette = Palette(
         background: RemileStyle.adaptiveNSColor(RemilePalette.popCanvas),

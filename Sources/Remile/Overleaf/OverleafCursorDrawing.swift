@@ -29,7 +29,7 @@ extension MarkdownSourceTextView {
         let box = viewport.offsetBy(dx: -textContainerOrigin.x, dy: -textContainerOrigin.y)
         let visible = layout.characterRange(forGlyphRange: layout.glyphRange(forBoundingRect: box, in: container), actualGlyphRange: nil)
         let theme = (delegate as? MarkdownEditorController)?.visualTheme ?? .current
-        let font = theme == .retro ? NSFont.monospacedSystemFont(ofSize: 12, weight: .medium)
+        let font = theme != .pop ? NSFont.monospacedSystemFont(ofSize: 12, weight: .medium)
             : NSFont.systemFont(ofSize: 12, weight: .semibold)
         var labels = [CGRect]()
         var lanes = [Int: Int]()

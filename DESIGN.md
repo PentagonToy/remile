@@ -1,212 +1,274 @@
 # remile. design system
 
-## Purpose and scope
+Give Home the character of a printed opening page. In the workspace, give the manuscript, PDF or evidence the most room. At a given window size, changing style should leave the next action under the pointer.
 
-remile is a macOS workspace for finding, reading and writing research documents. Give Home the character of a printed opening page. Once a document opens, give the manuscript, PDF or evidence the most space. This guide sets the design direction. See [autocomplete](design/autocomplete.md) for editor completion behaviour.
-
-Use the local Interface studies to inform composition and type. Check dimensions in the Mac app.
-
-| Reference | Observed principle | remile application |
-| --- | --- | --- |
-| `neo-brutalism-ui-main` | Strong borders, solid offset shadows, bold colours and consistent tokens | Pop uses a cobalt home canvas, firm frames, saturated category headers and direct controls. Limit offsets to raised surfaces. |
-| `neobrutalism-components-main` | Repeated border, shadow and type tokens produce a coherent family | Keep Pop's edge, radius and shadow consistent across components; use colour deliberately to identify major groups. |
-| `retro-futuristic-ui-design` | A material world built from restrained palettes, device geometry and monospaced controls | Retro uses warm paper, slate, brass, precise frames and pixel-art coast; avoid screen noise, glare or animation over working text. |
-| `awesome-design-md/design-md/nintendo-2001/DESIGN.md` | Distinct canvas, panel hierarchy and controlled signal colours in a 2001 website analysis | Reference for Retro's coherent material language; retain remile's slate, brass and pixel artwork rather than copying Nintendo chrome. |
-| `awesome-design-md/design-md/dell-1996/DESIGN.md` | An inspired catalogue-era study with framed colour blocks and print-like type | Reference for Pop's expressive colour grouping and typographic character; omit stickers and preserve readable controls. |
-| `awesome-design-md/design-md/wired/DESIGN.md` | An inspired magazine study using display serif, reading serif and restrained metadata | Reference for editorial hierarchy and type contrast in Home and reports. |
-| `awesome-design-md/design-md/claude/DESIGN.md` | A warm editorial marketing analysis pairing serif headlines with humanist controls | Reference for warmth and type relationships, not its brand colours or marks. |
-
-These are the designated `awesome-design-md` starting points. Consult the relevant full file when designing a surface; do not treat modern minimalism alone as the visual direction or copy a reference's branding.
-
-## Utilities
-
-Local paths for the required tools and references are in the Git-ignored `memo.md` at the repository root.
-
-| Utility | Use |
+| Find a specification | Start here |
 | --- | --- |
-| EasySymbols | Generate every original remile symbol as an Apple custom symbol asset. Keep the SVG original and regenerate the catalogue after changes. |
-| impeccable | Review interface hierarchy, typography, spacing and theme-specific behaviour. |
-| Peekaboo | Inspect native windows and capture actual app states; distinguish them from concepts. |
-| Open Symbols | Study recognisable icon concepts before drawing original artwork; convert the result with EasySymbols. |
-| Interface references | Consult the designated Pop, Retro and editorial studies. |
+| Appearance | [Themes](#styles-and-themes) · [Colour](#colour) · [Type and spacing](#measurements-and-type) |
+| Components | [Symbols](#symbols) · [Actions and menus](#decisions-and-controls) · [Progress and motion](#progress-and-motion) · [Dialogues](#placement-and-sizing) |
+| Screens | [Home and the coast](#home-and-the-coast) · [Settings](#settings) · [Search and libraries](#search-and-workspace-navigation) · [Writing and review](#writing-and-review) |
+| Implementation | [Source map](design/workspace.md) · [Editor completion](design/autocomplete.md) · [Verification](#verification) · [References](#references) |
 
 ## Design grammar
 
-| Principle | Rule |
-| --- | --- |
-| Hierarchy | One primary task and a visible route back. Use spacing and type before borders, filled panels or symbols. |
-| Panel rules | Align a panel header rule with adjacent headers. Extend structural section rules across the same panel width, including any scroll gutter; keep content itself inset. |
-| Scope | Workspace actions belong in its header; item actions stay with that item; batch actions name the selection. |
-| Selection | Make all alternatives visible when comparing a small set. A row is the selection target; a separate action commits it. Show selection without relying on colour. |
-| Simplicity | Remove decorative icons, repeated labels, nested cards and artwork used only as loading feedback. Keep brand artwork where it has a distinct identity role. |
-| Copy | Keep labels and guidance short. Explain only non-obvious consequences, errors or recovery; do not restate a visible control. |
-| Continuity | Theme and width changes preserve task order, selection, drafts and document position. Keep focus distinct from selection. |
-| Coastal artwork | Keep the same landmarks in both styles. Reserve illustration for Home, the sidebar and Harbour. Respect the artwork preference. In Appearance, reuse the actual sidebar banners to preview the styles. |
-| State | Show progress, failure and recovery beside the affected work. Preserve drafts on recoverable failure; do not describe an incomplete search as empty. |
-| Accessibility | Provide names for icon-only actions, visible focus, sufficient contrast, keyboard access and meaningful non-colour state. Retained workspaces behind the active view must not expose actionable controls. Respect Increase Contrast and Reduce Motion. |
+| Keep fixed across styles | Adapt to the style | Follow the document or user |
+| --- | --- | --- |
+| Reading order, focus, selection, drafts, scroll position and shortcuts | Interface face, ink, surfaces, focus treatment and corners | Editor font, text size, syntax colours, PDF pages and zoom |
+| Hit areas, icon centres, tab widths, menu columns, panel boundaries and loading positions | Rule weight, shadow, heading emphasis and spinner shape | Window size, pane split, preferred colour mode and motion settings |
+| Coast composition, wordmark and document names | Drawing technique, sky and reflection | Artwork visibility and the space available for content |
+
+- Show one primary action and a clear way back. Keep workspace actions in the header, record actions with the record and batch actions beside the selected count.
+- Use the shortest label that identifies the action. Explain data loss, cost, privacy and recovery beside the decision. Remove repeated headings, decorative badges and nested frames.
+- Preserve keyboard focus and the draft on failure. Pair status colours with text or marks. Give icon buttons accessible names, help and visible focus. Exclude hidden panes from hit testing and accessibility navigation.
 
 ## Styles and themes
 
-Choose **Pop** or **Retro** in Settings → Appearance. Both use a newspaper's hierarchy for reading and a typewriter's precise spacing for small labels in Retro. Keep one layout and let users select System, Light or Dark independently. LaTeX syntax colours remain a separate preference.
+Choose a style in **Settings → Appearance**. **Color mode** independently selects System, Light or Dark. Preserve the saved choice. Migrate the former `Modern` preference to Pop. Retro is the default.
 
-| Style | Identity | Shared behaviour |
-| --- | --- | --- |
-| Pop | Cobalt Home, lively cyan and rose accents, paper surfaces, firm edges and short offsets on raised controls | Same hit areas, hierarchy and interactions as Retro. Preserve character in light and dark. |
-| Retro | Warm paper and slate, brass accents, monospaced controls, near-square frames and pixel-art coast | No decorative selection line. The Home pixel artwork's night beam respects activity and motion preferences. |
+| Style | Interface type | Corners, control / panel | Distinguishing details |
+| --- | --- | --- | --- |
+| Retro | SF Mono 13.75 pt | 2 / 2 pt | Paper, slate and brass. Spaced capitals on Home, pixel coast and a tiled spinner. |
+| Pop | SF Rounded 14 pt | 4 / 6 pt | Cobalt Home, cyan and rose group headings, gold primary action and firm edges. Use a short solid offset on raised surfaces. |
+| Print | New York 14.5 pt | 2 / 0 pt | Ivory and brick red in Light, charcoal and coral in Dark. Double rules on Home, italic opening line and halftone coast. |
 
-Use semantic roles from [RemilePalette](Sources/Remile/App/Design/RemilePalette.swift), rather than hard-coding appearance in screens.
+### Colour
 
-| Role | Pop light | Pop dark | Retro light | Retro dark |
-| --- | --- | --- | --- | --- |
-| Canvas | `#F5F0E7` | `#191B2A` | `#F5F0E7` | `#171F27` |
-| Home canvas | `#3953AF` | `#23356D` | `#F5F0E7` | `#171F27` |
-| Home group accents | `#B8E5E5` / `#F2C5D8` | `#9ACDD1` / `#DFAEC4` | Canvas and ink rule | Canvas and ink rule |
-| Pane | `#E9E8F7` | `#212339` | `#E9E0D2` | `#121A21` |
-| Toolbar | `#F4E9D1` | `#29283B` | `#EEE4D5` | `#25313D` |
-| Input | `#FFFDF6` | `#1B1E31` | `#F8F1E4` | `#131C25` |
-| Ink | `#252033` | `#FFF4E4` | `#283541` | `#F3EADB` |
-| Secondary ink | `#554B6A` | `#C4C6DF` | `#556473` | `#B5C2CC` |
-| Accent / focus | `#423897` | `#B9C9FF` | `#805B24` | `#D6B777` |
-| Primary fill | `#FFDB64` | `#FFDB73` | `#805B24` | `#D6B777` |
-| Primary ink | `#241D2E` | `#241D2E` | `#FFF4DC` | `#202C35` |
+Use [RemilePalette](Sources/Remile/App/Design/RemilePalette.swift) through [WorkspaceVisualTheme](Sources/Remile/App/RemileStyle.swift). Each cell gives Light / Dark in sRGB.
 
-Use semantic success, warning and deletion roles with text or accessible descriptions. Check ordinary text at ≥4.5:1 against its actual surface; do not infer contrast from a token alone.
+| Role | Retro | Pop | Print |
+| --- | --- | --- | --- |
+| Canvas | `#F5F0E7` / `#171F27` | `#F5F0E7` / `#191B2A` | `#F2EEE5` / `#201D1C` |
+| Home | `#F5F0E7` / `#171F27` | `#3953AF` / `#23356D` | `#F2EEE5` / `#201D1C` |
+| Navigation | `#E9DFD0` / `#283440` | `#FFE7A6` / `#29263A` | `#F2EEE5` / `#201D1C` |
+| Toolbar | `#EEE4D5` / `#25313D` | `#F4E9D1` / `#29283B` | `#EEE8DD` / `#302A27` |
+| Pane | `#E9E0D2` / `#121A21` | `#E9E8F7` / `#212339` | `#EAE4D9` / `#24201E` |
+| Surface | `#FCF8F0` / `#222E39` | `#FFFAEB` / `#282A41` | `#F9F6EE` / `#282422` |
+| Input | `#F8F1E4` / `#131C25` | `#FFFDF6` / `#1B1E31` | `#FFFCF5` / `#1B1817` |
+| Ink | `#283541` / `#F3EADB` | `#252033` / `#FFF4E4` | `#231F1D` / `#F6EFE3` |
+| Secondary ink | `#556473` / `#B5C2CC` | `#554B6A` / `#C4C6DF` | `#615853` / `#CFC2B7` |
+| Accent and focus | `#805B24` / `#D6B777` | `#423897` / `#B9C9FF` | `#98372B` / `#F39783` |
+| Primary fill | `#805B24` / `#D6B777` | `#FFDB64` / `#FFDB73` | `#98372B` / `#F39783` |
+| Primary ink | `#FFF4DC` / `#202C35` | `#241D2E` / `#241D2E` | `#FFFBF2` / `#291913` |
+
+Pop uses cyan `#B8E5E5` / `#9ACDD1` and rose `#F2C5D8` / `#DFAEC4` on Home. Pair both with the primary ink. Keep success, warning and deletion roles separate from the accent. Check normal text at 4.5:1 or higher against the rendered surface, including selected rows.
 
 ## Measurements and type
 
-Values are AppKit points and refer to [RemileControl](Sources/Remile/App/RemileControls.swift), [RemileType](Sources/Remile/App/RemileStyle.swift) and [RemileDialogSize](Sources/Remile/App/RemileModal.swift). Preserve user-selected editor sizes.
+All interface measurements are in AppKit points unless stated otherwise. Use [RemileControl and DocumentTabMetrics](Sources/Remile/App/RemileControls.swift) for layout and [RemileType](Sources/Remile/App/RemileStyle.swift) for reading text. Size the interface faces by their capital and lowercase heights. Reserve space for the widest semibold label across the three faces.
 
-| Element | Standard | Reason |
+| Element | Measurement | Alignment |
 | --- | --- | --- |
-| Action | ≥28 pt high, 10 pt horizontal padding. Pop uses a 1 pt offset for standard buttons and menus, 2 pt for primary buttons. | Preserve the printed edge without crowding adjacent controls. |
-| Toolbar icon | 32 × 32 pt hit area; 20 pt slot | Consistent target and alignment. |
-| Spacing | 8 pt related controls; 12 pt rows; more between groups | Show relationships without extra boxes. |
-| Workspace bar / query | 40 pt nominal / ≥34 pt | Align controls; wrap before truncating actions. |
-| Control type | Pop 14 pt sans; Retro 13.75 pt mono | Equivalent prominence across styles. |
-| Reading hierarchy | 24 pt page heading, 17 pt open document, 15 pt entry or tab | Set names in the same serif as Home. Keep tools and metadata in the interface typeface. Truncate filenames in the middle. |
-| Section / dialog title | 14 pt semibold / Pop 17 pt, Retro 16.75 pt semibold | Hierarchy without an additional icon. |
-| Menu | 28 pt rows; 152–480 pt wide; at most 10 visible rows | Keep labels and shortcuts aligned. |
-| Popover | 320 pt for compact filters; 480 pt for diagnostic guidance | Keep controls and explanations legible without arbitrary per-screen widths. |
-| Corners | Pop controls 4 pt, cards 6 pt; Retro 2 pt | Style identity without changing hit areas. |
-| Source defaults | LaTeX 14 pt mono; Markdown 16 pt | Adjustable; never overwrite a saved preference. |
-
-Overleaf Community's 12 CSS px default is not directly equivalent to AppKit points; compare rendered text rather than the numbers. Use the system sans for native controls, mono for source and the document's own type for PDF pages.
-
-## Home and the coast
-
-| Surface | Composition |
-| --- | --- |
-| Opening | Set the two-line serif heading above the entry actions. Italicise “a few words” in brass or raspberry. Reserve underlines for links. Use one frame around the text and illustration, with a single dividing rule. Below 600 pt of content width, place the coast beneath the actions. |
-| Recent documents | Use 15 pt semibold serif filenames. Give location and date less emphasis. Keep the project type for folders and Overleaf accounts. Start row rules at the text column, 12 pt inset + 20 pt icon slot + 8 pt gap. Align the adjacent tool headings with the 38 pt recent header. |
-| Sections | Retro uses a 1.5 pt top rule and 13 pt monospaced capitals with 1 pt tracking. Pop groups the actions in one raised panel with cyan and rose headings. At narrow widths, move the tools below recent work. Show creation first when the list is empty. |
-| Panorama | Keep the tower and cottage to the right, with a paper boat in the bay. Crop around the lantern while protecting the moon, boat and shoreline. Keep the light inside the lantern. Use the same roof and rail silhouette in both styles. |
-| Sidebar | Set the wordmark directly on the open sky at the left. Keep the small beam static and the wordmark clear of the boat. |
-| Harbour | Frame both piers and the inlet above the drop label. When the scene cannot fit, keep the drop target at most 64 pt high and return spare space to the library list. |
-
-Review the two themes side by side in light and dark. Check Home at 560, 640 and 1200 pt, including a shallow window. Check the sidebar and Harbour at their actual sizes. Compare a long filename, no recent documents and artwork switched off.
-
-## Decisions and controls
-
-| Decision | Control | Why |
-| --- | --- | --- |
-| Compare a small set of values or records | Directly selectable rows showing every value and its source; a consistent single-choice mark and selected surface | The evidence must be visible before selection. Do not hide alternatives in a dropdown. |
-| Several independent inclusions | Checkboxes or selectable rows with checkbox marks, selected count and batch action | Each item exposes its selection state and can be selected independently. |
-| Find one item in a long collection | Searchable list or picker with enough identity to distinguish results | Discovery matters more than compressing the list. |
-| Compact setting, no comparison needed | Anchored menu showing the current value | Keeps a short adjustment close to its context. |
-| Short contextual adjustment | Popover | Avoid leaving the task. |
-| Sustained review or uncommitted draft | Modal with fixed header and action footer; scroll the content | Protect the decision and keep consequences visible. |
-| System file, folder or print choice | Native macOS panel | Use the system-owned interaction. |
-
-Preserve explicit choices when another independent choice changes. Show a blank option when appropriate. Order a review as context → alternatives → result → consequence and confirm action. Escape cancels an uncommitted choice; Return confirms only a safe, clearly indicated default. Restore focus after dismissal.
-
-## Placement and sizing
-
-| Scope | Placement | Reason |
-| --- | --- | --- |
-| Workspace primary | Trailing header | Stays beside the workspace it changes. |
-| Workspace secondary | Beside primary; named menu only when needed | Frequent actions remain reachable without crowding the document. |
-| Back | Leading header | Returns to the preceding surface. |
-| Close / Done | Trailing header or footer | Dismissal does not imply changes were applied. |
-| Confirm / Cancel | Fixed footer, Cancel immediately before the final primary action | The decision follows its evidence and remains stable. |
-| Item action | In its detail or at the row's trailing edge | The target is clear and row selection remains separate. |
-| Batch / recovery | With selection count / beside failure | Scope and next action are explicit. |
-| Destructive action | With the affected item and consequence | Require explicit activation and confirmation when needed. |
-
-Use one filled primary action per task. At narrow widths retain reading order, wrap status above actions and stack actions with the primary last. Use shared action rows for short forms and fixed action bars for scrollable reviews.
-
-| Modal purpose | Preferred width |
-| --- | ---: |
-| Short confirmation / choice confirmation | 400 / 440 pt |
-| Form / management list | 480 / 600 pt |
-| Browser / split browser | 720 / 820 pt |
-| Publisher browser | Up to 1360 × 900 pt; fit the available viewport |
-| Document tools / Overleaf comparison | 940 / 1040 pt |
-
-Constrain ordinary modals to 16 pt margins and Overleaf comparison to 24 pt. Align single-column dialogue titles, content and actions on a 16 pt inset, allowing space for scroll bars. Keep headers and actions visible on short windows. A multi-file review uses a sidebar at ≥820 pt. On smaller windows, use navigation suited to the number of files and keep values being compared visible. The Git comparison window remains resizable. Do not resize a modal merely because its selection or progress changes.
-
-## Search and workspace navigation
-
-Use [WorkspaceQueryField](Sources/Remile/App/Design/WorkspaceCommandBar.swift): leading search symbol, clear action for non-empty text, visible focus and ≥34 pt height. Search, Surf, Reference and Overleaf use 14 pt horizontal and 7 pt vertical toolbar insets and the shared [WorkspaceRule](Sources/Remile/App/Design/WorkspaceRule.swift). Keep the query and its actions reachable when space is narrow.
-
-| Workspace | Layout and actions |
-| --- | --- |
-| Home | Keep Continue, Open and Search together. Emphasise the filename in Continue. Offer Take the tour in Help and the User guide. Give recent documents the wider column from 730 pt and group New document with PDF tools. See [Home and the coast](#home-and-the-coast). |
-| Search | Group the query, filters, evidence and provider. Count folders beside their control. Show each passage with its verdict and location, then the assessment and source in detail. Name the provider once under Citation evidence. Keep Results available in compact preview. |
-| Find evidence | Show actual stages, active provider, counts when known, elapsed time and Stop together. No decorative loading artwork. |
-| Library | List folder names; show parent path for duplicate names. Each row has direct Search and a separate maintenance menu. Show the three format choices directly; Filter Reset edits the draft and Apply commits it. Index Status groups file, status and OCR action, and stacks filters or pagination on narrow widths. |
-| Surf | Centre one search field above Library access and Tray. Move the query to the toolbar on submission. Give empty results the full width. Keep partial results and offer Retry. Place availability, tray actions and PDF preview beside results, with a way back in compact detail. Only a verified PDF counts as ready. |
-| Publisher access | Keep Open in browser visible beside the page controls. Name temporary sessions without implying that browser sign-in is shared. |
-| Surf tray | Put the count beside each heading. Centre the checkbox on the first line's capital letters, including wrapped titles. Replace progress with a tick and a short source label once verified. Keep selection, ready count, folder and Download on one line when they fit. Keep failed and unselected items after saving. Offer direct removal per row. |
-| Library access | Both Surf and Tray open Settings → Surf. Keep the selected institution available during a public PDF check. Name the institution on the open action. Explain separate sign-in sessions and offer browser import if collection fails. |
-| Reference | Query and Add are workspace actions; the list identifies library and count. Align Title to the leading edge and centre the other table headings, independently of value alignment; retain the sort indicator when a heading truncates. Keep the Harbour drop target and its theme-specific coastal artwork; shrink it or hide the artwork in short windows so libraries remain primary. Disable horizontal elasticity in the reference table while retaining deliberate horizontal scrolling when columns overflow. Detail belongs to the selected record, with its title prominent and Edit directly available when editable. Compact mode exposes Libraries and Details with a return to the list. |
-| Reference details | Put metadata labels above their values so long titles, names and identifiers retain the full width of the inspector. Preserve inline editing and place citation-key actions with the metadata. |
-| Reference paper search | Distinguish an unsuccessful search from a completed search with no matches; show the error and retry together. Expose the selected result to assistive technology. |
-| Reference attachments | Show complete filenames and sizes in a scrollable selection list; keep select-all, selected count and removal visible without obscuring original-file preservation. |
-| Reference review | Fix the title and actions around scrollable review or editing content. Show current and proposed metadata by field. Keep a searchable review queue beside the detail, or expose it through an All references action in compact layouts. For duplicates show base candidates, all conflicting values and sources, then merged result. Preserve explicit choices; explain collection-level merging and cross-library metadata alignment beside the relevant controls. |
-| Connect libraries | Show the reMarkable source and library matches as searchable lists. In a narrow window select the source first, then show its title and a return action above the matches. Keep the connection action with the selected target and explain that records and files remain separate. |
-| Overleaf home | Default to All projects and list view for new preferences; preserve saved grid choice. In narrow lists put storage status below the project name, leaving the trailing action available. Keep tag creation beside the Tags heading, including when there are no tags. Keep account and tag navigation with the catalogue, and batch actions in its toolbar. |
-| Online-only storage | The single-project action affects that project. Bulk Free Up Space separates checking, selectable and unavailable copies, explains failures and unverified changes, and states that local copies move to Trash. |
-| Shelter | Folder tree and one live Markdown editor share aligned headers. Centre the writing measure at up to 800 pt, retaining a 24 pt minimum inset on narrow windows. Create notes and folders in the selected folder or selected note's folder; for multiple selections use the open note's folder. New note is direct; secondary creation and refresh are grouped. Use indentation and disclosure for hierarchy. Below 560 pt of workspace height, hide optional sidebar artwork to preserve room for notes and Settings. Show move destinations as selectable paths, with search for longer lists and the chosen destination beside the action. Retain rename, Trash and recovery. Compact mode preserves the open note. |
-| Extensions | Keep each service's identity, purpose and activation together. When a row is narrow, place management and activation controls below the description without hiding either. |
-| Document tools | Name conversion output choices directly as One PDF and Separate PDFs. Explain how to reorder multiple files. Compression shows file sizes beside the Original / Compressed preview control, stacking them when space is limited. Reflow footer actions in narrow windows. |
-
-## Writing and review
-
-| Surface | Rule |
-| --- | --- |
-| LaTeX and Overleaf | Align Files, source and PDF/Review headers. Show the source name above the editor. Keep Files available at every width. Show References from 650 pt locally and 740 pt with Overleaf. Keep it in the menu at every width. Group sync with Compile and separate them from Export and More when space allows. Compact Source returns from a supporting pane without losing context. |
-| Live collaborators | Show up to three initials beside Sync and a count for the rest. Below 850 pt, collapse multiple people to one count. Hide the control when alone. Match each cursor to its initials and briefly show the name on movement. Keep these marks outside the manuscript and Undo history. |
-| Overleaf comparison | Keep This Mac on the left and Overleaf on the right. Show Conflicts only for sections that can be resolved separately. Pair the selection colour with a check mark and keep the preview separate from applying changes. |
-| Overleaf review | Keep comments and changes in manuscript order. Show a reviewer menu only when there is a choice. Preserve whole conversations and keep an unsent reply visible when filters change. |
-| Project navigator | Files, Groups and Outline switch content at the top; use a labelled menu only when tabs cannot fit. Filter and Add sit above the tree. Use the shared TeX file symbol for `.tex` files so file types remain recognisable. Indentation shows outline depth; the separate Trash target sits below the tree. |
-| Markdown | Source and preview own their actions. A compact split names the other pane as a visible action. The outline is one navigable list, uses heading depth and has a header close action. |
-| Writer | Use one document toolbar. Anchor Undo and Redo beside file actions. Put zoom and Fit beside the page count in the footer. The trailing inspector groups type, paragraph and insertion tools under short headings. Pair insertion icons with names and show both column layouts together. Preserve selection when switching panes. |
-| Writing tools | Group actions under Write, References and Submit. When the segmented control cannot fit, show the categories as directly selectable rows rather than truncating names or hiding them in a menu. Use a 600 × 384 pt panel with equal action button widths. Keep each action beside its explanation, or below it when space is narrow. Review source changes before applying; show Before and After side by side or stacked, and disclose truncation. Name the removal count and Undo when reviewing unused entries. |
-| Submission check | Check the original first. Keep progress and actions fixed while findings scroll. Mark failed stages in red with a text label and name stopped stages for assistive technology. After a recheck, lead with the copy verdict and keep the original result visible. Distinguish citation and cross-reference passes. A verified copy does not imply journal acceptance. |
-| Review and notes | Put reply under its thread, identify the target, separate reading and sending, and keep drafts after errors. Stack composer actions when needed, keeping the submit action last. Explain that clearing manuscript questions moves the saved archive to Trash and stops a running review. Show an unknown author when a PDF annotation has no name. PDF replies are annotations; Overleaf replies use its authenticated review connection. |
-| Settings | Group categories under Preferences, Workspaces and System. Below 540 pt put the section picker between Settings and Done. Omit a repeated heading. Centre labels against controls. Allow 12 pt between related switches and 8 pt between shortcut rows. List workspace shortcuts in navigation order, then Resume actions. Use rules between groups and one shared frame per section in Pop. In Surf, place Library access above OpenAlex. Explain Keychain storage and possible charges. |
-| Overleaf accounts | Use a sidebar for accounts or a single picker below 640 pt of dialogue width. Keep the name, plan and Git token together. Keep the local project count beside Remove account and confirm the consequences before removal. |
-
-Keep one active document header, fine rules between independently scrolling panes and a resize target at their boundary. Show local saving by the title, PDF controls outside the canvas and stale output explicitly. Honour Reduce Motion in panel transitions.
+| Spacing | 8 between related controls, 12 between rows, 16 section inset, 20 between Home groups | Share the leading edge and align adjacent header rules. |
+| Action | Minimum 28 high, horizontal inset 10 or 6 for quiet actions | Centre icon and label together. Pop offsets standard buttons and menus by 1, primary buttons by 2. |
+| Toolbar | 32 × 32 target, 20 × 20 icon slot | Keep the target when the label collapses. Centre the glyph in the slot. |
+| Workspace navigation | 40 high, 4 vertical selection inset, 5 between icon and label | Centre icon-only actions. Shift a labelled group 1 pt towards the icon to balance the empty space in its slot. Collapse secondary labels first, then core labels. Keep the editor and an open library document available. |
+| Command row | Insets 14 horizontal and 7 vertical, query ≥34 high | Keep the search icon leading, Clear beside entered text and a visible focus ring. |
+| Document tabs | 38 high, 30 label height, 92–220 wide, inset 10, gap 4 | Truncate filenames in the middle. Preserve the selected tab and its 3 × 24 marker. |
+| Headings | Page 24 in 30, dialogue 17 in 22 (Retro 16.75), section semibold | Reserve the line box before laying out following rows. Allow longer text to wrap. |
+| Document names | 17 open document, 15 entry or tab, semibold serif | Keep the wordmark and filenames consistent across styles. Use quieter metadata. |
+| Reading and source | Body 16, callout 15, caption 14, small text 13 | LaTeX starts at 14 mono and Markdown at 16. Preserve saved sizes and native document formatting. |
+| Rules | One device pixel normally, 1 pt with Increase Contrast. Reserve 2 pt for emphasis, including Pop’s 1.5 pt stroke. | Extend structural rules through the scroll gutter. Keep adjacent rules continuous across split handles. |
+| Popovers | 320 compact filters, 480 diagnostic guidance | Anchor to the trigger and constrain to the viewport. |
 
 ## Symbols
 
-| Rule | Application |
-| --- | --- |
-| Original family | Draw remile's own icons on a 24-unit grid with a 1.6-unit starting stroke. File formats share a page silhouette and readable format labels. A stacked page distinguishes a LaTeX project from a `.tex` file. Keep Surf’s slim board, three distinct book spines for Reference and a single exhaust line for Shelter. |
-| PDF tools | Conversion pairs a page with a forward arrow, compression uses inward arrows, and combining uses overlapping pages with a plus. Keep their baseline and stroke consistent with the document family. |
-| Service identity | Overleaf uses an original botanical symbol; Copilot uses a pilot-headset motif; Obsidian retains its licensed stone; Zotero pairs a Z with a bookmark hanging from its upper stroke. Keep the service name or an accessible label. Do not copy provider marks or imply affiliation. |
-| Optical balance | Compare neighbours at 13, 16, 20 and 24 pt. Use a regular 16 pt mark in a 20 pt slot, with an 8 pt gap to text. Centre service marks on the whole row. Align selection marks to the first line. Keep each toolbar and its rule continuous across a collapsed split handle. |
-| Save and Export | Use the same 16 pt size and 1 pt upward offset for the paired original symbols in a 20 pt slot. Retain the 32 pt action target. |
-| Text alignment | Use the four original line symbols as one family. Keep line count, spacing and stroke consistent across left, centre, right and justified alignment. |
-| Custom symbol sizing | Configure EasySymbols assets at 125% of the requested point size inside the existing slot; their template guides otherwise make the visible artwork smaller than neighbouring native symbols. Do not enlarge hit areas or bitmap-scale native symbols. |
-| Home and navigation | Scale artwork to 110% within its existing slot; retain spacing and hit areas. Keep compact editor and menu symbols at their own sizes. |
-| Review | Use the original single comment symbol in the shared slot, with a text label or accessible name for the action. Match its visual weight to the neighbouring panel and reference controls. |
-| Appearance | Use the shared source-background, sun and moon artwork with the same slot and stroke as editor actions. Keep source background and interface appearance as separate actions. |
-| Use | Use icons where they aid recognition, navigation or action; remove duplicates and decoration that obscure meaning. Preserve the expressive Pop and Retro identities. Create matching symbols when needed. Icon-only controls have an accessible name, a consistent hit area and focus treatment. Never use an icon alone for warning or selection. |
-| Migration target | Replace every app-controlled icon with original EasySymbols artwork in the shared family, including status and formatting controls. Use common slots and optical balance in the artwork rather than per-SF-Symbol offsets. System-owned panels retain their native controls. Existing native fallbacks are migration work, not the finished design. |
-| Source and delivery | Keep original SVGs in [design/icons](design/icons); [runtime.txt](design/icons/runtime.txt) and [extra-symbols.json](design/extra-symbols.json) define the converted family. Package the generated [EasySymbols catalogue](design/RemileSymbols.xcassets) for SwiftUI and AppKit, with original SVGs as a fallback. Retain the notices for licensed artwork. |
-| Conversion | Regenerate every custom symbol with [generate_symbols.py](tools/generate_symbols.py) and the approved local EasySymbols CLI. Generate all weight and scale masters for compatible strokes; use approximate scales for filled artwork. The lock and artwork check detect stale assets. Apple asset compilation validates the catalogue; optical balance still requires in-app review. |
-| Verification | Review Pop and Retro in light and dark, increased contrast, actual sizes and paired opposite actions. Isolated concepts are not screenshots of the running app. |
+Use `SymbolIcon`, `SymbolLabel` and `RemileSymbol` for app-owned controls. Keep the regular weight and medium image scale. Compare neighbouring marks by visible area, stroke and centre at 13, 16, 20 and 24 pt.
 
-[Workspace layout and source ownership](design/workspace.md) · [Symbols and accessibility conventions](docs/details/workspace-layout.md)
+| Use | Drawing and placement |
+| --- | --- |
+| Standard and secondary | 16 pt in a 20 pt slot with 8 pt to text. Detail 13 pt, menu 14 pt. Centre service marks over the row. Align a checkbox to the capital letters of the first line. |
+| Original artwork | Start on a 24-unit grid with a 1.6-unit stroke. EasySymbols templates use 125% of the requested size inside the slot. Keep system symbols at native resolution. |
+| Home and navigation | Scale artwork to 110% within the same slot. Use the 18 pt slim board for Surf, three book spines for Reference and a single exhaust line for Shelter. |
+| File types and PDF | Share a page silhouette and readable format labels. Stack pages for a LaTeX project. Use a forward arrow for conversion, inward arrows for compression and overlapping pages with a plus for combining. |
+| Save and Export | Match both at 16 pt, raised 1 pt inside a 20 pt slot and a 32 pt target. Keep the action names available. |
+| Editor | Keep the same line count and stroke across the four text alignments. Use one comment mark for review. Separate the source background action from the sun and moon controls. |
+| Services | Preserve the reMarkable scribble, Zotero bookmark, licensed Obsidian stone, Overleaf leaf and Copilot headset. Keep service names accessible and retain licence notices. |
+
+Keep original SVGs in [design/icons](design/icons). [runtime.txt](design/icons/runtime.txt) and [extra-symbols.json](design/extra-symbols.json) select the family. Generate the [catalogue](design/RemileSymbols.xcassets) with [generate_symbols.py](tools/generate_symbols.py) and EasySymbols. Use all masters for compatible strokes and approximate scales for filled artwork. Keep original SVG fallbacks and native system panels. Use original EasySymbols assets for new app-owned symbols and as replacements for remaining native fallbacks. Correct optical balance in the artwork.
+
+## Decisions and controls
+
+| User task | Control and behaviour |
+| --- | --- |
+| Compare a few values | Show all values and their sources. Select a whole row, mark the choice and commit separately. Allow a blank choice where valid. |
+| Include several items | Give each row a checkbox. Show the selected count with the batch action. Preserve independent choices. |
+| Find one record | Searchable list or picker with enough context to tell similar names apart. |
+| Adjust one value | Anchor a menu to the current value. Use a popover for a short group of related changes. |
+| Review changes | Show context, alternatives, result and consequences in that order. Keep the draft in a modal until the user applies or cancels it. |
+| Choose a file, folder or printer | Use the native macOS panel. |
+
+Use the same [menu rows](Sources/Remile/App/RemileControls.swift) for buttons and [context menus](Sources/Remile/App/RemileContextMenus.swift). Right-click and Control-click inherit the active style. Align checkmarks, icons, labels, shortcuts and submenu arrows in reserved columns. Size rows at 28 high and menus at 152–480 wide. A dropdown shows up to ten rows. A context menu uses the available screen height. Scroll overflow and keep the selection in view.
+
+For the selected workspace, use the field colour in Retro, a raised primary fill in Pop and a 12% accent tint in Print. Retain the outline and expose the selected state to assistive technology.
+
+Keep keyboard focus distinct from selection. Escape cancels a pending choice. Return activates a safe, clearly marked default. Restore focus to the originating control on dismissal.
+
+## Progress and motion
+
+Use [RemileProgress](Sources/Remile/App/Design/RemileProgress.swift) next to the work it represents. Reserve the widest label and the indicator slot before work starts. Keep the label legible while the action is unavailable.
+
+| State | Layout |
+| --- | --- |
+| Inline spinner | Mini 14, small 16, regular 20. Centre on a label at least 20 high with an 8 pt gap. |
+| Stacked spinner | Centre above the label with an 8 pt gap. A regular indicator with one line needs 48. |
+| Progress bar | Leave 8 pt between the leading label and the rail. Use an 8 pt rail for mini and small, 10 pt for regular. A regular bar with one line needs 38 pt. Fill only a measured fraction. Use stripes for unknown duration. |
+| Compile | Keep the 20 pt icon slot and centre the group within 134 × 32 for Compile and Compiling. Compact width is 36. Reserve 32 × 32 for the adjacent menu or Stop action. |
+| Surf | In Import PDFs replace the chevron with a mini spinner centred in its 13 pt slot. In Tray exchange the 16 pt spinner for a tick beside the source, keeping the 8 pt gap. |
+| Updates and searches | Keep Check for Updates and Checking… in one frame. Show the real stage, provider, elapsed time, measured counts and Stop where available. Use tabular digits for changing counts. |
+| Failure | Keep partial work. Name the affected step and put recovery beside it. Leave Stop, Retry and completion states in the same action area. |
+
+Use [AnimationPolicy](Sources/Remile/App/AnimationPolicy.swift) for feedback (120 ms), disclosure (180 ms), navigation (220 ms) and panels (240 ms). Honour Reduce Motion and the Animations switch. Keep a static status visible when motion stops. Use `DeferredProgress` for short operations that should wait 350 ms before showing an indicator.
+
+## Placement and sizing
+
+| Action | Position |
+| --- | --- |
+| Back, Close or Done | Back leads the header. Close or Done ends the header or footer. Keep dismissal separate from applying edits. |
+| Workspace actions | Primary at the trailing edge of the header, frequent secondary actions alongside it. Group infrequent actions in a named menu. |
+| Cancel and confirm | Fix the footer during review. Put Cancel immediately before the final action. Stack actions with the primary last when space runs out. |
+| Remove or delete | Place beside the affected item. State the consequence and ask for confirmation when necessary. |
+
+Use [RemileDialogSize](Sources/Remile/App/RemileModal.swift). Keep the title, content and actions on a 16 pt inset, allowing for the scroll bar. Fit the window with 16 pt margins, or 24 pt for Overleaf comparison.
+
+| Modal | Preferred size |
+| --- | --- |
+| Confirmation / choice | 400 / 440 wide |
+| Form / management list | 480 / 600 wide |
+| Browser / split browser | 720 / 820 wide |
+| Document tools / Overleaf comparison | 940 / 1040 wide |
+| Publisher browser | Up to 1360 × 900 within the viewport |
+
+Scroll the body between a fixed header and footer. Wrap status above actions. Preserve size as progress or selection changes. Multi-file review uses a sidebar from 820 wide and compact navigation below it. Keep compared values visible and the Git comparison window resizable.
+
+## Home and the coast
+
+| Home region | Geometry and content |
+| --- | --- |
+| Page | Centre content up to 1120 pt wide. At window widths of 730 pt and above, use 36 pt side margins and 22 pt top and bottom margins. Below that, use 20 and 16 pt respectively. |
+| Opening | At 1120 × 232, reserve 458 for text and fill the rest with artwork. Use one outer frame and one dividing rule. |
+| Banner layout | Measure the width after subtracting the page margins. Below 640 pt of content width, use the compact heading and place the full-width coast beneath the actions. From 640 pt, place the coast beside the text. With 20 pt margins on each side, the switch occurs at a window width of 680 pt. |
+| Short windows | In a wide window under 670 pt high, reduce the banner inset from 24 to 16 pt and the illustration’s minimum height limit from 232 to 204 pt. Compact recent rows when the content is at least 810 pt wide. |
+| Heading and actions | Keep a two-line heading where it fits. Print emphasises “Across time,” in italics. Retro and Pop accent “a few words”. Keep Continue, Open and Search together. Emphasise the filename. Put Take the tour in Help and the User guide. |
+| Recent documents | Give the list the wider column. Keep project type, location and date quieter than the filename. Start row rules at the text column, 40 from the edge (12 inset, 20 icon, 8 gap). |
+| New document and PDF tools | Join both groups in one 210 pt panel. Align its 38 pt headers with Recent documents. Make action rows 34 pt high. Below 730 pt window width move the panel under recent work, or above an empty list. Stack the two groups below 460 pt. |
+
+### Illustration
+
+[CoastScene and CoastalSky](Sources/Remile/Home/CoastalSky.swift) define the framing and stars. The [drawing tool](tools/render_coast.swift) and [live view](Sources/Remile/Home/CoastIllustration.swift) use the same coordinates. Keep the horizon, cottage, tower, boat, piers and bright stars in the same places across styles. Fit each frame by cropping at a constant aspect ratio.
+
+| Scene | Origin in drawing units | Extent | Treatment |
+| --- | --- | --- | --- |
+| Home | (−265, 0) | 880 × 310 | Fill the height. Keep the lantern and boat in frame. Let the beam fade across the bay. |
+| Sidebar and Appearance | (−700, 0) | 1314 × 310 | Place the wordmark over open sky on the left. End the static beam before the lettering. |
+| Harbour | (60, −16) | 420 × 420 | Frame both piers and the inlet above the drop label. If space runs short, return the height to the library list and keep a drop target up to 64 high. |
+
+Light shows the sun. Dark shows the crescent, stars and beam. Start the beam at the lantern glass at (375, 89), soften its edges and reduce its intensity with distance. Keep the tower still. Print and the sidebar use a static beam. Where motion is enabled the sweep is ±2.2° over 9.6 seconds. Respect the artwork preference.
+
+## Settings
+
+| Area | Rule |
+| --- | --- |
+| Navigation | Group Preferences, Workspaces and System. Use a 176 pt sidebar. Reduce it to 142 pt below 630 pt window width. Below 540 pt replace it with a section picker between Settings and Done. Omit repeated titles. |
+| Appearance | Preview each style with the actual sidebar banner. Allow at least 150 pt per preview and 10 pt between them. Stack them when they no longer fit. Give labels a minimum height of 32 pt. Mark the current style with a tick and fill. |
+| Color mode | Keep the 220 pt selector beside its label or below it in narrow layouts. Preserve the separate LaTeX syntax choice. |
+| Controls and shortcuts | Centre labels against controls. Allow 12 between related switches and 8 between shortcut rows. Show workspaces in navigation order, then Resume actions. Separate groups with rules. Use one frame per section in Pop. |
+| Surf | Place Library access above OpenAlex. Explain separate sign-in, Keychain storage and possible charges where the choice is made. |
+
+## Search and workspace navigation
+
+Search, Surf, Reference and Overleaf share [WorkspaceQueryField](Sources/Remile/App/Design/WorkspaceCommandBar.swift) and [WorkspaceRule](Sources/Remile/App/Design/WorkspaceRule.swift). Keep the query and its actions reachable in a narrow window.
+
+### Search and Surf
+
+| Surface | Rule |
+| --- | --- |
+| Search | Group query, filters, evidence and provider. Count folders beside the control. Pair each passage with its verdict and location. Show the assessment and source in detail. Name the provider once under Citation evidence. Keep Results available in compact preview. |
+| Library | Show parent paths for duplicate folder names. Give each folder Search and a separate maintenance menu. Expose all three format choices. Reset changes the filter draft and Apply commits it. Group file, status and OCR action in Index Status. Stack filters and pagination when necessary. |
+| Surf | Centre the query over Library access and Tray, then move it to the toolbar on submission. Keep availability, tray actions and PDF preview beside results. Provide a return action in compact detail. Give empty results the full width and partial results a Retry action. |
+| Access | Both Library access actions open Settings → Surf. Keep the chosen institution available during public checks and name it on the open action. Keep Open in browser beside page controls. Explain temporary sessions and offer browser import if collection fails. |
+| Tray | Count items beside each heading. Align the checkbox to the first title line. Only a verified PDF is ready. Put selection, ready count, destination and Download on one line when they fit. Keep failed and unselected items after saving. Offer removal on each row. |
+
+### Reference
+
+| Surface | Rule |
+| --- | --- |
+| Catalogue | Keep query and Add in the header. Name the library and count. Align Title to the leading edge and centre the other headings. Retain the sort mark on truncation. Allow intentional horizontal scrolling without bounce. Keep Libraries, Details and a way back in compact layouts. |
+| Inspector | Lead with the selected title and Edit when available. Put labels above full-width values, keep inline editing and place citation-key actions with metadata. |
+| Paper search | Distinguish no matches from failure. Pair the error with Retry. Expose the selected result to assistive technology. |
+| Attachments | Scroll full filenames and sizes. Keep Select all, count and removal visible. Explain what happens to original files. |
+| Review | Fix title and actions around scrollable fields. Show current and proposed values together. Keep a searchable queue beside detail or use All references in compact layouts. |
+| Duplicates | Show base records, conflicting values and sources, then the merged result. Preserve choices. Distinguish collection merges from metadata alignment across libraries. |
+| Connect libraries | Search reMarkable sources and library matches side by side. On small screens choose a source first, then show its name and Back above the matches. Keep Connect with the target. Explain that records and files stay separate. |
+
+### Projects, notes and tools
+
+| Surface | Rule |
+| --- | --- |
+| Overleaf | Start in All projects and list view. Honour the saved grid choice. Keep accounts, tags and tag creation with the catalogue, and batch actions in its toolbar. Move storage below the name in narrow lists, leaving room for the trailing action. |
+| Accounts | Switch the sidebar to a picker below 640 dialogue width. Group name, plan and Git token. Show the local project count beside Remove account and confirm the consequences. |
+| Storage | Scope a row action to its project. In bulk Free Up Space distinguish pending checks, available copies and unavailable copies. Explain failed checks, unverified changes and the move to Trash. |
+| Shelter | Align tree and editor headers. Centre the writing area at up to 800 wide with at least 24 inset. Preserve the open note in compact mode. Hide optional sidebar art below 560 workspace height. |
+| Notes | Create in the selected folder or the selected note’s folder. For multiple selections use the open note’s folder. Keep New note direct. Group other creation and refresh actions. Indent children and retain disclosure, rename, Trash and recovery. List move paths, offer search for long lists and name the chosen path beside Move. |
+| Extensions | Group identity, purpose and activation. Move controls below the description when narrow. Show installed extensions as Name (Category) with the shared extension icon. Reserve Remove for user additions. |
+| PDF tools | Offer One PDF and Separate PDFs. Explain file reordering. Keep sizes beside Original / Compressed, stacking as needed. Reflow footer actions in narrow windows. |
+
+## Writing and review
+
+Keep one active document header, fine rules between scrolling panes and a resize target on each boundary. Put save state by the title, PDF controls outside the canvas and an explicit notice on stale output.
+
+### Editors
+
+| Surface | Rule |
+| --- | --- |
+| LaTeX and Overleaf | Align Files, source and PDF/Review headers. Show the filename above the source. Keep Files available. Show References from 650 wide locally and 740 with Overleaf. Always keep it in the menu. Group Sync with Compile and separate Export and More when space allows. Compact Source restores the editor position. |
+| Project navigator | Switch Files, Groups and Outline at the top. Use a labelled menu only when tabs cannot fit. Keep Filter and Add above the tree and Trash below it. Use the TeX file symbol for `.tex` and indentation for outline depth. |
+| Collaborators | Show up to three initials beside Sync and count the rest. Below 850 wide reduce multiple names to one count. Hide the control when alone. Match cursors to initials and briefly show names on movement. Keep presence outside the manuscript and Undo history. |
+| Markdown | Source and preview own their actions. In compact mode name the other pane on the switch action. Give the outline one navigable list, heading indentation and a header close action. |
+| Writer | Keep Undo and Redo with file actions in one toolbar. Group zoom, Fit and page count in the footer. Group inspector tools by type, paragraph and insertion. Label insertion icons, show both column layouts together and preserve selection between panes. |
+
+### Review and submission
+
+| Surface | Rule |
+| --- | --- |
+| Writing tools | Use 600 × 384 with equal action widths. Show Write, References and Submit as segments or full-width rows. Place actions beside explanations or below when narrow. |
+| Proposed changes | Review Before and After side by side or stacked. Disclose truncation. Show the removal count and Undo when reviewing unused references. |
+| Submission check | Check the original first. Keep progress and actions fixed while findings scroll. Pair red failed stages with text. Name stopped stages for assistive technology. Distinguish citation and cross-reference passes. |
+| Submission copy | Apply selected fixes to a copy and recheck it. Lead with the copy verdict and retain the original result. Offer export or explicit application to the source after verification. Journal acceptance is a separate decision. |
+| Overleaf comparison | Put This Mac on the left and Overleaf on the right. Show Conflicts for independently resolvable sections. Mark choices with colour and a tick. Separate preview from applying changes. |
+| Overleaf review | Keep conversations complete and in manuscript order. Offer the reviewer menu only for multiple choices. Preserve unsent replies through filter changes. Keep Offline in the header row. When the row cannot fit, hide the disabled refresh action while offline and restore it when online. |
+| Review and notes | Identify the thread above its reply. Keep sending last and retain drafts on failure. Explain that clearing manuscript questions moves the saved archive to Trash and stops a running review. Identify unnamed PDF authors as unknown. PDF replies are annotations. Overleaf replies use its authenticated review connection. |
+
+## Verification
+
+Use synthetic documents for captures. Check the same content and window size before and after each change of style. Compare both visible artwork and the accessibility frames of the controls.
+
+| Check | Acceptance criteria |
+| --- | --- |
+| Retro, Pop and Print × Light and Dark | The same targets stay under the pointer. Type remains legible. The document, selection, saved style and separate colour preference survive reopening. |
+| [Navigation](Tests/RemileTests/UI/NavigationOptics.swift) | Check all seven destinations at 560 and 1200 pt. Compare selected and idle marks to the same selection area. Allow at most 2.5 pt horizontal and 2 pt vertical displacement. Leave at least 2 pt clear around an icon alone and 4 pt around a labelled group. |
+| Home at 560, 640 and 1200 wide | Check that a 640 pt window shows the coast below the actions. At 639 and 640 pt of content width, check the change from stacked to side by side in all three styles. Check a shallow window, an empty list, a long project name and artwork off. Keep the two tool groups joined and the illustration flush with the frame. |
+| Sidebar, Harbour and Settings | Compare the sun, crescent, brightest stars, tower and boat at actual size. Inspect the narrow section picker, stacked style previews and selection mark. |
+| Menus and keyboard | Exercise right-click, Control-click, keyboard navigation, shortcuts, submenu, scroll, Escape and focus return. Check the last action on a long menu. |
+| Idle, busy, stopped and failed | Compare Compile, Import PDFs, update checks, a counted bar and an unknown duration. No movement of neighbouring actions or changes to the modal size. |
+| Accessibility | Review Increase Contrast, Reduce Motion, keyboard-only use and spoken names. Inspect adjacent marks in context at normal scale. |
+
+| Implementation check | What it covers |
+| --- | --- |
+| [Workspace appearance](Tests/RemileTests/WorkspaceAppearanceTests.swift) and [menu routing](Tests/RemileTests/ContextMenuRoutingTests.swift) | Preferences, geometry, focus and context actions |
+| [Design checks](tools/check_design_system.sh) and [component specimens](Tests/DesignSystemChecks/main.swift) | Colour contrast, control heights and rendered states |
+| [Artwork catalogue](tools/catalog_artwork.py) | Use `--check` to detect missing or stale artwork. Check the [symbol conventions](docs/details/workspace-layout.md) before changing an asset. |
+
+## References
+
+Use the local Interface studies for direction. Verify dimensions in the Mac app and retain remile’s own artwork and branding.
+
+| Study | Use |
+| --- | --- |
+| `neo-brutalism-ui-main` and `neobrutalism-components-main` | Pop’s firm edges, grouped colours and short shadows |
+| `retro-futuristic-ui-design` | Retro’s restrained materials, geometry and monospaced controls |
+| `awesome-design-md/design-md/nintendo-2001/DESIGN.md` | Retro’s canvas, panels and signal colours |
+| `awesome-design-md/design-md/dell-1996/DESIGN.md` | Pop’s catalogue headings and colour blocks |
+| `awesome-design-md/design-md/wired/DESIGN.md` | Editorial contrast between headlines, text and metadata |
+| `awesome-design-md/design-md/claude/DESIGN.md` | Relationships between serif headlines and quieter controls |
+
+Use Open Symbols for concept studies and EasySymbols for custom assets. Review hierarchy, spacing and type with impeccable. Inspect the native window with Peekaboo. Identify test windows and design studies when sharing screenshots.

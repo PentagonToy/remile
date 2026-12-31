@@ -278,7 +278,7 @@ struct OverleafLibraryWorkspace: View {
             VStack(spacing: 0) {
                 header(folderTitle: title, showingTags: browsingTags, compact: compact)
                     .padding(.horizontal, 16).padding(.vertical, 6).background(RemileStyle.editorBar)
-                WorkspaceRule(subdued: theme == .retro)
+                WorkspaceRule(subdued: theme != .pop)
                 if compact {
                     compactTagSelector(filterTitle, account: account, navigation: navigation)
                     projectBrowser

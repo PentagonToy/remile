@@ -34,7 +34,7 @@ mkdir -p "$application/Contents/MacOS" "$application/Contents/Resources"
 xcrun actool --compile "$application/Contents/Resources" --platform macosx --minimum-deployment-target 14.0 \
     --output-format human-readable-text --warnings --notices design/RemileSymbols.xcassets
 mkdir -p "$application/Contents/Resources/Brand"
-artwork=(others/brand/{icons,banners,wordmarks,scenes}/*.svg(N) others/symbols/{actions,documents,providers,reference}/*.svg(N))
+artwork=(others/brand/scenes/*.{jpg,png} others/brand/{icons,banners,wordmarks,scenes}/*.svg(N) others/symbols/{actions,documents,providers,reference}/*.svg(N))
 cp "${artwork[@]}" "$application/Contents/Resources/Brand/"
 mkdir -p "$application/Contents/Resources/RemileIcons"
 while IFS= read -r icon; do

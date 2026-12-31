@@ -127,7 +127,7 @@ struct ReaderSplit<Pane: View, Content: View>: View {
             if canResize {
                 WorkspaceRule(vertical: true).padding(.top, edgeStart)
             }
-            RoundedRectangle(cornerRadius: theme == .retro ? 0 : 1).fill(RemileStyle.secondaryInk.opacity(contrast == .increased ? 1 : 0.55))
+            RoundedRectangle(cornerRadius: theme == .pop ? 1 : 0).fill(RemileStyle.secondaryInk.opacity(contrast == .increased ? 1 : 0.55))
                 .frame(width: 2, height: 36)
                 .opacity(active ? 1 : 0)
                 .animation(!reduceMotion ? RemileMotion.feedback : nil, value: active)

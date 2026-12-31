@@ -2,7 +2,7 @@
 
 ## Interface principles
 
-Keep the document in front. Use familiar macOS controls, quiet surfaces and gold for selection or the main action. Keep the lighthouse in places where it has room.
+Keep the document in front. Use familiar macOS controls, quiet surfaces and the current theme’s accent for selection or the main action. Keep the lighthouse in places where it has room.
 
 | Element | Pattern |
 | --- | --- |
@@ -30,7 +30,7 @@ Search starts with a single **Add to Library…** action when it has no folders.
 
 Each named split remembers its manually adjusted width. Portable settings include these widths. Reopen a workspace after importing a settings file to apply its saved split widths.
 
-Workspace entry, library layout changes and panels use short transitions. PDF previews keep their reading position when panes change size. Drag anywhere along a divider to resize its panes. The divider takes the accent colour on hover. Turn off **Animations** in **Settings → Appearance** or use macOS Reduce Motion to suppress added motion. Decorative motion stops when their window loses focus or their view closes.
+Workspace entry, library layout changes and panels use short transitions. PDF previews keep their reading position when panes change size. Drag anywhere along a divider to resize its panes. The divider takes the accent colour on hover. Turn off **Animations** in **Settings → Appearance** or use macOS Reduce Motion to suppress added motion. Decorative motion stops when the window loses focus or the view closes.
 
 ## Sources
 
@@ -59,8 +59,8 @@ A new, empty Markdown draft closes without a save question. Entered text or whit
 
 ## Interface style
 
-Open **Settings → Appearance** and choose **Retro** or **Pop**. **Color mode** separately controls System, Light, and Dark. The interface style changes workspace chrome, navigation, controls, and workspace artwork. Use the LaTeX settings to choose a syntax theme for the source editor.
+Open **Settings → Appearance** and choose **Retro** for monospaced controls, **Pop** for rounded lettering or **Print** for serif type. This changes the headings, navigation, menus and artwork. Your editor font and document layout stay the same. Choose **System**, **Light** or **Dark** separately under **Color mode**. Use the LaTeX settings to choose a syntax theme for the source editor.
 
 ## Workspace palette
 
-The [remile design system](../../DESIGN.md#colour) defines the interface colours and their roles. The original brand artwork uses slate `#202C35`, paper `#F3EFE7`, ivory `#F3EADB`, gold `#926B32` and amber `#D6B777`.
+The [remile design system](../../DESIGN.md#styles-and-themes) defines the colours for each style and their roles.

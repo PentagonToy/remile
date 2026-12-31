@@ -235,7 +235,7 @@ struct EditorToolsPanel: View {
             }
             .background(theme.pane)
             .overlay {
-                if theme == .retro {
+                if theme != .pop {
                     Rectangle().strokeBorder(theme.ink.opacity(0.25)).allowsHitTesting(false)
                 }
             }

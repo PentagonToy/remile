@@ -12,12 +12,17 @@ enum RemileControl {
     static let compactPopoverWidth: CGFloat = 320
     static let guidancePopoverWidth: CGFloat = 480
 
-    // Reserve the same width when either the theme or the selected state changes.
+    // Reserve the widest face, including selected rows, so switching style never moves a tab.
+    private static let labelFonts = WorkspaceVisualTheme.allCases.map { theme in
+        let face = theme.typeface
+        let font = NSFont.systemFont(ofSize: face.size, weight: .semibold)
+        guard let descriptor = font.fontDescriptor.withDesign(face.appKit) else { return font }
+        return NSFont(descriptor: descriptor, size: face.size) ?? font
+    }
+
     static func labelWidth(_ title: String) -> CGFloat {
         let title = title as NSString
-        let retro = NSFont.monospacedSystemFont(ofSize: WorkspaceVisualTheme.retro.controlPointSize, weight: .semibold)
-        let pop = NSFont.systemFont(ofSize: WorkspaceVisualTheme.pop.controlPointSize, weight: .semibold)
-        return ceil(max(title.size(withAttributes: [.font: retro]).width, title.size(withAttributes: [.font: pop]).width))
+        return ceil(labelFonts.reduce(CGFloat.zero) { max($0, title.size(withAttributes: [.font: $1]).width) })
     }
 }
 
@@ -49,13 +54,13 @@ struct RemileActionStyle: ButtonStyle {
             .foregroundStyle(configuration.role == .destructive ? RemileStyle.warning : emphasis == .primary ? theme.primaryInk : theme.ink)
             .background(emphasis == .primary ? theme.primaryFill : emphasis == .quiet ? .clear : theme.field, in: shape)
             .overlay {
-                if theme == .retro && emphasis != .quiet {
+                if theme != .pop && emphasis != .quiet {
                     shape
-                        .strokeBorder(RemileStyle.ink.opacity(emphasis == .primary ? 0.62 : 0.38), lineWidth: 1)
+                        .strokeBorder(theme.ink.opacity(emphasis == .primary ? 0.62 : 0.38), lineWidth: 1)
                         .allowsHitTesting(false)
                     if enabled && configuration.isPressed {
                         shape
-                            .strokeBorder(emphasis == .primary ? RemileStyle.onAccent.opacity(0.52) : theme.accent.opacity(0.66), lineWidth: 1)
+                            .strokeBorder(emphasis == .primary ? theme.onAccent.opacity(0.52) : theme.accent.opacity(0.66), lineWidth: 1)
                             .padding(2)
                             .allowsHitTesting(false)
                     }
@@ -76,7 +81,7 @@ struct RemileSwitchStyle: ToggleStyle {
     @RemileMotionDisabled private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
-        let retro = theme == .retro
+        let retro = theme != .pop
         let on = configuration.isOn
         let track = RoundedRectangle(cornerRadius: theme.controlRadius)
         let thumb = RoundedRectangle(cornerRadius: retro ? 0 : 2)
@@ -156,8 +161,8 @@ struct RemileSegmentedControl<Selection: Hashable>: View {
                                 RoundedRectangle(cornerRadius: theme.controlRadius)
                                     .fill(theme == .pop ? theme.primaryFill : theme.accent.opacity(inToolbar ? 0.16 : 0.22))
                                     .overlay {
-                                        if theme == .retro {
-                                            RoundedRectangle(cornerRadius: theme.controlRadius).strokeBorder(RemileStyle.accent.opacity(0.7))
+                                        if theme != .pop {
+                                            RoundedRectangle(cornerRadius: theme.controlRadius).strokeBorder(theme.accent.opacity(0.7))
                                         }
                                     }
                                     .popFrame(theme == .pop, radius: theme.controlRadius)
@@ -175,8 +180,8 @@ struct RemileSegmentedControl<Selection: Hashable>: View {
             .background(inToolbar ? Color.clear : theme.field, in: RoundedRectangle(cornerRadius: theme.controlRadius))
             .popFrame(theme == .pop && !inToolbar, radius: theme.controlRadius)
             .overlay {
-                if theme == .retro && !inToolbar {
-                    RoundedRectangle(cornerRadius: theme.controlRadius).strokeBorder(RemileStyle.ink.opacity(0.22))
+                if theme != .pop && !inToolbar {
+                    RoundedRectangle(cornerRadius: theme.controlRadius).strokeBorder(theme.ink.opacity(0.22))
                         .allowsHitTesting(false)
                 }
             }
@@ -188,6 +193,7 @@ struct RemileSegmentedControl<Selection: Hashable>: View {
 struct RemileMenuLabel<Label: View>: View {
     var iconOnly = false
     var showsIndicator = true
+    var busy = false
     var minimumHeight = RemileControl.height
     var minimumLabelWidth: CGFloat? = nil
     @ViewBuilder let label: () -> Label
@@ -201,25 +207,33 @@ struct RemileMenuLabel<Label: View>: View {
         HStack(spacing: RemileControl.spacing) {
             label()
             if showsIndicator {
-                SymbolIcon(systemName: "chevron.down", slot: RemileSymbol.detailSize, pointSize: 10)
-                    .foregroundStyle(RemileStyle.secondaryInk).accessibilityHidden(true)
+                Group {
+                    if busy {
+                        RemileProgress(tint: theme.ink).controlSize(.mini)
+                    } else {
+                        SymbolIcon(systemName: "chevron.down", slot: RemileSymbol.detailSize, pointSize: 10)
+                            .foregroundStyle(theme.secondaryInk)
+                    }
+                }
+                .frame(width: RemileSymbol.detailSize, height: RemileSymbol.detailSize)
+                .accessibilityHidden(true)
             }
         }
         .font(theme.controlFont)
-        .foregroundStyle(RemileStyle.ink)
+        .foregroundStyle(busy ? theme.secondaryInk : theme.ink)
         .padding(.horizontal, padding)
         .frame(minWidth: max(iconOnly ? RemileControl.toolHit : RemileControl.height, contentWidth), minHeight: minimumHeight)
         .background(theme.field, in: RoundedRectangle(cornerRadius: theme.controlRadius))
         .overlay {
-            if theme == .retro {
-                RoundedRectangle(cornerRadius: theme.controlRadius).strokeBorder(RemileStyle.ink.opacity(0.38))
+            if theme != .pop {
+                RoundedRectangle(cornerRadius: theme.controlRadius).strokeBorder(theme.ink.opacity(0.38))
                     .allowsHitTesting(false)
             }
         }
         .popFrame(theme == .pop, radius: theme.controlRadius, depth: enabled ? 1 : 0)
         .contentShape(Rectangle())
         .modifier(RemilePointerFeedback())
-        .opacity(enabled ? 1 : 0.4)
+        .opacity(enabled || busy ? 1 : 0.4)
     }
 }
 
@@ -242,6 +256,7 @@ struct RemileMenuCommand {
 struct RemileCommandMenu<Label: View>: View {
     let title: String
     var iconOnly = false
+    var busy = false
     var minimumHeight = RemileControl.height
     var minimumLabelWidth: CGFloat? = nil
     var showsIndicator = false
@@ -264,7 +279,7 @@ struct RemileCommandMenu<Label: View>: View {
                     .allowsHitTesting(false).accessibilityHidden(true)
             }
             .onChange(of: theme) { visibility.wrappedValue = false }
-            .disabled(commands.isEmpty)
+            .disabled(commands.isEmpty || busy)
             .accessibilityLabel(title)
     }
 
@@ -305,10 +320,10 @@ struct RemileCommandMenu<Label: View>: View {
                 if showsIndicator { SymbolIcon(systemName: "chevron.down", slot: RemileControl.iconSlot - 4, pointSize: RemileSymbol.detailSize) }
             }
             .frame(width: showsIndicator ? nil : RemileControl.toolHit, height: RemileControl.toolHit)
-            .foregroundStyle(RemileStyle.ink).contentShape(Rectangle())
+            .foregroundStyle(theme.ink).contentShape(Rectangle())
             .modifier(RemilePointerFeedback())
         } else {
-            RemileMenuLabel(minimumHeight: minimumHeight, minimumLabelWidth: minimumLabelWidth, label: label)
+            RemileMenuLabel(busy: busy, minimumHeight: minimumHeight, minimumLabelWidth: minimumLabelWidth, label: label)
         }
     }
 }
@@ -404,7 +419,7 @@ struct RemileMenuChoices<Selection: Hashable>: View {
                             HStack(spacing: RemileControl.spacing) {
                                 if showsCheckmarks {
                                     SymbolIcon(systemName: "checkmark", slot: RemileSymbol.detailSize, pointSize: 10)
-                                        .foregroundStyle(RemileStyle.accent).opacity(selected ? 1 : 0).accessibilityHidden(true)
+                                        .foregroundStyle(theme.accent).opacity(selected ? 1 : 0).accessibilityHidden(true)
                                 }
                                 if showsIcons {
                                     rowIcon(option)
@@ -412,7 +427,7 @@ struct RemileMenuChoices<Selection: Hashable>: View {
                                         .accessibilityHidden(true)
                                 }
                                 Text(label(option)).font(rowFont?(option) ?? theme.controlFont).lineLimit(1).truncationMode(.middle)
-                                    .foregroundStyle(isDestructive?(option) == true ? RemileStyle.warning : RemileStyle.ink)
+                                    .foregroundStyle(isDestructive?(option) == true ? RemileStyle.warning : theme.ink)
                                     .layoutPriority(1)
                                 Spacer(minLength: 0)
                                 if let key {
@@ -467,12 +482,12 @@ struct RemileMenuChoices<Selection: Hashable>: View {
         .onKeyPress(.escape) { dismiss(); return .handled }
         .onKeyPress(action: typeAhead)
         .font(theme.controlFont)
-        .foregroundStyle(RemileStyle.ink)
+        .foregroundStyle(theme.ink)
         .frame(width: listWidth(extraIconColumn: showsIcons && showsCheckmarks, overflows: overflows),
                height: CGFloat(visibleRows) * RemileControl.height)
         .background(theme.field)
         .overlay {
-            if theme == .retro {
+            if theme != .pop {
                 Rectangle().strokeBorder(theme.ink.opacity(0.42)).allowsHitTesting(false)
             }
         }
@@ -494,16 +509,13 @@ struct RemileMenuChoices<Selection: Hashable>: View {
     }
 
     private func listWidth(extraIconColumn: Bool, overflows: Bool) -> CGFloat {
-        let font = theme == .retro
-            ? NSFont.monospacedSystemFont(ofSize: theme.controlPointSize, weight: .regular)
-            : NSFont.systemFont(ofSize: theme.controlPointSize)
         let gap = RemileControl.spacing
         let iconWidth = extraIconColumn ? RemileSymbol.detailSize + gap : 0
         let fixedWidth = rowInset * 2 + RemileSymbol.detailSize + gap * 2 + iconWidth
         let scrollerWidth = overflows ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
         let widest = options.map { option -> CGFloat in
-            let titleWidth = (label(option) as NSString).size(withAttributes: [.font: font]).width
-            let keyWidth = shortcut?(option).map { (Self.keyLabel($0) as NSString).size(withAttributes: [.font: font]).width + gap } ?? 0
+            let titleWidth = RemileControl.labelWidth(label(option))
+            let keyWidth = shortcut?(option).map { RemileControl.labelWidth(Self.keyLabel($0)) + gap } ?? 0
             let trailingIcon = hasSubmenu?(option) == true ? RemileSymbol.detailSize + gap : 0
             return titleWidth + keyWidth + trailingIcon
         }.max() ?? 0
@@ -573,7 +585,7 @@ struct WorkspaceTabs<Selection: Hashable>: View {
         let labelWidth = RemileControl.labelWidth(name)
         return Button { selection = option } label: {
             Text(name).font(theme.controlFont.weight(selected ? .semibold : .regular))
-                .lineLimit(1).foregroundStyle(selected ? RemileStyle.ink : RemileStyle.secondaryInk)
+                .lineLimit(1).foregroundStyle(selected ? theme.ink : theme.secondaryInk)
                 .frame(idealWidth: labelWidth, maxWidth: labelWidth)
                 .padding(.horizontal, horizontalPadding).frame(height: height)
                 .modifier(WorkspaceTabSelection(selected: selected, verticalInset: RemileControl.tabVerticalInset))
@@ -594,12 +606,12 @@ struct WorkspaceTabSelection: ViewModifier {
     func body(content: Content) -> some View {
         content
             .background {
-                if selected && theme == .retro {
+                if selected && theme != .pop {
                     RoundedRectangle(cornerRadius: theme.controlRadius)
-                        .fill(theme.field)
+                        .fill(theme == .print ? theme.accent.opacity(0.12) : theme.field)
                         .overlay {
                             RoundedRectangle(cornerRadius: theme.controlRadius)
-                                .strokeBorder(RemileStyle.ink.opacity(0.36))
+                                .strokeBorder(theme.ink.opacity(0.36))
                         }
                         .padding(.horizontal, Self.borderInset).padding(.vertical, verticalInset)
                         .allowsHitTesting(false)
@@ -680,7 +692,7 @@ struct RemilePointerFeedback: ViewModifier {
     func body(content: Content) -> some View {
         content.overlay {
             RoundedRectangle(cornerRadius: theme.controlRadius)
-                .fill(RemileStyle.ink.opacity(enabled && pointer.hovering ? 0.045 : 0))
+                .fill(theme.ink.opacity(enabled && pointer.hovering ? 0.045 : 0))
                 .padding(.horizontal, horizontalInset).padding(.vertical, verticalInset)
                 .allowsHitTesting(false)
         }.onHover { pointer.hovering = $0 }

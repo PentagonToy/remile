@@ -56,7 +56,7 @@ private struct RemileModal<Dialog: View>: ViewModifier {
                 if presented {
                     GeometryReader { geometry in
                         ZStack {
-                            Color.black.opacity(theme == .retro ? 0.53 : 0.37)
+                            Color.black.opacity(theme != .pop ? 0.53 : 0.37)
                                 .ignoresSafeArea().contentShape(Rectangle()).onTapGesture {}
                                 .accessibilityHidden(true)
                             dialog(geometry.size)
@@ -78,11 +78,11 @@ struct RemileDialogSurface: ViewModifier {
         content.background(theme.canvas)
             .clipShape(shape)
             .overlay {
-                if theme == .retro {
+                if theme != .pop {
                     shape.strokeBorder(theme.ink.opacity(contrast == .increased ? 0.7 : 0.48)).allowsHitTesting(false)
                 }
             }
-            .shadow(color: theme == .retro ? .black.opacity(0.26) : .clear, radius: 5, y: 5)
+            .shadow(color: theme != .pop ? .black.opacity(0.26) : .clear, radius: 5, y: 5)
             .popFrame(theme == .pop, radius: theme.cardRadius, depth: 5)
             .accessibilityElement(children: .contain)
     }
@@ -96,6 +96,7 @@ struct RemileDialogTitle: View {
 
     var body: some View {
         Text(title).font(theme.dialogHeadingFont)
+            .frame(minHeight: 22, alignment: .leading)
             .accessibilityAddTraits(.isHeader)
     }
 }

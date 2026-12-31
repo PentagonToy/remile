@@ -3,6 +3,7 @@ import UniformTypeIdentifiers
 
 struct ReferenceSidebarDisclosure: View {
     static let inset: CGFloat = 10
+    @Environment(\.workspaceVisualTheme) private var theme
     let title: String
     @Binding var expanded: Bool
     var minimumHeight = RemileControl.height
@@ -19,7 +20,7 @@ struct ReferenceSidebarDisclosure: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .font(RemileType.callout)
+        .font(theme.panelHeadingFont)
         .accessibilityValue(expanded ? "Expanded" : "Collapsed")
     }
 }
@@ -33,7 +34,6 @@ struct ReferenceHarbour: View {
     @Binding var dropTarget: Bool
     let receive: ([NSItemProvider]) -> Bool
 
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.workspaceVisualTheme) private var theme
     @AppStorage("editor.sidebarArtwork") private var showsArtwork = true
@@ -47,7 +47,7 @@ struct ReferenceHarbour: View {
         let height = illustrated ? size.height : min(size.height, 64)
         VStack(spacing: 0) {
             ReferenceSidebarDisclosure(title: "Harbour", expanded: $expanded, minimumHeight: Self.headerHeight)
-                .foregroundStyle(isDragging ? RemileStyle.accent : RemileStyle.ink)
+                .foregroundStyle(isDragging ? theme.accent : theme.ink)
                 .padding(.horizontal, ReferenceSidebarDisclosure.inset)
             if height >= 44 {
                 dropArea(height: height, illustrated: illustrated)
@@ -81,7 +81,7 @@ struct ReferenceHarbour: View {
         .background(theme.field)
         .clipShape(outline)
         .overlay {
-            if theme == .retro {
+            if theme != .pop {
                 outline.strokeBorder(border, lineWidth: targeted ? 1.5 : 1).allowsHitTesting(false)
             }
         }
@@ -102,18 +102,11 @@ struct ReferenceHarbour: View {
     private func coast(width: CGFloat, height: CGFloat) -> some View {
         // Frame the harbour entrance, keeping the tower and both piers visible in a short pane.
         let side = max(width, height)
-        let crop = min(max(0, side * 0.47 - height / 2), side * 0.21)
-        return Group {
-            if theme == .pop, let image = RemileArtwork.image("cobalt-harbour", dark: scheme == .dark) {
-                Image(nsImage: image).resizable()
-                    .overlay { CobaltBeaconLight(scene: .harbour, animates: expanded) }
-            } else {
-                RetroCoastPicture(frame: .harbour)
-            }
-        }
-        .frame(width: side, height: side)
-        .offset(y: -crop)
-        .frame(width: width, height: height, alignment: .topTrailing)
-        .clipped().accessibilityHidden(true).allowsHitTesting(false)
+        let crop = min(max(0, side * 0.47 - height / 2), side * 0.18)
+        return CoastIllustration(scene: .harbour, animates: expanded && theme == .pop)
+            .frame(width: side, height: side)
+            .offset(y: -crop)
+            .frame(width: width, height: height, alignment: .topTrailing)
+            .clipped().accessibilityHidden(true).allowsHitTesting(false)
     }
 }

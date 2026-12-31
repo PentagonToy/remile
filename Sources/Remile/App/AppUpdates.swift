@@ -111,7 +111,19 @@ struct RemileUpdateSettings: View {
             HStack {
                 Text("remile. \(RemileRelease.current)").monospacedDigit()
                 Spacer()
-                Button(updates.checking ? "Checking…" : "Check for Updates") { Task { await updates.check() } }.disabled(updates.checking)
+                let title = "Check for Updates"
+                let width = RemileControl.labelWidth(title)
+                Button { Task { await updates.check() } } label: {
+                    Group {
+                        if updates.checking {
+                            RemileProgress("Checking…").controlSize(.small)
+                        } else {
+                            Text(title)
+                        }
+                    }.frame(idealWidth: width, maxWidth: width)
+                }
+                .buttonStyle(RemileActionStyle(disabledOpacity: 1))
+                .disabled(updates.checking)
             }
             if let release = updates.release {
                 HStack { Text("Version \(release.version.description) is available."); Spacer(); ExternalLink("Download update", destination: release.download) }

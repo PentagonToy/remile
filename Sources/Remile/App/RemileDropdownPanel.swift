@@ -19,7 +19,7 @@ struct RemileDropdownPanel<Content: View>: NSViewRepresentable {
         coordinator.isPresented = $isPresented
         if isPresented && !covered {
             coordinator.present(content().modifier(RemileMenuSurface(theme: theme)).environment(\.workspaceVisualTheme, theme)
-                .environment(\.colorScheme, scheme), from: anchor, edge: edge, nativeShadow: theme == .retro,
+                .environment(\.colorScheme, scheme), from: anchor, edge: edge, nativeShadow: theme != .pop,
                                 dismissOnTriggerClick: dismissOnTriggerClick)
         } else {
             coordinator.close()
@@ -72,6 +72,7 @@ struct RemileDropdownPanel<Content: View>: NSViewRepresentable {
             if let host, let panel, let parent = anchor.window {
                 host.rootView = view
                 panel.appearance = anchor.effectiveAppearance
+                panel.hasShadow = nativeShadow
                 position(panel, host: host, in: parent, anchor: anchor, edge: edge)
                 return
             }
@@ -204,14 +205,12 @@ struct RemileDropdownPanel<Content: View>: NSViewRepresentable {
 struct RemileMenuSurface: ViewModifier {
     let theme: WorkspaceVisualTheme
 
-    @ViewBuilder func body(content: Content) -> some View {
-        if theme == .pop {
-            content.background(theme.field)
-                .popFrame(radius: theme.cardRadius, depth: 3)
-                .padding(.trailing, 3).padding(.bottom, 3)
-        } else {
-            content
-        }
+    func body(content: Content) -> some View {
+        // Keep the command rows and the panel's screen-edge clamping identical.
+        let depth: CGFloat = 3
+        content.background(theme.field)
+            .popFrame(theme == .pop, radius: theme.cardRadius, depth: depth)
+            .padding([.trailing, .bottom], depth)
     }
 }
 
@@ -229,7 +228,7 @@ private struct RemilePopover<Panel: View>: ViewModifier {
                     .foregroundStyle(theme.ink).tint(theme.accent)
                     .buttonStyle(RemileActionStyle())
                     .overlay {
-                        if theme == .retro {
+                        if theme != .pop {
                             Rectangle().strokeBorder(theme.ink.opacity(0.42)).allowsHitTesting(false)
                         }
                     }

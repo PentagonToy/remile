@@ -128,7 +128,7 @@ struct OverleafAccountManager: View {
         ScrollView {
             VStack(alignment: .leading, spacing: RemileControl.rowSpacing) {
                 if draft.adding {
-                    Text("New account").font(RemileType.pageTitle).accessibilityAddTraits(.isHeader)
+                    WorkspacePageTitle(title: "New account")
                 }
                 Grid(alignment: .leading, horizontalSpacing: RemileControl.rowSpacing, verticalSpacing: RemileControl.rowSpacing) {
                     GridRow {

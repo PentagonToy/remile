@@ -24,7 +24,7 @@ struct WriterColumns: View {
                             RoundedRectangle(cornerRadius: theme.controlRadius)
                                 .fill(theme == .pop ? theme.primaryFill : theme.accent.opacity(0.22))
                                 .overlay {
-                                    if theme == .retro {
+                                    if theme != .pop {
                                         RoundedRectangle(cornerRadius: theme.controlRadius)
                                             .strokeBorder(RemileStyle.accent.opacity(0.7))
                                     }
@@ -44,7 +44,7 @@ struct WriterColumns: View {
         .background(theme.field, in: RoundedRectangle(cornerRadius: theme.controlRadius))
         .popFrame(theme == .pop, radius: theme.controlRadius)
         .overlay {
-            if theme == .retro {
+            if theme != .pop {
                 RoundedRectangle(cornerRadius: theme.controlRadius)
                     .strokeBorder(RemileStyle.ink.opacity(0.22)).allowsHitTesting(false)
             }

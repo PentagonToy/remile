@@ -14,6 +14,16 @@ enum RemilePalette {
         func css(dark: Bool) -> String { String(format: "#%06X", value(dark: dark)) }
     }
 
+    static let printCanvas = Pair(0xF2EEE5, 0x201D1C)
+    static let printPaper = Pair(0xF9F6EE, 0x282422)
+    static let printField = Pair(0xFFFCF5, 0x1B1817)
+    static let printToolbar = Pair(0xEEE8DD, 0x302A27)
+    static let printPane = Pair(0xEAE4D9, 0x24201E)
+    static let printInk = Pair(0x231F1D, 0xF6EFE3)
+    static let printSecondary = Pair(0x615853, 0xCFC2B7)
+    static let printAccent = Pair(0x98372B, 0xF39783)
+    static let printOnAccent = Pair(0xFFFBF2, 0x291913)
+
     static let popCanvas = Pair(0xF5F0E7, 0x191B2A)
     static let popHomeCanvas = Pair(0x3953AF, 0x23356D)
     static let popNavigation = Pair(0xFFE7A6, 0x29263A)

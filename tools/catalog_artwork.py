@@ -13,7 +13,8 @@ parser.add_argument('--check', action='store_true', help='Verify the maintained 
 args = parser.parse_args()
 art = root / 'others'
 assets = []
-for path in sorted(art.rglob('*.svg')):
+scenes = art / 'brand' / 'scenes'
+for path in sorted([*art.rglob('*.svg'), *scenes.glob('*.jpg'), *scenes.glob('*.png')]):
     relative = path.relative_to(art).as_posix()
     if relative == 'symbols/integrations/overleaf-mark.svg' or relative.startswith(('templates/', 'symbols/guide/')):
         continue
@@ -74,4 +75,4 @@ for path, value in catalogues.items():
     else:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
-print(f'{len(assets) + len(custom_assets)} runtime SVG assets; {len(uses)} native symbol names; catalogues verified' if args.check else f'Catalogued {len(assets) + len(custom_assets)} runtime SVG assets and {len(uses)} native symbol names')
+print(f'{len(assets) + len(custom_assets)} runtime artwork assets; {len(uses)} native symbol names; catalogues verified' if args.check else f'Catalogued {len(assets) + len(custom_assets)} runtime artwork assets and {len(uses)} native symbol names')

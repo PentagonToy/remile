@@ -295,11 +295,9 @@ struct TeXSubmissionReview: View {
 
     @ViewBuilder private var report: some View {
         if check.running {
-            HStack(spacing: 10) {
-                RemileProgress().controlSize(.small)
-                Text(check.rows.first(where: { $0.state == "running" })?.detail
-                     ?? (checkingCopy ? (copy.state == "passed" ? "Verifying PDF text…" : "Preparing copy…") : "Preparing source…"))
-            }
+            let detail = check.rows.first(where: { $0.state == "running" })?.detail
+                ?? (checkingCopy ? (copy.state == "passed" ? "Verifying PDF text…" : "Preparing copy…") : "Preparing source…")
+            RemileProgress(detail).controlSize(.small)
         } else if sourceChanged {
             Text("Project changed. Check again.").font(theme.panelHeadingFont)
         } else if check.stopped {

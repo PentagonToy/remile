@@ -35,17 +35,24 @@ final class OverleafOnlineBarTests: XCTestCase {
             let panel = OverleafReviewPanel(project: project, connection: connection).defaultAppStorage(defaults)
             let choices = OverleafConflictChoices(plan: plan, choices: .constant([0: .overleaf]))
                 .padding(16).foregroundStyle(theme.ink).background(theme.canvas)
-            for (suffix, width, view) in [("conflicts", 500, AnyView(choices)), ("review", 300, AnyView(panel))] {
-                let host = NSHostingView(rootView: view.environment(\.workspaceVisualTheme, theme).environment(\.colorScheme, .dark))
+            for (suffix, width, view) in [("conflicts", 500, AnyView(choices)), ("review-compact", 280, AnyView(panel)),
+                                          ("review", 300, AnyView(panel))] {
+                let host = NSHostingView(rootView: view.environment(\.workspaceVisualTheme, theme)
+                    .environment(\.colorScheme, .dark).frame(width: CGFloat(width), height: 420))
                 let frame = CGRect(x: 0, y: 0, width: width, height: 420)
                 let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
                 window.appearance = NSAppearance(named: .darkAqua)
                 window.contentView = host
-                host.frame = frame
+                host.frame = CGRect(origin: .zero, size: frame.size)
                 host.layoutSubtreeIfNeeded()
                 try await Task.sleep(for: .milliseconds(50))
                 host.layoutSubtreeIfNeeded()
-                XCTAssertLessThanOrEqual(host.fittingSize.width, frame.width)
+                XCTAssertEqual(host.bounds.width, frame.width, "\(theme.rawValue) \(suffix) at \(width) pt")
+                // Ask SwiftUI to fit the proposed pane, rather than its unconstrained ideal width.
+                let measured = NSHostingController(rootView: view.environment(\.workspaceVisualTheme, theme)
+                    .environment(\.colorScheme, .dark)).sizeThatFits(in: frame.size)
+                XCTAssertLessThanOrEqual(measured.width, frame.width, "\(theme.rawValue) \(suffix) at \(width) pt")
                 if let path = ProcessInfo.processInfo.environment["REMILE_PEOPLE_CAPTURE"] {
                     let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
                     host.cacheDisplay(in: host.bounds, to: bitmap)

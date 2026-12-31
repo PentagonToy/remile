@@ -48,7 +48,7 @@ struct PreferenceSection<Content: View>: View {
     }
 
     var body: some View {
-        let inset = theme == .pop || contrast == .increased ? RemileControl.rowSpacing : 0
+        let inset = RemileControl.rowSpacing
         VStack(alignment: .leading, spacing: 0) {
             if let title {
                 Text(title)
@@ -69,7 +69,7 @@ struct PreferenceSection<Content: View>: View {
         }
         .popFrame(theme == .pop, radius: theme.cardRadius)
         .overlay {
-            if theme == .retro && contrast == .increased {
+            if theme != .pop && contrast == .increased {
                 Rectangle().strokeBorder(theme.ink.opacity(0.55))
                     .allowsHitTesting(false)
             }
@@ -84,15 +84,10 @@ struct PreferenceProgress: View {
     init(_ message: String) { self.message = message }
 
     var body: some View {
-        VStack(spacing: RemileControl.spacing) {
-            RemileProgress()
-                .accessibilityHidden(true)
-            Text(message).font(RemileType.caption).foregroundStyle(theme.secondaryInk)
-                .multilineTextAlignment(.center)
-        }
-        .padding(.vertical, RemileControl.spacing)
-        .frame(maxWidth: .infinity)
-        .accessibilityElement(children: .combine)
+        RemileProgress(message, layout: .stacked)
+            .font(RemileType.caption).foregroundStyle(theme.secondaryInk)
+            .padding(.vertical, RemileControl.spacing)
+            .frame(maxWidth: .infinity)
     }
 }
 
@@ -129,10 +124,10 @@ struct PreferenceChoiceStyle: ButtonStyle {
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
             .frame(maxWidth: .infinity, minHeight: RemileControl.toolHit, alignment: .leading)
-            .background(selected ? RemileStyle.accent.opacity(0.14) : RemileStyle.surface,
+            .background(selected ? theme.accent.opacity(0.14) : theme.surface,
                         in: RoundedRectangle(cornerRadius: theme.controlRadius))
             .overlay {
-                if theme == .retro {
+                if theme != .pop {
                     RoundedRectangle(cornerRadius: theme.controlRadius)
                         .strokeBorder(selected ? theme.accent : theme.ink.opacity(0.18), lineWidth: selected ? 1.5 : 1)
                         .allowsHitTesting(false)
@@ -150,7 +145,7 @@ struct PreferenceSelectionMark: View {
     @Environment(\.workspaceVisualTheme) private var theme
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: theme == .retro ? 1 : 2)
+        let shape = RoundedRectangle(cornerRadius: theme != .pop ? 1 : 2)
         return shape.fill(selected ? theme.primaryFill : theme.field)
             .overlay {
                 shape.strokeBorder(theme == .pop ? RemilePop.edge : selected ? theme.accent : theme.secondaryInk,

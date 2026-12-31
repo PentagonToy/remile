@@ -11,13 +11,13 @@ struct WorkspaceRule: View {
 
     var body: some View {
         let thickness: CGFloat = emphasized && theme == .pop ? 1.5 : contrast == .increased ? 1 : 1 / max(1, displayScale)
-        let opacity = emphasized && theme == .pop ? 0.53 : contrast == .increased ? 0.55 : subdued ? (theme == .retro ? 0.19 : 0.12) : (theme == .retro ? 0.33 : 0.17)
+        let opacity = emphasized && theme == .pop ? 0.53 : contrast == .increased ? 0.55 : subdued ? (theme != .pop ? 0.19 : 0.12) : (theme != .pop ? 0.33 : 0.17)
         let layout = vertical ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
         layout {
             Rectangle()
-                .fill(RemileStyle.ink.opacity(opacity))
+                .fill(theme.ink.opacity(opacity))
                 .frame(width: vertical ? thickness : nil, height: vertical ? nil : thickness)
-            if emphasized && theme == .retro {
+            if emphasized && theme != .pop {
                 Rectangle().fill(theme.field)
                     .frame(width: vertical ? thickness : nil, height: vertical ? nil : thickness)
             }

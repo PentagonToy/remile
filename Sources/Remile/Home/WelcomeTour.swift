@@ -40,7 +40,7 @@ final class WelcomeTourProgress: ObservableObject {
              detail: "Open Shelter and choose New note. Your edits save as you write.",
              symbol: nil),
         Step(target: "settings", title: "Choose your style",
-             detail: "Open Settings and choose Retro or Pop in Appearance.", symbol: "gearshape")
+             detail: "Open Settings and choose Retro, Pop or Print in Appearance.", symbol: "gearshape")
     ]
     static let completedPreference = "welcome.tourCompleted.v1"
     @AppStorage(WelcomeTour.completedPreference) private var completed = false
@@ -73,7 +73,7 @@ final class WelcomeTourProgress: ObservableObject {
     }
     private func card(_ item: Step) -> some View {
         let last = state.step == Self.steps.count - 1
-        let frame = RoundedRectangle(cornerRadius: theme == .retro ? theme.cardRadius : 14)
+        let frame = RoundedRectangle(cornerRadius: theme != .pop ? theme.cardRadius : 14)
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("\(state.step + 1) of \(Self.steps.count)").monospacedDigit()
@@ -82,10 +82,10 @@ final class WelcomeTourProgress: ObservableObject {
                 Spacer()
                 Button("Skip") { finish() }.buttonStyle(.plain).keyboardShortcut(.cancelAction)
             }
-            .font(theme == .retro ? .system(size: 12, design: .monospaced) : RemileType.caption)
+            .font(theme != .pop ? .system(size: 12, design: .monospaced) : RemileType.caption)
             .frame(height: RemileControl.iconSlot)
             .overlay(alignment: .bottom) {
-                if theme == .retro { WorkspaceRule().offset(y: RemileControl.rowSpacing / 2) }
+                if theme != .pop { WorkspaceRule().offset(y: RemileControl.rowSpacing / 2) }
             }
             VStack(alignment: .leading, spacing: 8) {
                 Label {
@@ -116,9 +116,9 @@ final class WelcomeTourProgress: ObservableObject {
             }
         }
         .font(theme.controlFont).buttonStyle(RemileActionStyle()).padding(16)
-        .background(theme == .retro ? theme.toolbar : theme.field, in: frame)
-        .overlay(frame.strokeBorder(RemileStyle.ink.opacity(theme == .retro ? 0.42 : 0.18)))
-        .shadow(color: .black.opacity(0.24), radius: theme == .retro ? 5 : 14, y: theme == .retro ? 2 : 5)
+        .background(theme != .pop ? theme.toolbar : theme.field, in: frame)
+        .overlay(frame.strokeBorder(RemileStyle.ink.opacity(theme != .pop ? 0.42 : 0.18)))
+        .shadow(color: .black.opacity(0.24), radius: theme != .pop ? 5 : 14, y: theme != .pop ? 2 : 5)
     }
 
     static func highlightRect(for target: CGRect, in viewport: CGRect) -> CGRect? {

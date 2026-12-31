@@ -19,9 +19,9 @@ struct HomeDashboard: View {
     private static let sectionHeaderHeight: CGFloat = 38
     private func sectionHeading(_ title: String) -> some View {
         Text(title)
-            .font(theme == .retro ? .system(size: 13, weight: .semibold, design: .monospaced) : theme.panelHeadingFont)
-            .textCase(theme == .retro ? .uppercase : nil)
-            .tracking(theme == .retro ? 1 : 0)
+            .font(theme == .pop ? theme.panelHeadingFont : .system(size: 13, weight: .semibold, design: theme.typeface.swiftUI))
+            .textCase(theme != .pop ? .uppercase : nil)
+            .tracking(theme == .retro ? 1 : theme == .print ? 0.65 : 0)
             .accessibilityAddTraits(.isHeader)
     }
 
@@ -157,6 +157,7 @@ struct HomeDashboard: View {
         HStack(spacing: RemileControl.spacing) {
             HomeDocumentIcon(kind: kind)
             Text("Continue").font(theme.controlFont.weight(.regular)).fixedSize()
+                .frame(minWidth: RemileControl.labelWidth("Continue"))
             Text(name).font(RemileType.entryTitle)
                 .lineLimit(1).truncationMode(.middle)
                 .frame(maxWidth: 200, alignment: .leading)
@@ -214,8 +215,7 @@ struct HomeDashboard: View {
             }
             .padding(.horizontal, RemileControl.rowSpacing)
             .frame(height: Self.sectionHeaderHeight)
-            WorkspaceRule(subdued: true)
-                .frame(height: WorkspaceRule.emphasizedExtent)
+            sectionRule
             if filtersRecent {
                 WorkspaceQueryField(hasQuery: !recentQuery.isEmpty, isFocused: recentFilterFocused, clear: {
                     recentQuery = ""
@@ -231,7 +231,7 @@ struct HomeDashboard: View {
             }
             if urls.isEmpty {
                 Text(query.isEmpty ? "Documents you open will appear here." : "No matching documents.")
-                    .foregroundStyle(RemileStyle.secondaryInk).padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                    .foregroundStyle(theme.secondaryInk).padding(14).frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 LazyVStack(spacing: 0) {
                     ForEach(urls, id: \.self) { url in
@@ -274,6 +274,17 @@ struct HomeDashboard: View {
         else if !overleaf.isManagedProjectRoot(url) { recentToOpen = url }
     }
 
+    @ViewBuilder private var sectionRule: some View {
+        if theme == .print {
+            VStack(spacing: 1) {
+                Rectangle().frame(height: 0.5)
+                Rectangle().frame(height: 0.5)
+            }.foregroundStyle(theme.ink.opacity(0.7)).accessibilityHidden(true)
+        } else {
+            WorkspaceRule(subdued: true).frame(height: WorkspaceRule.emphasizedExtent)
+        }
+    }
+
     private func actions(columns: Bool) -> some View {
         let layout = columns
             ? AnyLayout(HStackLayout(alignment: .top, spacing: 0))
@@ -286,7 +297,7 @@ struct HomeDashboard: View {
                     .modifier(ToolFileDrop(model: model, target: .latex))
                     .remileHelp("Create a LaTeX project or drop a project here")
             }
-            WorkspaceRule(vertical: columns, emphasized: theme == .pop)
+            WorkspaceRule(vertical: columns, emphasized: true)
             toolGroup("PDF tools", popColor: RemilePalette.popRose) {
                 row("Convert to PDF", action: { model.presentConversion() }) { SymbolIcon(systemName: "doc.badge.arrow.up", artwork: .pdfConvert) }
                     .modifier(ToolFileDrop(model: model, target: .convert))
@@ -307,8 +318,7 @@ struct HomeDashboard: View {
                 .padding(.horizontal, RemileControl.rowSpacing)
                 .frame(maxWidth: .infinity, minHeight: Self.sectionHeaderHeight, alignment: .leading)
                 .background(theme == .pop ? RemileStyle.adaptive(popColor) : theme.canvas)
-            WorkspaceRule(subdued: true)
-                .frame(height: WorkspaceRule.emphasizedExtent)
+            sectionRule
             VStack(spacing: 0, content: content).padding(.vertical, 4)
         }
     }
@@ -337,6 +347,11 @@ private struct HomePanel: ViewModifier {
                 if theme == .retro {
                     theme.ink.opacity(contrast == .increased ? 1 : 0.72)
                         .frame(height: 1.5).allowsHitTesting(false)
+                }
+            }
+            .overlay {
+                if theme == .print {
+                    outline.strokeBorder(theme.ink.opacity(contrast == .increased ? 1 : 0.7)).allowsHitTesting(false)
                 }
             }
             .popFrame(theme == .pop, radius: theme.cardRadius, depth: 4)

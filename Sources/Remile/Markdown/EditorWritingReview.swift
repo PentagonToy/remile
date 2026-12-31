@@ -168,7 +168,7 @@ import AppKit
             guard !shown, let state, self?.suggestion === state else { return }
             self?.dismissSuggestion()
         })
-        suggestionPanel.present(content, from: view, edge: .bottom, nativeShadow: theme == .retro, relativeTo: anchor)
+        suggestionPanel.present(content, from: view, edge: .bottom, nativeShadow: theme != .pop, relativeTo: anchor)
         return true
     }
 }
@@ -273,7 +273,7 @@ private struct WritingWordSuggestion: View {
         }.padding(14).frame(width: state.width)
             .font(theme.controlFont).foregroundStyle(theme.ink).tint(theme.accent).background(theme.field)
             .overlay {
-                if theme == .retro {
+                if theme != .pop {
                     Rectangle().strokeBorder(RemileStyle.divider(contrast)).allowsHitTesting(false)
                 }
             }

@@ -330,7 +330,7 @@ struct ExtensionRow<Icon: View>: View {
         HStack(spacing: RemileControl.spacing) {
             if enabled {
                 Button("Manage…", action: manage)
-                    .buttonStyle(RemileActionStyle(emphasis: theme == .retro ? .standard : .quiet))
+                    .buttonStyle(RemileActionStyle(emphasis: theme != .pop ? .standard : .quiet))
                     .accessibilityLabel("Manage " + name)
                     .fixedSize()
             }
@@ -391,7 +391,7 @@ struct ExtensionsWorkspace: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text("Extensions").font(RemileType.pageTitle).accessibilityAddTraits(.isHeader)
+                    WorkspacePageTitle(title: "Extensions")
                     extensionRows
                 }.frame(maxWidth: 690)
                     .padding(.horizontal, 22).padding(.vertical, 24).frame(maxWidth: .infinity)
@@ -451,7 +451,7 @@ struct ExtensionsWorkspace: View {
 
     private var extensionRows: some View {
         VStack(spacing: 0) {
-            WorkspaceRule(emphasized: true).opacity(theme == .retro ? 1 : 0)
+            WorkspaceRule(emphasized: true).opacity(theme != .pop ? 1 : 0)
             extensionRow(.remarkable, remarkableRow)
             WorkspaceRule()
             extensionRow(.zotero, ZoteroExtensionRow(manage: { panel = .zotero }, disconnect: {
@@ -462,7 +462,7 @@ struct ExtensionsWorkspace: View {
             extensionRow(.obsidian, ShelterObsidianExtension())
             WorkspaceRule()
             extensionRow(.overleafLiveSync, overleafLiveRow)
-            WorkspaceRule(emphasized: theme == .retro)
+            WorkspaceRule(emphasized: theme != .pop)
                 .frame(height: WorkspaceRule.emphasizedExtent)
         }.background(theme.pane)
     }

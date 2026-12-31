@@ -6,7 +6,7 @@ struct WriterInspectorHeading: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Text(theme == .retro ? title.uppercased() : title)
+            Text(theme != .pop ? title.uppercased() : title)
                 .font(theme.controlFont.weight(.semibold)).tracking(theme == .retro ? 1 : 0)
                 .fixedSize().accessibilityAddTraits(.isHeader)
             WorkspaceRule()

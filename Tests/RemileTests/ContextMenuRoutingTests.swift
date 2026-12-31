@@ -49,10 +49,11 @@ final class ContextMenuRoutingTests: XCTestCase {
         let themePreference = WorkspaceVisualTheme.preference
         let previousTheme = UserDefaults.standard.object(forKey: themePreference)
         defer { UserDefaults.standard.set(previousTheme, forKey: themePreference) }
+        var panelSize: CGSize?
         for theme in WorkspaceVisualTheme.allCases {
             UserDefaults.standard.set(theme.rawValue, forKey: themePreference)
             let root = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
-            root.appearance = NSAppearance(named: theme == .retro ? .darkAqua : .aqua)
+            root.appearance = NSAppearance(named: .darkAqua)
             root.menu = menu
             let window = makeWindow(containing: root)
             let router = RemileContextMenus()
@@ -70,6 +71,10 @@ final class ContextMenuRoutingTests: XCTestCase {
             let content = try XCTUnwrap(panel.contentView)
             content.layoutSubtreeIfNeeded()
             XCTAssertGreaterThanOrEqual(panel.frame.height, expectedHeight)
+            XCTAssertEqual(panel.hasShadow, theme != .pop)
+            if let panelSize {
+                XCTAssertEqual(panel.frame.size, panelSize, "Context menu shifted in \(theme)")
+            } else { panelSize = panel.frame.size }
             XCTAssertTrue(screen.visibleFrame.contains(panel.frame))
             if let path = ProcessInfo.processInfo.environment["REMILE_SETTINGS_CAPTURES"] {
                 let bitmap = try XCTUnwrap(content.bitmapImageRepForCachingDisplay(in: content.bounds))

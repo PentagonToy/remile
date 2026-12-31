@@ -34,7 +34,7 @@ struct WorkspaceQueryField<Field: View>: View {
     var body: some View {
         HStack(spacing: compact ? 4 : RemileControl.spacing) {
             SymbolIcon(systemName: "magnifyingglass")
-                .foregroundStyle(RemileStyle.secondaryInk)
+                .foregroundStyle(theme.secondaryInk)
                 .accessibilityHidden(true)
             field().textFieldStyle(.plain)
             if hasQuery {
@@ -58,8 +58,8 @@ struct WorkspaceQueryField<Field: View>: View {
                 .allowsHitTesting(false)
         }
         .overlay(alignment: .top) {
-            if theme == .retro {
-                Rectangle().fill(RemileStyle.ink.opacity(0.13)).frame(height: 1)
+            if theme != .pop {
+                Rectangle().fill(theme.ink.opacity(0.13)).frame(height: 1)
                     .padding(.horizontal, 2).padding(.top, 1).allowsHitTesting(false)
             }
         }

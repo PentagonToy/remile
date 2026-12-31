@@ -101,9 +101,11 @@ struct WorkspaceNavigation: View {
             }
             .font(theme.controlFont.weight(selected ? .semibold : .regular))
             .foregroundStyle(labelColor)
+            // The icon slot leaves more space before the first stroke than the label leaves after its last letter.
+            .offset(x: showsLabel ? -1 : 0)
             .padding(.horizontal, inset)
             .frame(minWidth: width, minHeight: RemileControl.workspaceBarHeight)
-            .modifier(WorkspaceTabSelection(selected: selected && theme == .retro, verticalInset: RemileControl.tabVerticalInset))
+            .modifier(WorkspaceTabSelection(selected: selected && theme != .pop, verticalInset: RemileControl.tabVerticalInset))
             .background {
                 if popSelected {
                     theme.primaryFill

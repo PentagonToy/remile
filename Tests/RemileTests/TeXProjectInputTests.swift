@@ -819,7 +819,7 @@ final class TeXProjectInputTests: XCTestCase {
         let down = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
             timestamp: 0, windowNumber: window.windowNumber, context: nil,
             characters: "\u{F701}", charactersIgnoringModifiers: "\u{F701}", isARepeat: false, keyCode: 125))
-        for theme in [WorkspaceVisualTheme.retro, .pop] {
+        for theme in WorkspaceVisualTheme.allCases {
             for appearance in [NSAppearance.Name.aqua, .darkAqua] {
                 window.appearance = NSAppearance(named: appearance)
                 XCTAssertTrue(window.makeFirstResponder(view))
