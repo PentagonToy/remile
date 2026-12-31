@@ -78,7 +78,13 @@ struct ChatGPTSettings: View {
                 askControls
                 evidenceControls
                 completionControls
-                Toggle("Use ChatGPT for LaTeX fixes", isOn: $repair.usesChatGPT)
+                LabeledContent("LaTeX fixes") {
+                    RemileMenuPicker(title: "LaTeX fixes", value: repair.rawValue, selection: $repair,
+                                     options: TeXRepairProvider.allCases, label: { $0.rawValue })
+                }
+                if repair == .copilot && (!copilotEnabled || !CopilotFeatures(rawValue: copilotFeatures).contains(.evidence)) {
+                    SettingsHint("Connect Evidence & fixes under GitHub Copilot.")
+                }
                 if repair == .chatGPT && !connection.connected {
                     SettingsHint("Connect ChatGPT to request a fix.")
                 }

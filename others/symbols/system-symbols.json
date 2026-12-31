@@ -863,7 +863,6 @@
       "name": "text.book.closed",
       "sources": [
         "Sources/Remile/App/RemileControls.swift",
-        "Sources/Remile/Extensions/Copilot/CopilotControls.swift",
         "Sources/Remile/Markdown/EditorWritingReview.swift",
         "Sources/Remile/Reference/ReferenceKind.swift"
       ]

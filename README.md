@@ -17,7 +17,7 @@ A local workspace for PDF, Markdown and LaTeX documents.
 - **Overleaf** — Browse your account and download projects as needed. Edit them in the LaTeX workspace with automatic Git synchronisation in Online mode. Comments and suggestions connect separately.
 - **Extensions** — Read selected reMarkable folders over SSH or import local Zotero libraries into Reference. See [setup and limits](docs/extensions.md).
 - **Reference** — Keep citations and PDFs together. Review duplicates, lock citation keys and reuse attachments across matching records. See [Reference](docs/reference.md).
-- **AI** — Use Apple Intelligence on your Mac or connect ChatGPT for document questions, [manuscript review](docs/manuscript-review.md), grammar suggestions and reviewed LaTeX repairs.
+- **AI** — Use Apple Intelligence on your Mac or connect ChatGPT for document questions, [manuscript review](docs/manuscript-review.md), and grammar suggestions. Review LaTeX fixes from ChatGPT or GitHub Copilot.
 
 Convert, compress, combine and export documents when you need to. Suggested source changes stay reviewable and undoable.
 

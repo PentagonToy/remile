@@ -220,6 +220,12 @@ struct CopilotFeatures: OptionSet, Sendable {
         Self(rawValue: defaults.object(forKey: key) as? Int ?? both.rawValue)
     }
 
+    @MainActor static func usesRepair(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: CopilotExtension.activationPreference) &&
+        configured(in: defaults).contains(.evidence) &&
+        defaults.string(forKey: TeXRepairProvider.preference) == TeXRepairProvider.copilot.rawValue
+    }
+
     @MainActor static func usesEvidence(in defaults: UserDefaults = .standard) -> Bool {
         defaults.bool(forKey: CopilotExtension.activationPreference) &&
         configured(in: defaults).contains(.evidence) && defaults.bool(forKey: CopilotExtension.evidencePreference)
@@ -387,7 +393,7 @@ struct CopilotFeatures: OptionSet, Sendable {
             defaults.set(true, forKey: Self.preference)
         }
         if !features.contains(.evidence) {
-            clearEvidenceSelection()
+            clearSDKSelections()
         }
         setActivated(true)
     }
@@ -415,10 +421,10 @@ struct CopilotFeatures: OptionSet, Sendable {
     }
 
     private func connectEvidence() async throws {
-        setupProgress = "Downloading Copilot for evidence search…"
+        setupProgress = "Downloading the Copilot SDK…"
         try await CopilotRuntime.installSDK()
         try Task.checkCancellation()
-        setupProgress = "Connecting evidence search…"
+        setupProgress = "Connecting the Copilot SDK…"
         let sdk = try CopilotEvidence()
         setupClient = sdk
         defer { sdk.stop(); setupClient = nil }
@@ -479,12 +485,15 @@ struct CopilotFeatures: OptionSet, Sendable {
     func setActivated(_ active: Bool) {
         defaults.set(active, forKey: Self.activationPreference)
         if !active {
-            clearEvidenceSelection()
+            clearSDKSelections()
             stop()
         }
     }
 
-    private func clearEvidenceSelection() {
+    private func clearSDKSelections() {
+        if defaults.string(forKey: TeXRepairProvider.preference) == TeXRepairProvider.copilot.rawValue {
+            defaults.set(TeXRepairProvider.manual.rawValue, forKey: TeXRepairProvider.preference)
+        }
         if defaults.bool(forKey: Self.evidencePreference) {
             defaults.set(false, forKey: AIConfiguration.evidencePreference)
         }

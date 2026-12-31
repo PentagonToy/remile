@@ -92,7 +92,9 @@ The last complete PDF stays visible when a build fails. Before the first success
 
 If the compiler cannot find your TeX tools, open **TeX setup → LaTeX settings** and choose the binaries folder under **Typesetting**. For a missing package, **TeX setup** shows package-specific guidance.
 
-To request a fix, turn on **Settings → AI → Use ChatGPT for LaTeX fixes**. Open the ChatGPT control beside a build error and choose **Suggest Fix** to send the relevant source and compiler diagnostics. Review the suggestion before choosing **Apply and compile**.
+In **Settings → AI → AI assistance → LaTeX fixes**, choose **ChatGPT** or [**GitHub Copilot**](../assistant.md#github-copilot). For Copilot, connect **Evidence & fixes** first. **Manual** hides the repair button.
+
+Select the provider icon beside a build error. Choose **Suggest Fix** to send the relevant source and compiler diagnostics. Compare **Current** with **Suggested**, then choose **Apply and compile** or dismiss the suggestion.
 
 <details>
 <summary>Watch ChatGPT correct a misspelled command</summary>

@@ -3,10 +3,28 @@ import SwiftUI
 struct AIUsageSettings: View {
     @ObservedObject var usage: AIUsage
     @AppStorage("chatgpt.dailyLimit") private var dailyLimit = 100
+    @AppStorage(AIUsage.copilotLimitKey) private var copilotLimit = 100
+    @AppStorage(CopilotExtension.activationPreference) private var enabled = false
+    @AppStorage(CopilotFeatures.key) private var features = CopilotFeatures.both.rawValue
     @Environment(\.workspaceVisualTheme) private var theme
 
     var body: some View {
         let today = usage.today
+        if today.copilot.requests > 0 || (enabled && CopilotFeatures(rawValue: features).contains(.evidence)) {
+            PreferenceSection("GitHub Copilot usage") {
+                HStack(spacing: RemileControl.spacing / 2) {
+                    Text("Today on this Mac").font(RemileType.caption).foregroundStyle(theme.secondaryInk)
+                    PreferenceHelp("About Copilot usage", text: "Counts requests for evidence and LaTeX fixes, including failed attempts. One search may send several requests. Word completion is excluded. Tokens appear when reported. GitHub billing may differ.")
+                }
+                summary(today.copilot)
+                let tasks = today.copilotTasks
+                LabeledContent("Find evidence", value: (tasks?["evidence"]?.requests ?? 0).formatted())
+                LabeledContent("LaTeX fixes", value: (tasks?["repair"]?.requests ?? 0).formatted())
+                WorkspaceRule(subdued: true)
+                RemileSettingsStepper(title: "Daily request limit", value: $copilotLimit, range: 5...200,
+                                      formatted: copilotLimit.formatted(), step: 5)
+            }
+        }
         PreferenceSection("ChatGPT usage") {
             HStack(spacing: RemileControl.spacing / 2) {
                 Text("Today on this Mac").font(RemileType.caption).foregroundStyle(theme.secondaryInk)

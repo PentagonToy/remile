@@ -17,12 +17,8 @@ import XCTest
         XCTAssertEqual(provider(), .manual)
         defaults.set("ChatGPT", forKey: TeXRepairProvider.preference)
         XCTAssertEqual(provider(), .chatGPT)
-        var selection = provider()
-        XCTAssertTrue(selection.usesChatGPT)
-        selection.usesChatGPT = false
-        XCTAssertEqual(selection.rawValue, "Manual")
-        selection.usesChatGPT = true
-        XCTAssertEqual(selection.rawValue, "ChatGPT")
+        defaults.set("GitHub Copilot", forKey: TeXRepairProvider.preference)
+        XCTAssertEqual(provider(), .copilot)
     }
 
     func testTerraIsTheDefaultAndAnAvailablePreferenceTakesPriority() {

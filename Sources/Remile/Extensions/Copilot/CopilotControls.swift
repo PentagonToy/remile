@@ -84,12 +84,8 @@ struct CopilotConnectionView: View {
     }
 
     private var evidenceCard: some View {
-        feature(.evidence, "Find evidence", SymbolIcon(systemName: "sparkle.magnifyingglass")) {
-            HStack(spacing: 6) {
-                SymbolIcon(systemName: "text.book.closed", slot: RemileSymbol.detailSize, pointSize: RemileSymbol.detailSize)
-                Text("Matching passage")
-                Text("· p. 5").foregroundStyle(visualTheme.secondaryInk)
-            }
+        feature(.evidence, "Evidence & fixes", SymbolIcon(systemName: "sparkle.magnifyingglass")) {
+            Text("Find evidence, fix LaTeX")
         }
     }
 

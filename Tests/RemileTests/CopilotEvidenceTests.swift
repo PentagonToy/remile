@@ -39,6 +39,12 @@ final class CopilotEvidenceTests: XCTestCase {
         copilot.apply(.both)
         XCTAssertTrue(CopilotFeatures.usesEvidence(in: defaults))
         XCTAssertTrue(CopilotExtension.isEnabled(in: defaults))
+        defaults.set(TeXRepairProvider.copilot.rawValue, forKey: TeXRepairProvider.preference)
+        copilot.apply(.completion)
+        XCTAssertEqual(defaults.string(forKey: TeXRepairProvider.preference), "Manual")
+        defaults.set("ChatGPT", forKey: TeXRepairProvider.preference)
+        copilot.setActivated(false)
+        XCTAssertEqual(defaults.string(forKey: TeXRepairProvider.preference), "ChatGPT")
         copilot.apply(.completion)
         XCTAssertFalse(CopilotFeatures.usesEvidence(in: defaults))
         XCTAssertFalse(defaults.bool(forKey: CopilotExtension.evidencePreference))
@@ -82,6 +88,56 @@ final class CopilotEvidenceTests: XCTestCase {
                 XCTAssertEqual(count, shown ? 3 : 2)
             }
         }
+    }
+
+    @MainActor func testRepairCacheSeparatesAccountsAndProviders() async throws {
+        let scope = UUID().uuidString
+        var requests = 0
+        func suggest(_ account: String?, _ log: String = "error") async throws {
+            let result = try await TeXFixCache.resolve(scope: account, file: "a.tex", source: "typo", payload: log) {
+                requests += 1
+                return #"{"before":"typo","after":"fixed","reason":"Correct a typo."}"#
+            }
+            XCTAssertEqual(try result.edit?.applying(to: "typo"), "fixed")
+        }
+        try await suggest(scope)
+        try await suggest(scope)
+        XCTAssertEqual(requests, 1)
+        try await suggest(scope, "different")
+        try await suggest("copilot/" + scope)
+        try await suggest("copilot/other/" + scope)
+        try await suggest(nil)
+        try await suggest(nil)
+        XCTAssertEqual(requests, 6)
+    }
+
+    @MainActor func testLiveCopilotRepair() async throws {
+        guard ProcessInfo.processInfo.environment["REMILE_LIVE_COPILOT_REPAIR"] == "1" else {
+            throw XCTSkip("Opt in to send one synthetic LaTeX error to the connected SDK.")
+        }
+        let defaults = UserDefaults.standard
+        let original = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        var fixture = original
+        fixture[NetworkAccessGate.preference] = false
+        defaults.setVolatileDomain(fixture, forName: UserDefaults.argumentDomain)
+        defer { defaults.setVolatileDomain(original, forName: UserDefaults.argumentDomain) }
+        let client = try CopilotEvidence()
+        defer { client.stop() }
+        let scope = try await client.accountScope()
+        let source = "\\documentclass{article}\n\\begin{document}\n\\textbff{Hello}\n\\end{document}"
+        let error = TeXDiagnostic(id: 1, severity: .error, message: "Undefined control sequence: \\textbff", file: "a.tex", line: 3)
+        let input = TeXDiagnostics.repairEvidence(selected: error, focus: error, entries: [error], file: "a.tex",
+                                                  excerpt: source, main: "a.tex", preamble: source)
+        let payload = String(decoding: try JSONSerialization.data(withJSONObject: input), as: UTF8.self)
+        let usage = AIUsage.shared
+        usage.refreshDay()
+        let before = usage.today.copilot.requests
+        let result = try await TeXFixCache.resolve(scope: scope, file: "a.tex", source: source, payload: payload) {
+            try await client.respond(payload, instructions: AssistantPrompts.latexRepair, task: .repair)
+        }
+        XCTAssertEqual(try result.edit?.applying(to: source), source.replacingOccurrences(of: "textbff", with: "textbf"))
+        XCTAssertEqual(usage.today.copilot.requests, before + 1)
+        print("Copilot reported token counts:", usage.today.copilotTasks?["repair"]?.tokens != nil)
     }
 
     @MainActor func testLiveSDKWithSyntheticEvidence() async throws {

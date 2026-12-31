@@ -1,6 +1,6 @@
 import Foundation
 
-/// One SDK process per search. Every planning, screening or review request has its own context.
+/// One SDK process per search or repair. Each prompt gets a fresh session.
 @MainActor final class CopilotEvidence {
     private let rpc: CopilotRPC
 
@@ -32,7 +32,7 @@ import Foundation
 
     func accountScope() async throws -> String? {
         guard let login = try await identity() else {
-            throw ReferenceFailure("Reconnect GitHub Copilot in Settings → AI to find evidence.")
+            throw ReferenceFailure("Reconnect GitHub Copilot in Settings → AI.")
         }
         return login.isEmpty ? nil : "copilot/\(CopilotRuntime.sdkVersion)/\(login)"
     }
@@ -74,7 +74,7 @@ import Foundation
         guard result["kind"] as? String == "completed", let account = result["account"] as? [String: Any],
               account["kind"] as? String == "gitHub", account["supportsInference"] as? Bool == true,
               let accountID = account["accountId"] as? String, !accountID.isEmpty else {
-            throw ReferenceFailure("Couldn’t connect GitHub Copilot for evidence. Check GitHub access and try again.")
+            throw ReferenceFailure("Couldn’t connect GitHub Copilot. Check GitHub access and try again.")
         }
         return accountID
     }
@@ -92,7 +92,9 @@ import Foundation
         ]
     }
 
-    func respond(_ prompt: String, instructions: String) async throws -> String {
+    func respond(_ prompt: String, instructions: String, task: AIUsage.CopilotTask = .evidence) async throws -> String {
+        let usage = AIUsage.shared
+        var started: Date?
         let created = try await rpc.request("session.create", Self.configuration(instructions), timeout: .seconds(30))
         guard let id = (created as? [String: Any])?["sessionId"] as? String else { throw CopilotRPC.Failure.invalidResponse }
         let (stream, continuation) = AsyncThrowingStream<String, Error>.makeStream()
@@ -103,6 +105,10 @@ import Foundation
                   let event = params["event"] as? [String: Any] else { return }
             let data = event["data"] as? [String: Any]
             switch event["type"] as? String {
+            case "assistant.usage":
+                if let started, let tokens = AIUsage.Tokens(input: data?["inputTokens"] as? Int, output: data?["outputTokens"] as? Int) {
+                    usage.recordCopilot(tokens, task: task, started: started)
+                }
             case "assistant.message": answer = data?["content"] as? String
             case "session.idle":
                 if let answer, data?["aborted"] as? Bool != true { continuation.yield(answer) }
@@ -125,6 +131,9 @@ import Foundation
             if let selectedID {
                 _ = try await rpc.request("session.account.setActive", ["sessionId": id, "accountId": selectedID])
             }
+            try Task.checkCancellation()
+            guard !NetworkAccess.offline, usage.online else { throw ReferenceFailure("Go online to use Copilot.") }
+            started = try usage.beginCopilot(task)
             _ = try await rpc.request("session.send", ["sessionId": id, "prompt": prompt])
             var iterator = stream.makeAsyncIterator()
             let reply = try await iterator.next()

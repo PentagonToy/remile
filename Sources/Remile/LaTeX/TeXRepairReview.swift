@@ -1,18 +1,17 @@
 import SwiftUI
 import CryptoKit
 
-enum TeXRepairProvider: String {
+enum TeXRepairProvider: String, CaseIterable {
     static let preference = "assistant.latexRepairProvider"
-    case manual = "Manual", chatGPT = "ChatGPT"
-
-    var usesChatGPT: Bool {
-        get { self == .chatGPT }
-        set { self = newValue ? .chatGPT : .manual }
-    }
+    case manual = "Manual", chatGPT = "ChatGPT", copilot = "GitHub Copilot"
 }
 
 struct TeXRepairReview: View {
     @Environment(\.workspaceVisualTheme) private var visualTheme
+    let provider: TeXRepairProvider
+    @AppStorage(CopilotExtension.activationPreference) private var enabled = false
+    @AppStorage(CopilotFeatures.key) private var features = CopilotFeatures.both.rawValue
+    @AppStorage(TeXRepairProvider.preference) private var selected = TeXRepairProvider.manual
     @ObservedObject var project: TeXProject
     let diagnostic: TeXDiagnostic
     let openLog: () -> Void
@@ -36,16 +35,23 @@ struct TeXRepairReview: View {
     }
     private var focus: TeXDiagnostic { TeXDiagnostics.repairFocus(diagnostic, entries: project.diagnostics) }
     private var needsRecompile: Bool { project.compiling || project.diagnosticsAreStale }
-    private var needsConnection: Bool { usage.needsConnection }
+    private var needsConnection: Bool {
+        if provider == .copilot {
+            return !enabled || !CopilotFeatures(rawValue: features).contains(.evidence)
+                || !CopilotRuntime.sdkInstalled(in: CopilotRuntime.sdkDirectory)
+        }
+        return usage.needsConnection
+    }
     private var unavailable: String? {
         if network.offline || !usage.online { return "Go online to request a fix." }
+        if provider == .copilot { return usage.copilotLimitReached ? AIUsage.CopilotLimit().localizedDescription : nil }
         return usage.active ? "ChatGPT is answering another request." : usage.reason
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: RemileControl.spacing) {
-                TeXRepairSymbol()
+                TeXRepairSymbol(provider: provider)
                     .accessibilityHidden(true)
                 RemileDialogTitle("Fix LaTeX error")
                 Spacer()
@@ -81,11 +87,13 @@ struct TeXRepairReview: View {
                 if !needsConnection, let unavailable, unavailable != state.error {
                     SettingsHint(unavailable)
                 } else if !needsConnection && state.error == nil {
-                    SettingsHint("Send the relevant source and build diagnostics to ChatGPT.")
+                    SettingsHint("Send the relevant source and build diagnostics to \(provider.rawValue).")
                 }
                 HStack {
-                    if needsConnection { Button("Open AI Settings") { state.settings = true } }
-                    else {
+                    if needsConnection || (provider == .copilot && (state.error != nil || usage.copilotLimitReached)) {
+                        Button("Open AI Settings") { state.settings = true }
+                    }
+                    if !needsConnection {
                         Button(state.error == nil ? "Suggest Fix" : "Try Again", action: request)
                             .buttonStyle(RemileActionStyle(emphasis: .primary)).disabled(unavailable != nil)
                     }
@@ -132,7 +140,7 @@ struct TeXRepairReview: View {
             .padding(RemileControl.rowSpacing)
     }
     private func request() {
-        guard !state.busy, !needsRecompile, !needsConnection, unavailable == nil else { return }
+        guard selected == provider, !state.busy, !needsRecompile, !needsConnection, unavailable == nil else { return }
         let entries = project.diagnostics
         let focus = TeXDiagnostics.repairFocus(diagnostic, entries: entries)
         state.error = nil; state.explanation = nil
@@ -148,29 +156,46 @@ struct TeXRepairReview: View {
         let input = TeXDiagnostics.repairEvidence(selected: diagnostic, focus: focus, entries: entries, file: file, excerpt: Self.excerpt(source, line: focus.line), main: project.main, preamble: project.buffers[project.main] ?? "", log: project.log)
         guard let data = try? JSONSerialization.data(withJSONObject: input, options: [.sortedKeys]) else { return }
         let payload = String(decoding: data, as: UTF8.self)
-        let hash = SHA256.hash(data: Data((source + payload).utf8))
-        let key = connection.model + "|" + file + "|" + hash.description
-        if let edit = TeXFixCache.entries.first(where: { $0.key == key })?.edit { state.edit = edit; return }
         state.busy = true
         state.task = Task {
             defer { state.busy = false }
             do {
-                let response = try await connection.respond(payload, instructions: AssistantPrompts.latexRepair)
+                let client: CopilotEvidence?
+                let scope: String?
+                switch provider {
+                case .manual: return
+                case .chatGPT:
+                    client = nil
+                    scope = connection.evidenceScope
+                case .copilot:
+                    client = try CopilotEvidence()
+                    scope = nil
+                }
+                defer { client?.stop() }
+                let account = try await client?.accountScope() ?? scope
                 try Task.checkCancellation()
-                guard !needsRecompile, project.buffers == state.buffers, project.log == state.log, project.main == state.main else {
+                guard selected == provider, !needsRecompile, !needsConnection, project.buffers == state.buffers,
+                      project.log == state.log, project.main == state.main else { throw CancellationError() }
+                let reply = try await TeXFixCache.resolve(scope: account, file: file, source: source, payload: payload) {
+                    if let client {
+                        return try await client.respond(payload, instructions: AssistantPrompts.latexRepair, task: .repair)
+                    }
+                    return try await connection.respond(payload, instructions: AssistantPrompts.latexRepair)
+                }
+                try Task.checkCancellation()
+                guard selected == provider, !needsRecompile, project.buffers == state.buffers, project.log == state.log, project.main == state.main else {
                     throw ChatGPTIdentity.Failure("Recompile to check the current source.")
                 }
-                let reply = try? ChatGPTEdit.parseRepair(response, source: source)
-                guard let edit = reply?.edit else {
-                    state.explanation = reply?.nextStep ?? "Check the first error in the build log."
+                guard let edit = reply.edit else {
+                    state.explanation = reply.nextStep ?? "Check the first error in the build log."
                     return
                 }
-                state.edit = edit; TeXFixCache.entries.append((key, edit)); TeXFixCache.entries = Array(TeXFixCache.entries.suffix(8))
+                state.edit = edit
             } catch is CancellationError { }
             catch {
                 let message = error.localizedDescription
                 guard !Task.isCancelled else { return }
-                state.error = message.count <= 140 && !message.contains(where: \.isNewline) ? message : "ChatGPT could not complete the request."
+                state.error = message.count <= 140 && !message.contains(where: \.isNewline) ? message : provider.rawValue + " could not complete the request."
             }
         }
     }
@@ -181,9 +206,9 @@ struct TeXRepairReview: View {
     }
     private func apply(_ edit: ChatGPTEdit) {
         do {
-            guard !needsRecompile, project.buffers == state.buffers, project.log == state.log, project.main == state.main else { throw ChatGPTIdentity.Failure("Recompile to check the current source.") }
+            guard selected == provider, !needsRecompile, project.buffers == state.buffers, project.log == state.log, project.main == state.main else { throw ChatGPTIdentity.Failure("Recompile to check the current source.") }
             let after = try edit.applying(to: state.before)
-            guard project.applyTool(file: state.file, before: state.before, after: after, name: "ChatGPT LaTeX fix") else { throw ChatGPTIdentity.Failure(project.message ?? "Could not apply this edit.") }
+            guard project.applyTool(file: state.file, before: state.before, after: after, name: provider.rawValue + " LaTeX fix") else { throw ChatGPTIdentity.Failure(project.message ?? "Could not apply this edit.") }
             project.compile(); close()
         } catch {
             state.edit = nil
@@ -212,14 +237,37 @@ struct TeXRepairExcerpt {
     }
 }
 
-@MainActor private enum TeXFixCache { static var entries: [(key: String, edit: ChatGPTEdit)] = [] }
+@MainActor enum TeXFixCache {
+    typealias Reply = (edit: ChatGPTEdit?, nextStep: String?)
+    private static var entries: [(key: SHA256.Digest, reply: Reply)] = []
+
+    static func resolve(scope: String?, file: String, source: String, payload: String,
+                        send: () async throws -> String) async throws -> Reply {
+        let key = try scope.map { SHA256.hash(data: try JSONEncoder().encode([$0, file, source, payload])) }
+        if let key, let hit = entries.first(where: { $0.key == key }) { return hit.reply }
+        let response = try await send()
+        try Task.checkCancellation()
+        let reply = try ChatGPTEdit.parseRepair(response, source: source)
+        if let key, reply.edit != nil || reply.nextStep != nil {
+            entries.append((key, reply))
+            if entries.count > 8 { entries.removeFirst() }
+        }
+        return reply
+    }
+}
 
 struct TeXRepairSymbol: View {
+    let provider: TeXRepairProvider
     @ObservedObject private var chatGPT = ChatGPTConnection.shared
     @ObservedObject private var network = NetworkAccessState.shared
 
     var body: some View {
-        GPTMark().frame(width: RemileControl.iconSlot, height: RemileControl.iconSlot)
-            .opacity(chatGPT.connected && !chatGPT.credentialUnavailable && !chatGPT.needsSignIn && !network.offline ? 1 : 0.55)
+        if provider == .copilot {
+            CopilotMark().frame(width: RemileControl.iconSlot, height: RemileControl.iconSlot)
+                .opacity(network.offline ? 0.55 : 1)
+        } else {
+            GPTMark().frame(width: RemileControl.iconSlot, height: RemileControl.iconSlot)
+                .opacity(chatGPT.connected && !chatGPT.credentialUnavailable && !chatGPT.needsSignIn && !network.offline ? 1 : 0.55)
+        }
     }
 }

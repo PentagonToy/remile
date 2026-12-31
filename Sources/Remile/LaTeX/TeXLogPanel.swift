@@ -153,16 +153,16 @@ private struct TeXDiagnosticRow: View {
                     SymbolIcon(systemName: "scope").foregroundStyle(RemileStyle.ink)
                 }.buttonStyle(RemileToolStyle()).accessibilityLabel(jumpLabel).remileHelp(jumpLabel)
             }
-            if repair == .chatGPT, entry.severity == .error, !entry.isBuildSummary, !project.diagnosticsAreStale,
+            if repair != .manual, entry.severity == .error, !entry.isBuildSummary, !project.diagnosticsAreStale,
                project.setupIssue == nil, !project.log.isEmpty {
                 Button { showingAdvice = true } label: {
-                    TeXRepairSymbol()
+                    TeXRepairSymbol(provider: repair)
                 }.buttonStyle(RemileToolStyle()).accessibilityLabel("Review a LaTeX fix with " + repair.rawValue)
                     .disabled(project.compiling)
                     .remileHelp("Review a LaTeX fix with " + repair.rawValue)
                     .onChange(of: repair) { showingAdvice = false }
                     .remilePopover(isPresented: $showingAdvice, arrowEdge: .leading) {
-                        TeXRepairReview(project: project, diagnostic: entry, openLog: openLog) {
+                        TeXRepairReview(provider: repair, project: project, diagnostic: entry, openLog: openLog) {
                             showingAdvice = false
                         }
                     }

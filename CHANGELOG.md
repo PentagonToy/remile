@@ -9,6 +9,8 @@
 
 ### Write and review
 
+- Request LaTeX fixes from GitHub Copilot, review each suggestion and compile after applying it. Track evidence and repair requests separately with an adjustable daily limit.
+
 - Check a LaTeX submission against the original, review suggested changes and recheck a submission copy before export or application to the source.
 - Reuse local build files when possible and return to previous source locations with back and forward shortcuts.
 - See collaborators in Overleaf live sync. Use improved local maths and inline writing suggestions in Markdown and LaTeX.

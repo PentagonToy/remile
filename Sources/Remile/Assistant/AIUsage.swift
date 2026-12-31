@@ -51,7 +51,13 @@ import Network
         var counts = Counts()
     }
 
+    enum CopilotTask: String { case evidence, repair }
+
     struct Day: Codable {
+        // Optional so stored days from earlier versions keep their ChatGPT counts.
+        var copilotTasks: [String: Counts]?
+        var copilot: Counts { Counts.sum(Array((copilotTasks ?? [:]).values)) }
+
         let date: Date
         var chatGPTUnattributed = Counts()
         var chatGPTModels: [String: Model] = [:]
@@ -93,6 +99,32 @@ import Network
         } }
         if monitoring { monitor.start(queue: DispatchQueue(label: "local.remile.assistant-network")) }
     }
+    struct CopilotLimit: LocalizedError {
+        var errorDescription: String? { "Daily Copilot request limit reached in remile." }
+    }
+    static let copilotLimitKey = "copilot.dailyLimit"
+    var copilotLimitReached: Bool {
+        let limit = max(1, defaults.object(forKey: Self.copilotLimitKey) as? Int ?? 100)
+        return Calendar.current.isDate(today.date, inSameDayAs: now()) && today.copilot.requests >= limit
+    }
+
+    @discardableResult
+    func beginCopilot(_ task: CopilotTask) throws -> Date {
+        refreshDay()
+        guard !copilotLimitReached else { throw CopilotLimit() }
+        if today.copilotTasks == nil { today.copilotTasks = [:] }
+        today.copilotTasks?[task.rawValue, default: Counts()].requests += 1
+        persist()
+        return today.date
+    }
+
+    func recordCopilot(_ tokens: Tokens, task: CopilotTask, started: Date) {
+        refreshDay()
+        guard started == today.date else { return }
+        today.copilotTasks?[task.rawValue]?.add(tokens)
+        persist()
+    }
+
     func begin() throws {
         refreshDay()
         if let reason { throw ChatGPTIdentity.Failure(reason) }

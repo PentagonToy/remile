@@ -33,7 +33,12 @@ final class ExtensionCommandTests: XCTestCase {
         defaults.set(true, forKey: CopilotExtension.evidencePreference)
         let detail = item.detail(in: defaults)
         XCTAssertEqual(detail["enabled"] as? Bool, true)
-        XCTAssertEqual(detail["features"] as? [String: Bool], ["completion": false, "evidence": true])
+        XCTAssertEqual(detail["features"] as? [String: Bool], ["completion": false, "evidence": true, "latexRepair": false])
+        defaults.set(TeXRepairProvider.copilot.rawValue, forKey: TeXRepairProvider.preference)
+        defaults.set(false, forKey: CopilotExtension.evidencePreference)
+        XCTAssertEqual(item.detail(in: defaults)["features"] as? [String: Bool],
+                       ["completion": false, "evidence": false, "latexRepair": true])
+        defaults.set(true, forKey: CopilotExtension.evidencePreference)
 
         let copilot = CopilotExtension(defaults: defaults)
         copilot.setActivated(false)

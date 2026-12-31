@@ -10,7 +10,9 @@ Automatic fallback optionally uses Apple Intelligence when ChatGPT is unavailabl
 
 No separate API bill from remile. Your ChatGPT plan and credit settings apply. remile. does not purchase credits. The daily app limit defaults to 100 requests and measures remile. activity, not the account’s remaining allowance. Check ChatGPT Settings → Usage for account usage. See OpenAI’s [account guidance](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions) and [usage interface guidance](https://developers.openai.com/siwc/ui-ux-guidelines).
 
-Inference requests are serialised. Repeated writing suggestions use bounded session caches. An allowance error pauses cloud requests. LaTeX repair requires an explicit request and review before applying.
+ChatGPT requests are serialised. Repeated writing suggestions use bounded session caches. A ChatGPT allowance error pauses ChatGPT requests. LaTeX repair requires an explicit request and review before applying.
+
+**GitHub Copilot usage** counts evidence and LaTeX requests separately on this Mac. They share a daily limit of 100 by default, adjustable in Settings → AI. A search can use several requests. Attempts count when remile sends a prompt, even if the response fails. Cached suggestions and word completion do not count. Token totals include only counts reported by the SDK. These figures do not measure GitHub charges or remaining credits.
 
 ## Writing
 

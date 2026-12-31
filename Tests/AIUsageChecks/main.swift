@@ -66,11 +66,27 @@ Task { @MainActor in
     precondition(restored.today.chatGPT.tokens == AIUsage.Tokens(input: 30, output: 10))
     precondition(restored.requests == 3 && restored.reason == "Daily app limit reached")
 
+    defaults.set(2, forKey: AIUsage.copilotLimitKey)
+    let started = try restored.beginCopilot(.repair)
+    _ = try restored.beginCopilot(.evidence)
+    restored.recordCopilot(AIUsage.Tokens(input: 6, output: 3)!, task: .repair, started: started)
+    restored.recordCopilot(AIUsage.Tokens(input: 2, output: 4)!, task: .repair, started: started)
+    do {
+        try restored.beginCopilot(.repair)
+        preconditionFailure("Copilot limit ignored")
+    } catch is AIUsage.CopilotLimit {}
+    let savedUsage = AIUsage(defaults: defaults, monitoring: false, now: { now })
+    precondition(savedUsage.today.copilot.requests == 2 && savedUsage.requests == 3)
+    precondition(savedUsage.today.copilotTasks?["repair"]?.requests == 1)
+    precondition(savedUsage.today.copilot.tokens == AIUsage.Tokens(input: 8, output: 7))
+    precondition(savedUsage.today.copilotTasks?["evidence"]?.tokens == nil)
     defaults.set(5, forKey: "chatgpt.dailyLimit")
     try restored.begin()
     restored.identifyChatGPTRequest(model: "terra", name: "GPT-6.1 Terra")
     now = Calendar.current.date(byAdding: .day, value: 1, to: now)!
     restored.finish(tokens: AIUsage.Tokens(input: 170, output: 92))
+    restored.recordCopilot(AIUsage.Tokens(input: 6, output: 3)!, task: .repair, started: started)
+    precondition(!restored.copilotLimitReached && restored.today.copilot.requests == 0 && restored.today.copilot.tokens == nil)
     precondition(restored.requests == 0 && restored.today.chatGPT.tokens == nil)
     precondition(restored.reason == nil)
 

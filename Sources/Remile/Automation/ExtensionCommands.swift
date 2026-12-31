@@ -52,7 +52,8 @@ enum ExtensionCommands {
             if self == .overleafLiveSync { result["notice"] = OverleafLiveSyncPreference.notice }
             if self == .copilot {
                 result["features"] = ["completion": CopilotExtension.isEnabled(in: defaults),
-                                      "evidence": CopilotFeatures.usesEvidence(in: defaults)]
+                                      "evidence": CopilotFeatures.usesEvidence(in: defaults),
+                                      "latexRepair": CopilotFeatures.usesRepair(in: defaults)]
             }
             return result
         }

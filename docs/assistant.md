@@ -12,11 +12,11 @@ Reading, writing and standard local search remain available without an AI accoun
 
 ## GitHub Copilot
 
-Under **Settings → AI → Connections**, expand **GitHub Copilot**. Choose **Word completion**, **Find evidence**, or both, then select **Connect**. remile downloads the tools for the features you choose and reuses existing GitHub sign-ins. If GitHub opens, paste the code remile copied and approve the connection. GitHub may ask you to approve each feature separately.
+Under **Settings → AI → Connections**, expand **GitHub Copilot**. Choose **Word completion**, **Evidence & fixes**, or both, then select **Connect**. remile downloads the tools for the features you choose and reuses existing GitHub sign-ins. If GitHub opens, paste the code remile copied and approve the connection. GitHub may ask you to approve each feature separately.
 
-Under **AI assistance**, choose **GitHub Copilot** for **Word completion** or **Find evidence**. You can also switch providers from the editor or Search toolbar. Expand **GitHub Copilot** under **Connections** to update features or sign out.
+Under **AI assistance**, choose **GitHub Copilot** for **Word completion**, **Find evidence** or **LaTeX fixes**. You can also switch providers from the editor or Search toolbar. Expand **GitHub Copilot** under **Connections** to update features or sign out.
 
-For word completion, remile sends an excerpt of the active document to GitHub. [Find evidence](workspace/search.md#find-evidence-for-a-sentence) sends your sentence and batches of matching excerpts to GitHub. The two features can use different GitHub accounts, and each account's plan and usage limits apply. [Provider setup and request limits](details/assistant.md) · [GitHub Copilot terms](https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features#github-copilot) · [Copilot account policies](https://docs.github.com/en/copilot/how-tos/manage-your-account/manage-policies) · [Third-party notices](../THIRD_PARTY_NOTICES.md#github-copilot-word-completion)
+For word completion, remile sends an excerpt of the active document to GitHub. [Find evidence](workspace/search.md#find-evidence-for-a-sentence) sends your sentence and batches of matching excerpts to GitHub. LaTeX fixes share the evidence connection but have their own provider choice. Word completion can use a different GitHub account. Each account’s plan and limits apply. [Provider setup and request limits](details/assistant.md) · [GitHub Copilot terms](https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features#github-copilot) · [Copilot account policies](https://docs.github.com/en/copilot/how-tos/manage-your-account/manage-policies) · [Third-party notices](../THIRD_PARTY_NOTICES.md#github-copilot-word-completion)
 
 ## Inline suggestions
 
