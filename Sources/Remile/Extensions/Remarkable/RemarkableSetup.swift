@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import SwiftUI
 
@@ -53,7 +52,7 @@ struct RemarkableRuntimeManifest: Decodable {
     static func verify(_ file: URL, asset: Asset) throws {
         let data = try Data(contentsOf: file, options: .mappedIfSafe)
         guard data.count == asset.bytes,
-              SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == asset.sha256.lowercased() else {
+              SourceDigest.sha256(data) == asset.sha256.lowercased() else {
             throw ReferenceFailure("The downloaded tools could not be verified. Try again.")
         }
     }

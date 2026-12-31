@@ -12,6 +12,7 @@ final class RemarkableExtensionModel: ObservableObject {
     @Published var busy = false
     @Published var error: String?
     private var received: URL?
+    private var receivedInk: RemarkableInk?
     private var receivedFields: [String: String] = [:]
     private var receivedID: String?
     private var receivedItem: RemarkableCloudItem?
@@ -199,7 +200,7 @@ final class RemarkableExtensionModel: ObservableObject {
                     id: item.id, title: item.title, revision: receivedItem?.revision ?? item.revision,
                     createdTime: item.createdTime, modifiedTime: receivedItem?.modifiedTime ?? item.modifiedTime,
                     fileType: item.fileType, fields: item.fields)
-                references.importRemarkable(current, file: file, fields: receivedFields, recogniseAfterImport: !updating || isNew || unrecognisedPDF) {
+                references.importRemarkable(current, file: file, fields: receivedFields, ink: receivedInk, recogniseAfterImport: !updating || isNew || unrecognisedPDF) {
                     continuation.resume(returning: $0)
                 }
             }
@@ -224,14 +225,14 @@ final class RemarkableExtensionModel: ObservableObject {
                 python: python, operation: "receive", token: token, id: item.id, directory: directory)
             phase = "Preparing PDF…"
             let render = Task.detached(priority: .utility) {
-                let file = try RemarkablePDF.render(reply, in: directory)
+                let result = try RemarkablePDF.prepare(reply, in: directory)
                 var fields: [String: String] = [:]
                 if let name = reply.background,
                     let pdf = PDFDocument(url: try RemarkablePDF.child(name, in: directory))
                 {
                     fields = ReferencePDFMetadata.fields(pdf, fallback: item.title)
                 }
-                return (file, fields)
+                return (result.file, fields, result.ink)
             }
             let rendered = try await withTaskCancellationHandler(
                 operation: { try await render.value }, onCancel: { render.cancel() })
@@ -240,6 +241,7 @@ final class RemarkableExtensionModel: ObservableObject {
             folder = directory
             received = rendered.0
             receivedFields = rendered.1
+            receivedInk = rendered.2
             receivedID = item.id
             receivedItem = RemarkableCloudItem(
                 id: item.id, title: item.title, revision: reply.revision ?? item.revision, modifiedTime: reply.modifiedTime)
@@ -259,6 +261,7 @@ final class RemarkableExtensionModel: ObservableObject {
     }
     func clearReceived() {
         received = nil
+        receivedInk = nil
         receivedID = nil
         receivedItem = nil
         receivedFields = [:]

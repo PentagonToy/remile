@@ -21,7 +21,31 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  reuse-main-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      reuse: ${{ steps.check.outputs.reuse }}
+    steps:
+      - uses: actions/checkout@v7
+        if: github.ref_type == 'tag'
+      - name: Check for successful main checks on this commit
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            bash tools/ci/reuse-swift-checks.sh
+          else
+            echo 'reuse=false' >> "$GITHUB_OUTPUT"
+          fi
+
   release-build:
+    needs: reuse-main-checks
+    if: needs.reuse-main-checks.outputs.reuse != 'true'
     runs-on: macos-26
     timeout-minutes: 30
     steps:
@@ -32,6 +56,8 @@ jobs:
         run: swift build --build-system native --scratch-path "$RUNNER_TEMP/remile-build" --jobs 2 -c release --product Remile
 
   tests:
+    needs: reuse-main-checks
+    if: needs.reuse-main-checks.outputs.reuse != 'true'
     runs-on: macos-26
     timeout-minutes: 30
     steps:

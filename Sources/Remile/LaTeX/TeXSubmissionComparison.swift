@@ -14,6 +14,12 @@ enum TeXSubmissionComparison {
         var firstPassCitationFindings: [TeXDiagnostic]? = nil
         var firstPassReferenceFindings: [TeXDiagnostic]? = nil
 
+        var canEmbed = false
+        var recheckStarted = false
+        var neededRerun: Bool {
+            firstPassCitationFindings?.isEmpty == false || firstPassReferenceFindings?.isEmpty == false
+        }
+
         func findings() -> [TeXDiagnostic] {
             switch issue {
             case .compiler:
@@ -38,9 +44,10 @@ enum TeXSubmissionComparison {
             }
         }
     }
+    enum Mode { case submission, comparison, project, copy }
     struct Bundle: Sendable {
-        let main: String; let file: String; let support: String; let files: [String: String]
-        let firstPassReferenceFindings: [TeXDiagnostic]
+        let main: String
+        let files: [String: String]
         let firstPassPDFMatches: Bool?
     }
     struct Result: Sendable {
@@ -48,9 +55,8 @@ enum TeXSubmissionComparison {
         let embedded: String?
         var bundle: Bundle? = nil
         var bundleIssue: String? = nil
-        var verificationLog: String? = nil
     }
-    static func run(root: URL, main: String, buffers: [String: String], configuration: TeXConfiguration, output: URL, job: TeXCompileJob, compareEmbedded: Bool = true, anonymousReview: Bool = false, progress: @escaping @Sendable (Int, Row) -> Void = { _, _ in }) throws -> Result {
+    static func run(root: URL, main: String, buffers: [String: String], configuration: TeXConfiguration, output: URL, job: TeXCompileJob, mode: Mode = .comparison, previous: Row? = nil, anonymousReview: Bool = false, progress: @escaping @Sendable (Int, Row) -> Void = { _, _ in }) throws -> Result {
         func checked(_ result: TeXCompileJob.Result, directory: String, engine: String = "pdfLaTeX") throws -> Row {
             let detail: String
             switch result.submissionIssue {
@@ -97,7 +103,7 @@ enum TeXSubmissionComparison {
             }
             return row
         }
-        if !compareEmbedded {
+        if mode == .project {
             let engine = configuration.resolvedEngine(buffers: buffers, submissionCheck: false).rawValue
             progress(0, Row(state: "running", detail: "Preparing source…"))
             let current = try job.run(root: root, main: main, buffers: buffers, configuration: configuration,
@@ -111,21 +117,38 @@ enum TeXSubmissionComparison {
         guard configuration.missingTools(buffers: buffers, submissionCheck: true).isEmpty else {
             throw TeXFileSystem.Failure(errorDescription: "pdfLaTeX is unavailable. Check the TeX folder in Settings.")
         }
-        progress(0, Row(state: "running", detail: "Preparing source…"))
-        let current = try job.run(root: root, main: main, buffers: buffers, configuration: configuration, output: output.appendingPathComponent("Current"), submissionCheck: true, collectCompiledSources: anonymousReview,
-                                  prepared: { progress(0, Row(state: "running", detail: "Checking current source…")) })
-        let first = try checked(current, directory: "Current")
+        var first: Row
+        if mode == .copy {
+            guard let previous, previous.canEmbed else {
+                throw TeXSourceTools.Failure(errorDescription: "Check the current source first.")
+            }
+            first = previous
+        } else {
+            progress(0, Row(state: "running", detail: "Preparing source…"))
+            let current = try job.run(root: root, main: main, buffers: buffers, configuration: configuration,
+                                      output: output.appendingPathComponent("Current"), submissionCheck: true,
+                                      collectCompiledSources: anonymousReview,
+                                      prepared: { progress(0, Row(state: "running", detail: "Checking current source…")) })
+            first = try checked(current, directory: "Current")
+            if mode == .submission, first.issue == .bibliography || first.issue == .unresolved,
+               let source = buffers[main], !TeXSourceTools.hasEmbeddedBibliography(source) {
+                let probe = "\\begin{thebibliography}{1}\n\\end{thebibliography}"
+                first.canEmbed = (try? TeXSourceTools.inlineBibliography(source, bbl: probe, keepOrigin: true)) != nil
+            }
+            progress(0, first)
+            try job.checkCancellation()
+            if mode == .submission {
+                return Result(rows: [first, Row(state: "skipped", detail: "Checked current source only.")], embedded: nil)
+            }
+        }
         guard let source = buffers[main] else { throw CocoaError(.fileReadUnknown) }
-        let recovered = try? TeXSourceTools.restoreBibliography(source)
-        let submissionSource = recovered?.source ?? source
-        let probe = "\\begin{thebibliography}{1}\n\\end{thebibliography}"
-        var embeddingError: Error?
-        do { _ = try TeXSourceTools.inlineBibliography(submissionSource, bbl: probe) }
-        catch { embeddingError = error }
-        progress(0, first)
-        if let embeddingError {
+        do {
+            if mode == .comparison {
+                _ = try TeXSourceTools.inlineBibliography(source, bbl: "\\begin{thebibliography}{1}\n\\end{thebibliography}")
+            }
+        } catch let embeddingError {
             var second = Row(state: "unavailable", detail: embeddingError.localizedDescription)
-            if current.success {
+            if first.state == "passed" || first.state == "review" {
                 second = first
                 if !anonymousReview { second.detail = "Passed — no embedding needed" }
             }
@@ -142,75 +165,36 @@ enum TeXSubmissionComparison {
         }
         let bbl = normal.output.deletingPathExtension().appendingPathExtension("bbl")
         let embedded: String
-        let bibliography: String
         do {
-            bibliography = try recovered?.bibliography ?? String(contentsOf: bbl, encoding: .utf8)
-            embedded = recovered == nil ? try TeXSourceTools.inlineBibliography(source, bbl: bibliography) : source
+            embedded = try TeXSourceTools.inlineBibliography(source, bbl: String(contentsOf: bbl, encoding: .utf8), keepOrigin: mode == .copy)
         }
         catch {
             let second = Row(state: "unavailable", detail: error.localizedDescription, log: normal.log, logPath: output.appendingPathComponent("Prepare/compiler.log").path)
             progress(1, second); try job.checkCancellation(); return Result(rows: [first, second], embedded: nil)
         }
-        progress(1, Row(state: "running", detail: "Checking embedded source…"))
+        progress(1, Row(state: "running", detail: "Checking embedded source…", recheckStarted: true))
         var hypothetical = buffers; hypothetical[main] = embedded
-        let result = try recovered == nil
-            ? job.run(root: root, main: main, buffers: hypothetical, configuration: configuration, output: output.appendingPathComponent("Embedded"), submissionCheck: true, collectCompiledSources: anonymousReview)
-            : current
-        let second = try checked(result, directory: recovered == nil ? "Embedded" : "Current"); progress(1, second)
+        let result = try job.run(root: root, main: main, buffers: hypothetical, configuration: configuration,
+                                 output: output.appendingPathComponent("Embedded"), submissionCheck: true,
+                                 collectCompiledSources: anonymousReview, captureFirstPassText: mode == .copy)
+        var second = try checked(result, directory: "Embedded")
+        second.recheckStarted = true
+        progress(1, second)
         try job.checkCancellation()
-        var comparison = Result(rows: [first, second], embedded: recovered == nil ? embedded : nil)
-        guard normal.success, let normalPDF = normal.pdf,
-              let normalText = PDFDocument(data: normalPDF)?.string,
-              !normalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        var comparison = Result(rows: [first, second], embedded: embedded)
+        guard mode == .copy, second.state == "passed" else { return comparison }
+        guard let baseline = normal.pdf.flatMap({ PDFDocument(data: $0)?.string }),
+              !baseline.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let pdf = result.pdf, PDFDocument(data: pdf)?.string == baseline,
               !TeXDiagnostics.parse(normal.log).contains(where: {
                   $0.severity == .warning && $0.message.lowercased().contains("citation") && $0.message.lowercased().contains("undefined")
               }) else {
-            comparison.bundleIssue = "The normal build did not produce a readable PDF with resolved citations."
-            try job.checkCancellation()
+            comparison.bundleIssue = "Could not verify the PDF text against the normal build."
             return comparison
         }
+        let files = try TeXSourceSnapshot.manifest(at: output.appendingPathComponent("Embedded/Source"))
         try job.checkCancellation()
-        let aux = normal.output.deletingPathExtension().appendingPathExtension("aux")
-        let occupied = Set(buffers.keys.map { $0.lowercased() }).union(((try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []).map { $0.lowercased() })
-        guard let file = (0..<100).map({ $0 == 0 ? "remile-submission.tex" : "remile-submission-\($0).tex" }).first(where: { !occupied.contains($0.lowercased()) }),
-              let auxText = try? String(contentsOf: aux, encoding: .utf8) else {
-            comparison.bundleIssue = "A safe submission filename or generated bibliography was unavailable."
-            try job.checkCancellation()
-            return comparison
-        }
-        let candidate: (main: String, support: String)
-        do { candidate = try TeXSourceTools.submissionBibliography(submissionSource, bbl: bibliography, aux: auxText, file: file) }
-        catch {
-            comparison.bundleIssue = error.localizedDescription
-            try job.checkCancellation()
-            return comparison
-        }
-        progress(1, Row(state: "running", detail: "Checking the submission copy…"))
-        var prepared = buffers; prepared[main] = candidate.main; prepared[file] = candidate.support
-        let verified = try job.run(root: root, main: main, buffers: prepared, configuration: configuration,
-                                   output: output.appendingPathComponent("SubmissionCopy"), submissionCheck: true,
-                                   captureFirstPassText: true)
-        comparison.verificationLog = verified.log
-        let firstWarnings = verified.firstPassLog.map { log in
-            TeXDiagnostics.parse(log).contains {
-                $0.severity == .warning && $0.message.lowercased().contains("citation") && $0.message.lowercased().contains("undefined")
-            }
-        }
-        if verified.success, firstWarnings == false, let pdf = verified.pdf,
-           PDFDocument(data: pdf)?.string == normalText {
-            let files = try TeXSourceSnapshot.manifest(at: output.appendingPathComponent("SubmissionCopy/Source"))
-            let references = TeXDiagnostics.parse(verified.firstPassLog ?? "").filter {
-                let message = $0.message.lowercased()
-                return $0.severity == .warning && message.contains("reference ") && message.contains("undefined")
-            }
-            comparison.bundle = Bundle(main: candidate.main, file: file, support: candidate.support, files: files,
-                                       firstPassReferenceFindings: references,
-                                       firstPassPDFMatches: verified.firstPassPDFText.map { $0 == normalText })
-        } else {
-            comparison.bundleIssue = "The submission copy could not be verified against the normal build. Review the references manually."
-        }
-        progress(1, second)
-        try job.checkCancellation()
+        comparison.bundle = Bundle(main: embedded, files: files, firstPassPDFMatches: result.firstPassPDFText.map { $0 == baseline })
         return comparison
     }
 }

@@ -60,7 +60,7 @@ Use semantic roles from [RemilePalette](Sources/Remile/App/Design/RemilePalette.
 | --- | --- | --- | --- | --- |
 | Canvas | `#F5F0E7` | `#191B2A` | `#F5F0E7` | `#171F27` |
 | Home canvas | `#3953AF` | `#23356D` | `#F5F0E7` | `#171F27` |
-| Home group accents | `#9DE4E7` / `#F7B1D0` | `#82CDD4` / `#E89DC0` | Canvas and ink rule | Canvas and ink rule |
+| Home group accents | `#B8E5E5` / `#F2C5D8` | `#9ACDD1` / `#DFAEC4` | Canvas and ink rule | Canvas and ink rule |
 | Pane | `#E9E8F7` | `#212339` | `#E9E0D2` | `#121A21` |
 | Toolbar | `#F4E9D1` | `#29283B` | `#EEE4D5` | `#25313D` |
 | Input | `#FFFDF6` | `#1B1E31` | `#F8F1E4` | `#131C25` |
@@ -78,7 +78,7 @@ Values are AppKit points and refer to [RemileControl](Sources/Remile/App/RemileC
 
 | Element | Standard | Reason |
 | --- | --- | --- |
-| Action | ≥28 pt high; 10 pt horizontal padding | Readable without dominating the workspace. |
+| Action | ≥28 pt high, 10 pt horizontal padding. Pop uses a 1 pt offset for standard buttons and menus, 2 pt for primary buttons. | Preserve the printed edge without crowding adjacent controls. |
 | Toolbar icon | 32 × 32 pt hit area; 20 pt slot | Consistent target and alignment. |
 | Spacing | 8 pt related controls; 12 pt rows; more between groups | Show relationships without extra boxes. |
 | Workspace bar / query | 40 pt nominal / ≥34 pt | Align controls; wrap before truncating actions. |
@@ -97,7 +97,7 @@ Overleaf Community's 12 CSS px default is not directly equivalent to AppKit poin
 | Surface | Composition |
 | --- | --- |
 | Opening | Set the two-line serif heading above the entry actions. Italicise “a few words” in brass or raspberry. Reserve underlines for links. Use one frame around the text and illustration, with a single dividing rule. Below 600 pt of content width, place the coast beneath the actions. |
-| Recent documents | Use 15 pt semibold serif filenames. Give location and date less emphasis. Start row rules at the text column, 12 pt inset + 20 pt icon slot + 8 pt gap. Align the adjacent tool headings with the 38 pt recent header. |
+| Recent documents | Use 15 pt semibold serif filenames. Give location and date less emphasis. Keep the project type for folders and Overleaf accounts. Start row rules at the text column, 12 pt inset + 20 pt icon slot + 8 pt gap. Align the adjacent tool headings with the 38 pt recent header. |
 | Sections | Retro uses a 1.5 pt top rule and 13 pt monospaced capitals with 1 pt tracking. Pop groups the actions in one raised panel with cyan and rose headings. At narrow widths, move the tools below recent work. Show creation first when the list is empty. |
 | Panorama | Keep the tower and cottage to the right, with a paper boat in the bay. Crop around the lantern while protecting the moon, boat and shoreline. Keep the light inside the lantern. Use the same roof and rail silhouette in both styles. |
 | Sidebar | Set the wordmark directly on the open sky at the left. Keep the small beam static and the wordmark clear of the boat. |
@@ -142,7 +142,7 @@ Use one filled primary action per task. At narrow widths retain reading order, w
 | Publisher browser | Up to 1360 × 900 pt; fit the available viewport |
 | Document tools / Overleaf comparison | 940 / 1040 pt |
 
-Constrain ordinary modals to 16 pt margins and Overleaf comparison to 24 pt. Keep headers and actions visible on short windows. A multi-file review uses a sidebar at ≥820 pt; on smaller windows use navigation suited to the number of files, keeping values being compared visible. The Git comparison window remains resizable. Do not resize a modal merely because its selection or progress changes.
+Constrain ordinary modals to 16 pt margins and Overleaf comparison to 24 pt. Align single-column dialogue titles, content and actions on a 16 pt inset, allowing space for scroll bars. Keep headers and actions visible on short windows. A multi-file review uses a sidebar at ≥820 pt. On smaller windows, use navigation suited to the number of files and keep values being compared visible. The Git comparison window remains resizable. Do not resize a modal merely because its selection or progress changes.
 
 ## Search and workspace navigation
 
@@ -150,7 +150,7 @@ Use [WorkspaceQueryField](Sources/Remile/App/Design/WorkspaceCommandBar.swift): 
 
 | Workspace | Layout and actions |
 | --- | --- |
-| Home | Keep Continue, Open and Search together. Give recent documents the wider column from 730 pt and group New document with PDF tools. See [Home and the coast](#home-and-the-coast). |
+| Home | Keep Continue, Open and Search together. Emphasise the filename in Continue. Offer Take the tour in Help and the User guide. Give recent documents the wider column from 730 pt and group New document with PDF tools. See [Home and the coast](#home-and-the-coast). |
 | Search | Group the query, filters, evidence and provider. Count folders beside their control. Show each passage with its verdict and location, then the assessment and source in detail. Name the provider once under Citation evidence. Keep Results available in compact preview. |
 | Find evidence | Show actual stages, active provider, counts when known, elapsed time and Stop together. No decorative loading artwork. |
 | Library | List folder names; show parent path for duplicate names. Each row has direct Search and a separate maintenance menu. Show the three format choices directly; Filter Reset edits the draft and Apply commits it. Index Status groups file, status and OCR action, and stacks filters or pagination on narrow widths. |
@@ -174,14 +174,17 @@ Use [WorkspaceQueryField](Sources/Remile/App/Design/WorkspaceCommandBar.swift): 
 
 | Surface | Rule |
 | --- | --- |
-| LaTeX and Overleaf | Align Files, source and PDF/Review headers and their toolbar boundaries. Show the selected source name above the editor controls; switch files through Files or Groups without tabs. Files remain reachable at every width; compact Source returns from a supporting pane without losing context. Keep sync beside Compile and explain failures in context. |
+| LaTeX and Overleaf | Align Files, source and PDF/Review headers. Show the source name above the editor. Keep Files available at every width. Show References from 650 pt locally and 740 pt with Overleaf. Keep it in the menu at every width. Group sync with Compile and separate them from Export and More when space allows. Compact Source returns from a supporting pane without losing context. |
+| Live collaborators | Show up to three initials beside Sync and a count for the rest. Below 850 pt, collapse multiple people to one count. Hide the control when alone. Match each cursor to its initials and briefly show the name on movement. Keep these marks outside the manuscript and Undo history. |
+| Overleaf comparison | Keep This Mac on the left and Overleaf on the right. Show Conflicts only for sections that can be resolved separately. Pair the selection colour with a check mark and keep the preview separate from applying changes. |
+| Overleaf review | Keep comments and changes in manuscript order. Show a reviewer menu only when there is a choice. Preserve whole conversations and keep an unsent reply visible when filters change. |
 | Project navigator | Files, Groups and Outline switch content at the top; use a labelled menu only when tabs cannot fit. Filter and Add sit above the tree. Use the shared TeX file symbol for `.tex` files so file types remain recognisable. Indentation shows outline depth; the separate Trash target sits below the tree. |
 | Markdown | Source and preview own their actions. A compact split names the other pane as a visible action. The outline is one navigable list, uses heading depth and has a header close action. |
 | Writer | Use one document toolbar. Anchor Undo and Redo beside file actions. Put zoom and Fit beside the page count in the footer. The trailing inspector groups type, paragraph and insertion tools under short headings. Pair insertion icons with names and show both column layouts together. Preserve selection when switching panes. |
-| Writing tools | Group actions under Write, References and Submit. When the segmented control cannot fit, show the categories as directly selectable rows rather than truncating names or hiding them in a menu. Keep each action beside its explanation, or below it when space is narrow. Review source changes before applying; show Before and After side by side or stacked, and disclose truncation. Name the removal count and Undo when reviewing unused entries. |
-| Submission check | Use pdfLaTeX on a temporary project copy; remove it after the check. Show centred stage labels, actual progress and actions beside findings. Name interrupted or stopped stages, including for assistive technology. Place recheck and logs before Close and export. Distinguish citation and cross-reference passes; never imply journal acceptance. |
+| Writing tools | Group actions under Write, References and Submit. When the segmented control cannot fit, show the categories as directly selectable rows rather than truncating names or hiding them in a menu. Use a 600 × 384 pt panel with equal action button widths. Keep each action beside its explanation, or below it when space is narrow. Review source changes before applying; show Before and After side by side or stacked, and disclose truncation. Name the removal count and Undo when reviewing unused entries. |
+| Submission check | Check the original first. Keep progress and actions fixed while findings scroll. Mark failed stages in red with a text label and name stopped stages for assistive technology. After a recheck, lead with the copy verdict and keep the original result visible. Distinguish citation and cross-reference passes. A verified copy does not imply journal acceptance. |
 | Review and notes | Put reply under its thread, identify the target, separate reading and sending, and keep drafts after errors. Stack composer actions when needed, keeping the submit action last. Explain that clearing manuscript questions moves the saved archive to Trash and stops a running review. Show an unknown author when a PDF annotation has no name. PDF replies are annotations; Overleaf replies use its authenticated review connection. |
-| Settings | Group categories under Preferences, Workspaces and System. Below 540 pt put the section picker between Settings and Done. Omit a repeated heading. Group related switches with rules in Retro and one shared frame in Pop. In Surf, place Library access above OpenAlex. Explain Keychain storage and possible charges. |
+| Settings | Group categories under Preferences, Workspaces and System. Below 540 pt put the section picker between Settings and Done. Omit a repeated heading. Centre labels against controls. Allow 12 pt between related switches and 8 pt between shortcut rows. List workspace shortcuts in navigation order, then Resume actions. Use rules between groups and one shared frame per section in Pop. In Surf, place Library access above OpenAlex. Explain Keychain storage and possible charges. |
 | Overleaf accounts | Use a sidebar for accounts or a single picker below 640 pt of dialogue width. Keep the name, plan and Git token together. Keep the local project count beside Remove account and confirm the consequences before removal. |
 
 Keep one active document header, fine rules between independently scrolling panes and a resize target at their boundary. Show local saving by the title, PDF controls outside the canvas and stale output explicitly. Honour Reduce Motion in panel transitions.
@@ -190,7 +193,7 @@ Keep one active document header, fine rules between independently scrolling pane
 
 | Rule | Application |
 | --- | --- |
-| Original family | Draw remile's own icons on a 24-unit grid, starting at 1.6-unit stroke. File formats share a page silhouette and readable format labels; a stacked page distinguishes a LaTeX project from a `.tex` file. Surf uses a surfboard and Shelter keeps its spacecraft. |
+| Original family | Draw remile's own icons on a 24-unit grid with a 1.6-unit starting stroke. File formats share a page silhouette and readable format labels. A stacked page distinguishes a LaTeX project from a `.tex` file. Keep Surf’s slim board, three distinct book spines for Reference and a single exhaust line for Shelter. |
 | PDF tools | Conversion pairs a page with a forward arrow, compression uses inward arrows, and combining uses overlapping pages with a plus. Keep their baseline and stroke consistent with the document family. |
 | Service identity | Overleaf uses an original botanical symbol; Copilot uses a pilot-headset motif; Obsidian retains its licensed stone; Zotero pairs a Z with a bookmark hanging from its upper stroke. Keep the service name or an accessible label. Do not copy provider marks or imply affiliation. |
 | Optical balance | Compare neighbours at 13, 16, 20 and 24 pt. Use a regular 16 pt mark in a 20 pt slot, with an 8 pt gap to text. Centre service marks on the whole row. Align selection marks to the first line. Keep each toolbar and its rule continuous across a collapsed split handle. |

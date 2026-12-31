@@ -16,6 +16,24 @@ final class TeXUsageReviewTests: XCTestCase {
                        keep + "\r\n\r\n" + last + "\r\n\r\n\r\n% Keep this comment\r\n")
     }
 
+    func testCleanupTrimsOnlyGapsInActiveBibliographiesEvenWhenAllEntriesAreUsed() throws {
+        for newline in ["\n", "\r\n"] {
+            let first = "@article{first, title={A}, note={a\(newline)\(newline)\(newline)b}}"
+            let last = "  @article{last, title={B}}"
+            let gap = newline + "   " + newline + newline + newline
+            let comment = "\(gap)% comment\(gap)@article{end, title={C}}"
+            for unused in ["", "@book{old, title={D}}\(gap)"] {
+                let bib = first + gap + unused + last + comment
+                let build = try fixture(buffers: ["main.tex": #"\cite{first,last,end}"#, "refs.bib": bib, "other.bib": bib],
+                                        aux: #"\bibdata{refs}\citation{first,last,end}"#,
+                                        extra: ["main.bbl": #"\bibitem{first}\bibitem{last}\bibitem{end}"#])
+                let cleanup = try TeXUsageReview.cleanup(.references, in: build)
+                XCTAssertEqual(cleanup.removed, unused.isEmpty ? 0 : 1)
+                XCTAssertEqual(cleanup.files, ["refs.bib": first + newline + newline + last + comment])
+            }
+        }
+    }
+
     func testAddingAReferenceUsesOneBlankLineAfterTheExistingEntries() throws {
         let first = "@article{first, title={First}}"
         let second = ReferenceRecord(key: "second", fields: ["title": "Second"])
@@ -38,6 +56,10 @@ final class TeXUsageReviewTests: XCTestCase {
             aux: #"\relax\@input{chapter.aux}\bibdata{refs}\citation{listed}"#,
             extra: ["chapter.aux": #"\citation{used}"#, "main.bbl": #"\bibitem[Author {with} braces]{used}\bibitem{listed}"#]
         )
+        let cited = try TeXUsageReview.citedRecords(build)
+        XCTAssertEqual(cited.records.map(\.key), ["used"])
+        XCTAssertEqual(cited.sources["used"]?.entry, .init(file: "refs.bib", line: 3))
+        XCTAssertEqual(cited.sources["used"]?.citation, .init(file: "chapter.tex", line: 0))
         let report = try TeXUsageReview.inspect(build)
         XCTAssertNil(report.referenceNote)
         let item = try XCTUnwrap(report.items.first)
@@ -170,6 +192,7 @@ final class TeXUsageReviewTests: XCTestCase {
         @book{parent, title={Parent}, publisher={Press}, year={2026}}
         @article{used, title={Rendered}, author={Doe, Jane}, journal={Journal}, year={2026}}
         @article{unused, title={Unused}, author={Doe, Jane}, journal={Journal}, year={2026}}
+        @article{direct, title={Cited}, author={Smith, Sam}, journal={Journal}, year={2025}}
         """
         for biblatex in [false, true] {
             let bibliography = biblatex ? #"\addbibresource{refs.bib}"# : ""
@@ -188,6 +211,7 @@ final class TeXUsageReviewTests: XCTestCase {
             \acro{lhs}{Unused acronym}
             \end{acronym}
             \projectacro{dhs} and \projectcite{used}.
+            See \cite[p.~3]{direct}.
             \#(printReferences)
             \end{document}
             """#
@@ -208,6 +232,9 @@ final class TeXUsageReviewTests: XCTestCase {
                                  executable: URL(fileURLWithPath: "/unused"), buffers: buffers, main: "main.tex")
             let report = try TeXUsageReview.inspect(build)
             XCTAssertNil(report.referenceNote, report.referenceNote ?? "")
+            let cited = try TeXUsageReview.citedRecords(build)
+            XCTAssertEqual(cited.sources["direct"]?.entry, .init(file: "refs.bib", line: 3))
+            XCTAssertEqual(cited.sources["direct"]?.citation, .init(file: "main.tex", line: 12))
             XCTAssertEqual(Set(report.items.filter { $0.kind == .references }.map(\.key)), ["parent", "unused"])
             XCTAssertEqual(report.items.filter { $0.kind == .acronyms }.map(\.key), ["lhs"])
             XCTAssertFalse(try XCTUnwrap(report.items.first { $0.kind == .acronyms }).needsReview)
@@ -268,7 +295,7 @@ final class TeXUsageReviewTests: XCTestCase {
             for dark in [false, true] {
                 let overlay = theme.canvas.frame(width: size.width, height: size.height)
                     .remileModal(presented: true) { viewport in
-                        EditorToolsPanel(project: project, tool: .unusedAcronyms, availableSize: viewport, dismiss: {})
+                        EditorToolsPanel(project: project, tool: .unusedReferences, availableSize: viewport, dismiss: {})
                     }
                     .environment(\.workspaceVisualTheme, theme)
                     .environment(\.colorScheme, dark ? .dark : .light)

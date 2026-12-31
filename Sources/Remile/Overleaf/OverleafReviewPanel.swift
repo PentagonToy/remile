@@ -24,11 +24,18 @@ struct OverleafReviewPanel: View {
     }
 
     private enum Scope: String, CaseIterable {
-        case project = "Entire project", file = "Current file"
+        case project = "Project", file = "Current file"
     }
 
     private final class ReviewState: ObservableObject {
-        @Published var snapshot: OverleafReviewSnapshot?
+        @Published var snapshot: OverleafReviewSnapshot? {
+            didSet {
+                reviewers = snapshot?.reviewers ?? []
+                if !reviewer.isEmpty && !reviewers.contains(reviewer) { reviewer = "" }
+            }
+        }
+        private(set) var reviewers: [String] = []
+        @Published var reviewer = ""
         @Published var busy = false
         @Published var applying = false
         var operation: Task<Void, Never>?
@@ -92,7 +99,10 @@ struct OverleafReviewPanel: View {
         }
         .background(theme.pane)
         .onDisappear { state.operation?.cancel() }
-        .task(id: state.refreshID) { await refresh() }
+        .task(id: state.refreshID) {
+            if state.snapshot == nil { state.snapshot = project.overleafReview }
+            await refresh()
+        }
         .onChange(of: network.offline) { _, offline in
             if !offline { state.refreshID = UUID() }
         }
@@ -105,7 +115,7 @@ struct OverleafReviewPanel: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
-                    if let snapshot {
+                    if let snapshot = snapshot?.filtered(by: state.reviewer, keeping: reply.thread) {
                         if state.tab == .comments { comments(snapshot) }
                         else { changes(snapshot) }
                     } else {
@@ -120,22 +130,26 @@ struct OverleafReviewPanel: View {
 
     private var reviewHeader: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
+            HStack(spacing: 0) {
                 reviewTabs.fixedSize()
-                Spacer(minLength: 4)
+                Spacer(minLength: RemileControl.spacing)
                 reviewActions(showStatus: true).fixedSize()
             }
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: RemileControl.spacing) {
-                    scopeSelector
-                    if state.tab == .comments { resolvedToggle }
-                }.fixedSize(horizontal: true, vertical: false)
-                VStack(alignment: .leading, spacing: RemileControl.spacing) {
-                    scopeSelector
-                    if state.tab == .comments { resolvedToggle }
+            scopeSelector
+            HStack(spacing: RemileControl.spacing) {
+                if state.reviewers.count > 1 {
+                    RemileMenuPicker(title: "Reviewer", value: state.reviewer.isEmpty ? "All reviewers" : state.reviewer,
+                                     selection: $state.reviewer, options: [""] + state.reviewers,
+                                     label: { $0.isEmpty ? "All reviewers" : $0 })
+                    Spacer(minLength: 0)
                 }
-            }.padding(.bottom, 6)
+                if state.tab == .comments {
+                    Toggle("Resolved", isOn: $state.resolved).toggleStyle(RemileCheckboxStyle())
+                        .fixedSize().accessibilityLabel("Show resolved comments")
+                }
+            }
         }.padding(.horizontal, DocumentTabMetrics.inset)
+            .padding(.bottom, RemileControl.spacing)
             .background(theme.pane)
             .overlay(alignment: .bottom) { WorkspaceRule() }
     }
@@ -148,11 +162,7 @@ struct OverleafReviewPanel: View {
     private var scopeSelector: some View {
         RemileSegmentedControl(title: "Review scope", selection: $state.scope,
                                options: Scope.allCases, label: \.rawValue)
-            .frame(maxWidth: 230)
-    }
-
-    private var resolvedToggle: some View {
-        Toggle("Show resolved", isOn: $state.resolved).toggleStyle(RemileCheckboxStyle())
+            .frame(maxWidth: .infinity)
     }
 
     private var offlineStatus: some View {
@@ -173,9 +183,9 @@ struct OverleafReviewPanel: View {
                     if !network.offline { openURL(connection.webURL) }
                 },
                 .init(title: "Disable review connection", enabled: !state.applying && !reply.sending) { reviewEnabled = false },
-                .init(title: "Export as Markdown…", enabled: canExport, startsGroup: true) { export(json: false) },
-                .init(title: "Export as JSON…", enabled: canExport) { export(json: true) },
-                .init(title: "Review package with sources…", enabled: canExport, action: exportPackage)
+                .init(title: state.reviewer.isEmpty ? "Export as Markdown…" : "Export reviewer as Markdown…", enabled: canExport, startsGroup: true) { export(json: false) },
+                .init(title: state.reviewer.isEmpty ? "Export as JSON…" : "Export reviewer as JSON…", enabled: canExport) { export(json: true) },
+                .init(title: "Full review with sources…", enabled: canExport, action: exportPackage)
             ]) { SymbolIcon(systemName: "ellipsis", pointSize: 15) }
                 .remileHelp("Review actions")
         }.buttonStyle(RemileToolStyle())
@@ -244,10 +254,12 @@ struct OverleafReviewPanel: View {
                               cancel: reply.discard, submit: {
             reply.send(connection) { archive in
                 guard reviewEnabled, var snapshot = project.overleafReview else { return }
+                let order = Dictionary(uniqueKeysWithValues: snapshot.archive.threads.enumerated().map { ($1.id, $0) })
                 snapshot.archive = archive
+                snapshot.archive.threads.sort { (order[$0.id] ?? .max) < (order[$1.id] ?? .max) }
                 state.snapshot = snapshot
                 project.overleafReview = snapshot
-                archiveRead(archive)
+                archiveRead(snapshot.archive)
             }
         }) {
             if reply.deliveryUnconfirmed {
@@ -333,11 +345,10 @@ struct OverleafReviewPanel: View {
     ) {
         state.selected = selection
         guard let target = anchor.location(in: project.buffers) else { return }
-        project.selected = target.file
-        project.sourceJump = .init(location: target, highlight: highlight)
+        project.visit(.init(location: target, highlight: highlight))
     }
     private func export(json: Bool) {
-        guard let snapshot = state.snapshot else { return }
+        guard let snapshot = state.snapshot?.filtered(by: state.reviewer) else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = json ? [.json] : [.remileMarkdown]
         panel.nameFieldStringValue =
@@ -392,7 +403,7 @@ struct OverleafReviewPanel: View {
         defer { state.busy = false }
         do {
             let snapshot = try await OverleafReviewService.read(
-                connection, paths: project.treeFiles, main: project.main)
+                connection, paths: project.treeFiles, main: project.main, sources: project.buffers)
             guard !Task.isCancelled else { return }
             archiveRead(snapshot.archive)
             state.snapshot = snapshot

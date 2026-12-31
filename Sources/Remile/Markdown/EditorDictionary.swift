@@ -158,7 +158,7 @@ struct EditorDictionarySettings: View {
                             Button {
                                 EditorDictionaryStore.shared.change(word, remove: true)
                             } label: { SymbolIcon(systemName: "minus.circle") }
-                                .buttonStyle(RemileCompactToolStyle())
+                                .buttonStyle(RemileToolStyle())
                                 .accessibilityLabel("Remove " + word)
                         }
                         .padding(.horizontal, 8)

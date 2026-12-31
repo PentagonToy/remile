@@ -5,7 +5,55 @@ import CryptoKit
 enum TeXSourceSnapshot {
     enum Mode { case regular, projectCheck, embeddedCheck, usageReview }
 
+    private static func relativePath(_ url: URL, under root: URL) throws -> String {
+        let prefix = root.path + "/"
+        let path = url.path.hasPrefix(prefix) ? url.path : url.resolvingSymlinksInPath().path
+        guard path.hasPrefix(prefix) else { throw CocoaError(.fileReadInvalidFileName) }
+        return String(path.dropFirst(prefix.count))
+    }
+
+    // Text comes from the editor. Track all other inputs, including graphics that
+    // may be replaced outside remile without changing the project's file list.
+    struct Asset: Equatable, Sendable {
+        let inode: ino_t
+        let size: off_t
+        let seconds: Int
+        let nanos: Int
+    }
+
+    static func assets(root: URL, buffers: [String: String]) throws -> [String: Asset] {
+        let root = root.resolvingSymlinksInPath().standardizedFileURL
+        var failed = false
+        guard let items = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [],
+            options: [.skipsHiddenFiles], errorHandler: { _, _ in failed = true; return false }) else {
+            throw CocoaError(.fileReadUnknown)
+        }
+        var assets: [String: Asset] = [:]
+        var count = 0, bytes = buffers.values.reduce(0) { $0 + $1.utf8.count }
+        for case let file as URL in items {
+            var info = stat()
+            guard lstat(file.path, &info) == 0 else { throw CocoaError(.fileReadUnknown) }
+            count += 1
+            bytes += Int(info.st_size)
+            let type = info.st_mode & S_IFMT
+            guard type == S_IFREG || type == S_IFDIR, count <= 10000, bytes <= 512 * 1024 * 1024 else {
+                throw CocoaError(.fileReadTooLarge)
+            }
+            let path = try relativePath(file, under: root)
+            if type == S_IFDIR {
+                // Saving a text buffer atomically also changes its parent directory's timestamp.
+                assets[path] = Asset(inode: info.st_ino, size: 0, seconds: 0, nanos: 0)
+            } else if buffers[path] == nil {
+                assets[path] = Asset(inode: info.st_ino, size: info.st_size,
+                                     seconds: info.st_ctimespec.tv_sec, nanos: info.st_ctimespec.tv_nsec)
+            }
+        }
+        guard !failed else { throw CocoaError(.fileReadUnknown) }
+        return assets
+    }
+
     static func write(root: URL, buffers: [String: String], to destination: URL, mode: Mode = .regular) throws {
+        let root = root.resolvingSymlinksInPath().standardizedFileURL
         let manager = FileManager.default
         guard !manager.fileExists(atPath: destination.path), !destination.resolvingSymlinksInPath().path.hasPrefix(root.resolvingSymlinksInPath().path + "/") else { throw CocoaError(.fileWriteFileExists) }
         guard let items = manager.enumerator(at: root, includingPropertiesForKeys: [.isSymbolicLinkKey, .isDirectoryKey, .fileSizeKey], options: [.skipsHiddenFiles]) else { throw CocoaError(.fileReadUnknown) }
@@ -14,10 +62,10 @@ enum TeXSourceSnapshot {
         for case let url as URL in items {
             let values = try url.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey, .fileSizeKey]); count += 1; size += values.fileSize ?? 0
             guard values.isSymbolicLink != true, count <= 10000, size <= 512 * 1024 * 1024 else { throw CocoaError(.fileReadTooLarge) }
-            let path = String(url.path.dropFirst(root.path.count + 1)), target = destination.appendingPathComponent(path)
+            let path = try relativePath(url, under: root), target = destination.appendingPathComponent(path)
             if values.isDirectory != true, excludes(url, mode: mode) { continue }
             if values.isDirectory == true { try manager.createDirectory(at: target, withIntermediateDirectories: true) }
-            else { try manager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true); try manager.copyItem(at: url, to: target) }
+            else if buffers[path] == nil { try manager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true); try manager.copyItem(at: url, to: target) }
         }
         for (file, source) in buffers {
             if excludes(URL(fileURLWithPath: file), mode: mode) { continue }
@@ -35,6 +83,7 @@ enum TeXSourceSnapshot {
     }
     /// Compare the actual copied files, including non-text assets, without retaining a second project in memory.
     static func manifest(at root: URL) throws -> [String: String] {
+        let root = root.resolvingSymlinksInPath().standardizedFileURL
         func checksum(_ url: URL) throws -> String {
             let handle = try FileHandle(forReadingFrom: url)
             defer { try? handle.close() }
@@ -50,7 +99,7 @@ enum TeXSourceSnapshot {
             let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
             guard values.isSymbolicLink != true else { throw CocoaError(.fileReadUnsupportedScheme) }
             guard values.isRegularFile == true else { continue }
-            files[String(url.path.dropFirst(root.path.count + 1))] = try checksum(url)
+            files[try relativePath(url, under: root)] = try checksum(url)
         }
         return files
     }

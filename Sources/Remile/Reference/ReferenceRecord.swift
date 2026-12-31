@@ -50,9 +50,14 @@ struct ReferenceRecord: Codable, Identifiable, Equatable, Sendable {
             return ([citationKey, displayTitle, displayAuthors] + Array(fields.values))
                 .joined(separator: " ").localizedCaseInsensitiveContains(query)
         }
-        return citationKey.localizedCaseInsensitiveContains(query) || displayTitle.localizedCaseInsensitiveContains(query)
-            || fields.values.contains { $0.localizedCaseInsensitiveContains(query) }
-            || displayAuthors.localizedCaseInsensitiveContains(query)
+        if citationKey.localizedCaseInsensitiveContains(query)
+            || fields.values.contains(where: { $0.localizedCaseInsensitiveContains(query) }) { return true }
+        // Only TeX markup can join or introduce letters missing from a plain field.
+        func needsDisplay(_ text: String) -> Bool {
+            text.utf8.contains { "\\{}$".utf8.contains($0) }
+        }
+        return ((fields["title"]?.isEmpty != false || needsDisplay(title)) && displayTitle.localizedCaseInsensitiveContains(query))
+            || (needsDisplay(authors) && displayAuthors.localizedCaseInsensitiveContains(query))
     }
 }
 
@@ -75,6 +80,7 @@ struct RemarkableReference: Codable, Equatable, Sendable {
     var sha256: String? = nil
     var created: Date? = nil
     var sourceModified: Date? = nil
+    var ink: RemarkableInk? = nil
     func isNewer(than item: RemarkableCloudItem) -> Bool {
         guard let sourceModified, let incoming = item.modifiedDate else { return false }
         return sourceModified > incoming

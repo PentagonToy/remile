@@ -18,6 +18,8 @@ Open the account menu and choose **Manage accounts…**. Select an account in th
 
 Turn on **Overleaf live sync** in **Extensions** and confirm the notice. remile uses your existing Overleaf sign-in to sync edits to existing text files. Turn it off in **Extensions** to return to Git sync. Git requires an eligible project and a connected Git token.
 
+Live sync shares your current file and cursor position with collaborators. Click the initials beside Sync to open **People online**. In a narrow window, click the count. Choose a name to jump to that person’s cursor. A name without a cursor position stays visible in the list. Git sync keeps your cursor private.
+
 If a local edit exceeds the 2 MB limit for live source, use **Open held file** in the sync menu. With several held files, choose one under **Files held locally**. Other files continue to sync. When a held file fits the limit again, remile reconciles it with the latest Overleaf revision.
 
 Use **Replace file…** or **Move to Trash** in the project file tree to replace or remove an existing attachment such as a PDF. remile keeps a recovery copy and sends the change when you are online. It checks the Overleaf copy before sending and holds your change if someone has already edited the file. Overleaf can still accept another edit between this check and the write. Find saved versions under **Open recovered drafts** in the sync menu.
@@ -55,6 +57,10 @@ remile keeps one pending recovery copy per project and up to three managed refer
 Choose **Review → Enable review** for comments and tracked suggestions. Review uses Overleaf’s private web interfaces in a separate web session. Use **Refresh** for a new snapshot or **Review actions** to disable access. The same setting applies to CLI review requests.
 
 Under **Comments**, choose **Reply** in an open thread. **Send reply** posts to your collaborators on Overleaf. Switching files or hiding Review keeps the draft with the open project. Use **Current file** to see its comments and changes.
+
+Comments and changes follow the manuscript through literal `\input`, `\include` and `\subfile` commands. Entries without a known location come last. When several reviewers have contributed, choose a name under **All reviewers** to see their changes and every conversation they joined.
+
+Markdown and JSON exports follow the reviewer selection across the project, including resolved threads. **Full review with sources** always includes all reviewers and the text sources.
 
 Select a card’s file path to jump to the source. Once sync is confirmed and the location still matches, use ✓ or × to act on a single suggestion. Accepting keeps the suggested text. Rejecting restores the previous text and clears the suggestion after Overleaf confirms the edit. Handle moved or grouped suggestions in Overleaf. Git updates can move or remove review markers.
 

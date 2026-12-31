@@ -4,6 +4,150 @@ import PDFKit
 @testable import Remile
 
 @MainActor final class TeXFileTabTests: XCTestCase {
+    func testIncrementalPreviewForLocalAndOverleafProjects() async throws {
+        let source = #"""
+        \documentclass{article}
+        \begin{document}
+        Original text \cite{a}. Section~\ref{sec}.
+        \section{Results}\label{sec}
+        \input{data.dat}
+        \bibliographystyle{plain}
+        \bibliography{refs}
+        \end{document}
+        """#
+        let bib = """
+        @book{a, title={Alpha}, author={Jane Smith}, year=2020, publisher={Press}}
+        @book{b, title={Delta}, author={Sam Doe}, year=2021, publisher={Press}}
+        """
+        let inputs = ["main.tex": source, "refs.bib": bib]
+        try XCTSkipUnless(TeXConfiguration.current.missingTools(buffers: inputs).isEmpty && TeXConfiguration.current.bibliography, "Requires local TeX and BibTeX.")
+        for connected in [false, true] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            for (file, text) in inputs { try text.write(to: root.appendingPathComponent(file), atomically: true, encoding: .utf8) }
+            let asset = root.appendingPathComponent("data.dat")
+            try "Before".write(to: asset, atomically: true, encoding: .utf8)
+            let project = try TeXProject(root, historyEnabled: !connected, autosavesSource: !connected)
+            defer { project.releaseWorkspaceResources() }
+            func run(_ step: String, scratch: Bool = false) async throws -> TeXBuild {
+                let start = ContinuousClock.now
+                project.compile(scratch: scratch)
+                while project.compiling, start.duration(to: .now) < .seconds(45) {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                print("TeX preview connected=\(connected) \(step) \(start.duration(to: .now))")
+                XCTAssertTrue(project.outputCurrent, String(project.log.suffix(900)))
+                return try XCTUnwrap(project.build)
+            }
+            let first = try await run("cold")
+            let unchanged = try await run("identical")
+            XCTAssertEqual(first.pdf, unchanged.pdf)
+            let edited = source.replacingOccurrences(of: "Original", with: "Updated")
+            project.updateBuffer("main.tex", to: edited)
+            let next = try await run("sentence")
+            XCTAssertNotEqual(first.pdf, next.pdf)
+            XCTAssertFalse(project.log.contains("of rule 'bibtex "))
+            XCTAssertTrue(project.pdf?.string?.contains("Updated") == true)
+            XCTAssertTrue(project.pdf?.string?.contains("Alpha") == true)
+            XCTAssertEqual(try TeXSync.forward(next, file: "main.tex", line: 2).page, 1)
+            let preview = project.pdf?.string
+            _ = try await run("scratch", scratch: true)
+            XCTAssertEqual(project.pdf?.string, preview)
+            project.updateBuffer("main.tex", to: edited.replacingOccurrences(of: #"\cite{a}"#, with: #"\cite{a,b}"#))
+            _ = try await run("citation")
+            XCTAssertTrue(project.pdf?.string?.contains("Delta") == true)
+            project.updateBuffer("refs.bib", to: bib.replacingOccurrences(of: "Alpha", with: "Bravo"))
+            _ = try await run("bibliography")
+            XCTAssertTrue(project.pdf?.string?.contains("Bravo") == true)
+            try "After!".write(to: asset, atomically: true, encoding: .utf8)
+            _ = try await run("asset")
+            XCTAssertTrue(project.pdf?.string?.contains("After!") == true)
+        }
+    }
+
+    func testIncrementalBiberAndEPS() throws {
+        guard let directory = ProcessInfo.processInfo.environment["REMILE_UNUSED_TEX_INTEGRATION"] else {
+            throw XCTSkip("Requires Biber, epstopdf and Ghostscript.")
+        }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = folder.appendingPathComponent("Paper")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let source = #"""
+        \documentclass{article}
+        \usepackage{graphicx}
+        \usepackage[backend=biber]{biblatex}
+        \addbibresource{refs.bib}
+        \begin{document}
+        Original \cite{a}. \includegraphics{fig.eps}
+        \printbibliography
+        \end{document}
+        """#
+        let eps = "%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 50 50\n0 0 moveto 50 50 lineto stroke\nshowpage\n"
+        try eps.write(to: root.appendingPathComponent("fig.eps"), atomically: true, encoding: .utf8)
+        func run(_ text: String, previous: TeXCompileJob.Preview? = nil) throws -> TeXCompileJob.Result {
+            let buffers = ["main.tex": text, "refs.bib": "@book{a, title={Alpha}, author={Jane Smith}, year=2020, publisher={Press}}"]
+            let result = try TeXCompileJob().run(root: root, main: "main.tex", buffers: buffers,
+                configuration: .init(directory: directory, engine: .pdf), output: folder.appendingPathComponent(UUID().uuidString),
+                incremental: true, previous: previous)
+            XCTAssertTrue(result.success, String(result.log.suffix(1200)))
+            return result
+        }
+        let first = try run(source)
+        let second = try run(source.replacingOccurrences(of: "Original", with: "Updated"), previous: first.preview)
+        XCTAssertFalse(second.log.contains("of rule 'biber "))
+        let text = try XCTUnwrap(PDFDocument(url: second.output)?.string)
+        XCTAssertTrue(text.contains("Updated") && text.contains("Alpha"))
+        func timestamp(_ result: TeXCompileJob.Result) throws -> Date {
+            let figure = try XCTUnwrap(result.preview).output.appendingPathComponent("Source/fig-eps-converted-to.pdf")
+            return try XCTUnwrap(figure.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+        }
+        XCTAssertEqual(try timestamp(first), try timestamp(second))
+    }
+
+    func testSourceHistoryRestoresSelectionWithinAndAcrossFiles() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let text = "😀 selected\nsecond line\nthird line\n" + String(repeating: "Source line\n", count: 100)
+        try text.write(to: root.appendingPathComponent("main.tex"), atomically: true, encoding: .utf8)
+        try "% Heading\n@book{a, title={A}}\n".write(to: root.appendingPathComponent("refs.bib"), atomically: true, encoding: .utf8)
+        let project = try TeXProject(root, historyEnabled: false)
+        project.compiling = true
+        let host = NSHostingView(rootView: TeXWorkspace(project: project, close: {}))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1100, height: 600),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil; project.compiling = false; project.releaseWorkspaceResources() }
+        host.layoutSubtreeIfNeeded()
+        let view = try XCTUnwrap(project.sourceEditor.textView)
+        let original = (text as NSString).range(of: "selected")
+        view.setSelectedRange(original)
+        project.visit(file: "main.tex", line: 2)
+        let third = NSRange(location: (text as NSString).range(of: "third").location, length: 0)
+        XCTAssertEqual(view.selectedRange(), third)
+        project.visit(file: "refs.bib", line: 1)
+        XCTAssertEqual(view.selectedRange().location, 10)
+        project.goBack()
+        XCTAssertEqual(project.selected, "main.tex")
+        XCTAssertEqual(view.selectedRange(), third)
+        project.goBack()
+        XCTAssertEqual(view.selectedRange(), original)
+        project.goForward()
+        XCTAssertEqual(view.selectedRange(), third)
+        project.visit(file: "main.tex", line: 1)
+        XCTAssertTrue(project.forwardFiles.isEmpty)
+        project.visit(file: "main.tex", line: 80)
+        host.layoutSubtreeIfNeeded()
+        let position = try XCTUnwrap(project.sourceEditor.position(in: "main.tex"))
+        XCTAssertGreaterThan(position.origin.y, 0)
+        project.visit(file: "main.tex", line: 0)
+        project.goBack()
+        XCTAssertEqual(project.sourceEditor.position(in: "main.tex")?.origin, position.origin)
+        XCTAssertFalse(project.dirty)
+    }
+
     func testFailedBuildKeepsLastCompletePDFAndItsSyncTeXSource() async throws {
         let document = "\\documentclass{article}\n\\begin{document}\nConfirmed preview.\n\\end{document}\n"
         let broken = document.replacingOccurrences(of: "Confirmed preview.", with: "Partial preview. \\UndefinedPreviewControl")
@@ -263,6 +407,17 @@ import PDFKit
         try await check(["Chapter", "Edited nested", "End"])
         project.updateBuffer("chapters/one.tex", to: "\\section{Changed chapter}\n% \\input{detail}\n")
         try await check(["Changed chapter", "End"])
+    }
+
+    func testOutlinePreservesIndentedHeadingsInlineIncludesAndLineNumbers() {
+        let files = [
+            "main.tex": "Plain text\r\n\t \\section{One}\r\nText \\input{first} % \\include{ignored}\n  \\subfile{second}\n\\section{Two}",
+            "first.tex": "\\subsection{First}", "second.tex": "\\subsection{Second}",
+            "ignored.tex": "\\section{Ignored}"
+        ]
+        let headings = TeXOutlineItem.project(files, main: "main.tex")
+        XCTAssertEqual(headings.map(\.title), ["One", "First", "Second", "Two"])
+        XCTAssertEqual(headings.map(\.line), [1, 0, 0, 4])
     }
 
     func testOutlineCollapseKeepsSiblingsAndDistinctRepeatedHeadings() {

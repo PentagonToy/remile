@@ -193,7 +193,10 @@ struct InlineWordCompletion {
     }
 
     private var task: Task<Void, Never>?
-    private var request: Request?
+    private var request: Request? {
+        didSet { catchUp?.cancel(); catchUp = nil }
+    }
+    private var catchUp: Task<Void, Never>?
     private var recentExpiry: Task<Void, Never>?
     // Keep one short-lived reply per editor for backspacing through a typed prefix.
     private var recent: (request: Request, text: String, accepted: Acceptance?, expires: ContinuousClock.Instant)?
@@ -227,6 +230,7 @@ struct InlineWordCompletion {
 
     deinit {
         task?.cancel()
+        catchUp?.cancel()
         recentExpiry?.cancel()
     }
 
@@ -301,6 +305,16 @@ struct InlineWordCompletion {
             if selection == request.selection && source == request.source { return }
             if Self.appendedText(source as NSString, at: selection, since: request) != nil {
                 lastEdit = editedAt
+                // Give a matching answer time to arrive while typing. A pause must not
+                // leave the latest prefix queued behind an obsolete network request.
+                catchUp?.cancel()
+                catchUp = Task { @MainActor [weak self, weak view] in
+                    do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
+                    guard !Task.isCancelled, let self, let view,
+                          Self.matches(view, source: source, selection: selection) else { return }
+                    self.request = nil
+                    self.schedule(view, file: file, latex: latex, editedAt: editedAt)
+                }
                 return
             }
         }
@@ -355,6 +369,12 @@ struct InlineWordCompletion {
                     beginsGroup: usesAI && context.grouped && context.text.allSatisfy(\.isWhitespace))
             } : nil
             guard code || completion != nil else { return }
+            if let completion, !joined, completion.prefix.count >= 3,
+               let suffix = completion.contextualSuffix(before: before, after: after),
+               let self, let view {
+                self.show(suffix, in: view, source: source, selection: selection)
+                return
+            }
             let canUseProseMacros = latex && completion != nil &&
                 TeXMathEditing.allowsAcronym(in: before as NSString, caret: before.utf16.count)
             if canUseProseMacros, completion?.allowsNextWord == true, useCopilot || apple != nil,
@@ -423,7 +443,8 @@ struct InlineWordCompletion {
             }
 
             guard let completion, !completion.prefix.isEmpty, useCopilot == CopilotExtension.canComplete else { return }
-            if let text = completion.contextualSuffix(before: before, after: after), let self, let view {
+            if completion.prefix.count < 3,
+               let text = completion.contextualSuffix(before: before, after: after), let self, let view {
                 self.show(text, in: view, source: source, selection: selection)
                 return
             }
@@ -554,8 +575,9 @@ struct InlineWordCompletion {
     }
 
     static func appleSuffix(_ completion: InlineWordCompletion, before: String, after: String, latex: Bool = false) async -> String? {
-        let leading = String(before.suffix(InlineWordCompletion.contextBefore))
-        let trailing = String(after.prefix(InlineWordCompletion.contextAfter))
+        // Keep the wider context for local validation, not prompt processing.
+        let leading = String(before.suffix(completion.prefix.isEmpty ? 1_200 : 800))
+        let trailing = String(after.prefix(240))
         let instructions: String
         var input: String
         let startsSentence = completion.prefix.isEmpty
@@ -581,23 +603,36 @@ struct InlineWordCompletion {
                    ? " If the typed word is complete, you may suggest up to three more words, excluding articles. Return only the proposed text."
                    : " Return only the full word.")
             input = "Before: " + leading + "\nAfter: " + trailing + "\nTyped word begins: " + completion.prefix + "\nFull word:"
-            if let suffix = completion.contextualSuffix(before: leading, after: trailing) {
+            if completion.prefix.count < 3, let suffix = completion.contextualSuffix(before: before, after: after) {
                 input += "\nWord already used in a matching context: " + completion.prefix + suffix
             }
-            if let word = completion.contextualNextWord(before: leading, after: trailing) {
+            if let word = completion.contextualNextWord(before: before, after: after) {
                 input += "\nNext word already used in a matching context: " + word
             }
         }
         guard let answer = try? await AppleIntelligence.respond(to: input, instructions: instructions,
                                                                 maximumTokens: 28) else { return nil }
-        let reply = answer.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let suffix = completion.proseSuffix(from: reply, before: leading, after: trailing, latex: latex)
+        guard !Task.isCancelled else { return nil }
+        let reply = appleWordReply(answer, prefix: completion.prefix)
+        guard let suffix = completion.proseSuffix(from: reply, before: before, after: after, latex: latex)
         else { return nil }
         if joined {
             guard reply.allSatisfy(InlineWordCompletion.isWordCharacter) else { return nil }
             return completion.separatingInsertion(suffix, from: trailing)
         }
         return suffix
+    }
+
+    static func appleWordReply(_ answer: String, prefix: String) -> String {
+        let reply = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Avoid joining two unrelated words just because the result is spelled correctly.
+        let word = prefix + reply
+        guard prefix.count >= 3, !reply.isEmpty, !reply.hasPrefix(prefix), word.count <= 48,
+              reply != "none", word.allSatisfy({ $0.isASCII && $0.isLowercase }) else { return reply }
+        let range = NSRange(location: 0, length: prefix.utf16.count)
+        let preferred = NSSpellChecker.shared.completions(forPartialWordRange: range, in: prefix,
+                                                          language: "en_US", inSpellDocumentWithTag: 0)?.first
+        return preferred == word ? word : reply
     }
 
     static func appleMathSuffix(before: String, after: String) async -> String? {
@@ -611,16 +646,32 @@ struct InlineWordCompletion {
 
     static func normaliseAppleMathResponse(_ answer: String, before leading: String, after trailing: String) -> String? {
         var text = answer.trimmingCharacters(in: .newlines)
+        // A complete, wrapped formula can be returned even for a missing right-hand side.
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        for (open, close) in [("$$", "$$"), ("$", "$"), ("\\[", "\\]"), ("\\(", "\\)")] where trimmed.hasPrefix(open) {
+            let body = trimmed.dropFirst(open.count)
+            let end = body.hasSuffix(close + ".") ? close + "." : close
+            guard body.hasSuffix(end) else { break }
+            text = body.dropLast(end.count).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.contains(close) else { return nil }
+            break
+        }
         if !leading.isEmpty, text.hasPrefix(leading) {
             text = String(text.dropFirst(leading.count))
-        } else if let lastLine = leading.split(separator: "\n", omittingEmptySubsequences: false).last,
-                  !lastLine.trimmingCharacters(in: .whitespaces).isEmpty, text.hasPrefix(lastLine) {
-            text = String(text.dropFirst(lastLine.count))
-        } else if let lastLine = leading.split(separator: "\n", omittingEmptySubsequences: false).last {
-            let trimmed = lastLine.trimmingCharacters(in: .whitespaces)
-            if !trimmed.isEmpty, text.hasPrefix(trimmed) {
-                text = String(text.dropFirst(trimmed.count))
-                if lastLine.last?.isWhitespace == true, text.first == " " { text.removeFirst() }
+        } else if let line = leading.split(separator: "\n", omittingEmptySubsequences: false).last {
+            let start = ["$", "\\(", "\\["].compactMap { line.range(of: $0, options: .backwards)?.upperBound }.max()
+            let lhs = line[(start ?? line.startIndex)...].trimmingCharacters(in: .whitespaces)
+            let trimmedLine = line.trimmingCharacters(in: .whitespaces)
+            if !trimmedLine.isEmpty, text.hasPrefix(line) {
+                text = String(text.dropFirst(line.count))
+            } else if lhs.contains("="), text.hasPrefix(lhs) {
+                text = text.dropFirst(lhs.count).trimmingCharacters(in: .whitespaces)
+            } else if lhs.last == "=", let equals = text.firstIndex(of: "="),
+                      text[...equals].filter({ !$0.isWhitespace }) == lhs.filter({ !$0.isWhitespace }) {
+                text = text[text.index(after: equals)...].trimmingCharacters(in: .whitespaces)
+            } else if !trimmedLine.isEmpty, text.hasPrefix(trimmedLine) {
+                text = String(text.dropFirst(trimmedLine.count))
+                if line.last?.isWhitespace == true, text.first == " " { text.removeFirst() }
             }
         }
         if !trailing.isEmpty, text.hasSuffix(trailing) {

@@ -55,10 +55,8 @@ import Network
         let date: Date
         var chatGPTUnattributed = Counts()
         var chatGPTModels: [String: Model] = [:]
-        var workersAI = Counts()
 
         var chatGPT: Counts { Counts.sum([chatGPTUnattributed] + chatGPTModels.values.map(\.counts)) }
-        var total: Counts { Counts.sum([chatGPT, workersAI]) }
     }
 
     private static let usageKey = "assistant.dailyUsage"
@@ -127,20 +125,6 @@ import Network
         chatGPTStarted = nil
         chatGPTModel = nil
         active = false
-    }
-
-    func beginWorkersAI() -> Date {
-        refreshDay()
-        today.workersAI.requests += 1
-        persist()
-        return today.date
-    }
-
-    func finishWorkersAI(started: Date, tokens: Tokens) {
-        refreshDay()
-        guard started == today.date else { return }
-        today.workersAI.add(tokens)
-        persist()
     }
 
     func pause() { paused = true; defaults.set(true, forKey: "chatgpt.usagePaused") }

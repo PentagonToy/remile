@@ -201,6 +201,32 @@ import SwiftUI
         zoom.completePendingFit(in: view)
         XCTAssertEqual(view.scaleFactor, scale, accuracy: 0.001)
     }
+    func testTeXPreviewCoalescesPageNotificationsAndReadsTheLatestPage() async throws {
+        final class CountingView: PDFView {
+            var visible: PDFPage?
+            var reads = 0
+            override func page(for point: NSPoint, nearest: Bool) -> PDFPage? {
+                reads += 1
+                return visible ?? super.page(for: point, nearest: nearest)
+            }
+        }
+        let view = CountingView(frame: NSRect(x: 0, y: 0, width: 720, height: 480))
+        let pdf = PDFDocument()
+        for i in 0..<300 { pdf.insert(PDFPage(), at: i) }
+        view.document = pdf
+        let controller = TeXPDFController()
+        controller.attach(view)
+        defer { controller.detach() }
+        view.reads = 0
+        for i in 0..<300 {
+            view.visible = pdf.page(at: i)
+            NotificationCenter.default.post(name: .PDFViewPageChanged, object: view)
+        }
+        for _ in 0..<100 where controller.page != 300 { await Task.yield() }
+        XCTAssertEqual(controller.page, 300)
+        XCTAssertEqual(view.reads, 1)
+    }
+
     func testTeXPreviewReplacementKeepsPageAndReadingPosition() throws {
         let view = PDFView(frame: NSRect(x: 0, y: 0, width: 760, height: 510))
         view.displayMode = .singlePageContinuous

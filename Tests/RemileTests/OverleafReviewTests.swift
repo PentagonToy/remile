@@ -3,6 +3,44 @@ import XCTest
 @testable import Remile
 
 final class OverleafReviewTests: XCTestCase {
+    func testManuscriptOrderAndReviewerExportKeepThreadContext() throws {
+        let main = "😀 start\n% \\input{extra}\n\\input{parts/z}\nend"
+        let section = "\\subfile{child}\nresults\n\\include{main}"
+        func anchor(_ file: String, _ text: String, _ word: String) -> OverleafReviewSnapshot.Anchor {
+            let range = (text as NSString).range(of: word)
+            return .init(file: file, source: text, version: 1, offset: range.location, length: range.length)
+        }
+        let anchors = [
+            "a": anchor("main.tex", main, "end"), "b": anchor("parts/z.tex", section, "results"),
+            "c": anchor("parts/child.tex", "Methods", "Methods"), "d": anchor("main.tex", main, "start"),
+            "e": anchor("extra.tex", "Appendix", "Appendix")
+        ]
+        let threads = ["p", "a", "b", "c", "d", "e"].map { id in
+            var messages = [OverleafThreadArchive.Message(id: id, author: "Bo", text: "Question", timestamp: nil)]
+            if id == "c" { messages.append(.init(id: "r", author: "Ada", text: "Reply", timestamp: nil)) }
+            return OverleafThreadArchive.Thread(id: id, resolved: false, resolvedAt: nil, messages: messages)
+        }
+        var review = OverleafReviewSnapshot(archive: .init(schemaVersion: 1, project: "Study", projectID: "test", threads: threads))
+        review.main = "main.tex"
+        review.anchors = anchors
+        review.changes = ["a", "b", "c"].map { id in
+            .init(id: id, documentID: id, changeID: id, insertion: true, text: "edit", anchor: anchors[id]!,
+                  timestamp: nil, author: id == "b" ? "Ada" : "Bo")
+        }
+        review.orderForReading(sources: ["main.tex": "stale"])
+        XCTAssertEqual(review.archive.threads.map(\.id), ["d", "c", "b", "a", "e", "p"])
+        XCTAssertEqual(review.changes.map(\.id), ["c", "b", "a"])
+        XCTAssertEqual(review.reviewers, ["Ada", "Bo"])
+        XCTAssertEqual(review.filtered(by: "Ada", keeping: "a").archive.threads.map(\.id), ["c", "a"])
+        let subset = review.filtered(by: "Ada")
+        XCTAssertEqual(subset.changes.map(\.id), ["b"])
+        XCTAssertEqual(subset.archive.threads.first?.messages.count, 2)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: subset.export(json: true)) as? [String: Any])
+        XCTAssertEqual((json["sourceLocations"] as? [String: Any])?.count, 1)
+        XCTAssertEqual((json["threads"] as? [[String: Any]])?.count, 1)
+        XCTAssertEqual(review.archive.threads.count, 6)
+    }
+
     func testSyncPreservesOffsetsAndRejectsNearTies() throws {
         let line = TeXSync.SourceLocation(file: "main.tex", line: 0)
         let text = "one two three anchor four five"

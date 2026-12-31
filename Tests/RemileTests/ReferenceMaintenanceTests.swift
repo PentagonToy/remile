@@ -282,6 +282,12 @@ final class ReferenceMaintenanceTests: XCTestCase {
         let previous = try await renderer.render(url: url, digest: "replacement", page: 0)
         XCTAssertEqual(previous.index, 0)
         XCTAssertEqual(previous.count, 2)
+        XCTAssertFalse(previous.image === first.image)
+        let revisited = try await renderer.render(url: url, digest: "replacement", page: 1)
+        XCTAssertTrue(revisited.image === updated.image)
+        await renderer.clear()
+        let reopened = try await renderer.render(url: url, digest: "replacement", page: 1)
+        XCTAssertFalse(reopened.image === updated.image)
     }
     func testReferenceSearchPreservesFormattedNamesAndPhraseMatching() {
         let record = ReferenceRecord(key: "fixedkey", fields: [
@@ -296,6 +302,10 @@ final class ReferenceMaintenanceTests: XCTestCase {
         XCTAssertTrue(record.matchesSearch("fixedkey Flame"))
         XCTAssertFalse(record.matchesSearch("fixedkeyFlame"))
         XCTAssertFalse(record.matchesSearch("methane"))
+        let formatted = ReferenceRecord(fields: ["title": "H$2$O", "author": "Smi{th}, Alex"])
+        XCTAssertTrue(formatted.matchesSearch("h2o"))
+        XCTAssertTrue(formatted.matchesSearch("smith"))
+        XCTAssertTrue(ReferenceRecord().matchesSearch("untitled"))
     }
 
     @MainActor func testReloadWhileBusyStillVerifiesTheReaderAttachment() async throws {

@@ -8,7 +8,7 @@ Open a folder in the sidebar to see its notes and subfolders. Choose **New folde
 
 Write directly in the note. Tables, fenced code and maths render as you write. Click a block to edit its Markdown. Use **Format** in the toolbar or right-click and choose **Insert** to add a code block, quote, table or maths block. Open **Reference** to insert a Markdown citation key from your library. Your export tool controls how it appears in a bibliography.
 
-Use `$…$` for inline maths or `$$…$$` for a displayed equation. Shelter also renders supported LaTeX environments such as `equation` and `align`. Type a backslash inside maths to see command completions. [Markdown tools and equation templates](markdown.md#find-and-replace)
+Use `$…$` for inline maths or `$$…$$` for a displayed equation. Shelter also renders supported LaTeX environments such as `equation` and `align`. Type a backslash inside maths to see command completions. [Markdown tools and equation templates](markdown.md#add-a-little-structure)
 
 ## Continue on another Mac
 

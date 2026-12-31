@@ -27,10 +27,10 @@ struct TeXLogPanel: View {
     }
 
     var body: some View {
-        let all = TeXDiagnostics.displayed(project.diagnostics)
-        let grouped = Dictionary(grouping: all, by: \.severity)
+        let all = project.diagnosticPanel.visible
+        let grouped = project.diagnosticPanel.grouped
         let entries = tab.severity.map { grouped[$0] ?? [] } ?? all
-        let firstError = TeXDiagnostics.primaryError(all)
+        let firstError = project.diagnosticPanel.primaryError
         VStack(spacing: 0) {
             if project.setupIssue != nil || !TeXConfiguration.current.missingTools(buffers: project.buffers).isEmpty {
                 HStack {
@@ -83,7 +83,7 @@ struct TeXLogPanel: View {
 
     private func selectFailureTab() {
         if project.compileFailed {
-            tab = project.diagnostics.contains { $0.severity == .error } ? .errors : .terminal
+            tab = project.diagnosticPanel.primaryError == nil ? .terminal : .errors
         }
     }
 
@@ -153,16 +153,16 @@ private struct TeXDiagnosticRow: View {
                     SymbolIcon(systemName: "scope").foregroundStyle(RemileStyle.ink)
                 }.buttonStyle(RemileToolStyle()).accessibilityLabel(jumpLabel).remileHelp(jumpLabel)
             }
-            if repair != .manual, entry.severity == .error, !entry.isBuildSummary, !project.diagnosticsAreStale,
+            if repair == .chatGPT, entry.severity == .error, !entry.isBuildSummary, !project.diagnosticsAreStale,
                project.setupIssue == nil, !project.log.isEmpty {
                 Button { showingAdvice = true } label: {
-                    TeXRepairSymbol(provider: repair)
+                    TeXRepairSymbol()
                 }.buttonStyle(RemileToolStyle()).accessibilityLabel("Review a LaTeX fix with " + repair.rawValue)
                     .disabled(project.compiling)
                     .remileHelp("Review a LaTeX fix with " + repair.rawValue)
                     .onChange(of: repair) { showingAdvice = false }
                     .remilePopover(isPresented: $showingAdvice, arrowEdge: .leading) {
-                        TeXRepairReview(project: project, diagnostic: entry, provider: repair, openLog: openLog) {
+                        TeXRepairReview(project: project, diagnostic: entry, openLog: openLog) {
                             showingAdvice = false
                         }
                     }

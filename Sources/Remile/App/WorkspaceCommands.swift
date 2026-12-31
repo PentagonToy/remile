@@ -70,6 +70,7 @@ struct WorkspaceCommands: Commands {
                     ForEach(shortcuts.indices, id: \.self) { index in
                         Button(shortcuts[index].title, action: shortcuts[index].action)
                             .keyboardShortcut(shortcuts[index].shortcut)
+                            .disabled(!shortcuts[index].isEnabled)
                     }
                 }
             }
@@ -77,7 +78,6 @@ struct WorkspaceCommands: Commands {
         }
         CommandMenu("Workspace") {
             if let home { WorkspaceDestinationCommands(home: home) }
-            if let home { Button("Shelter") { home.showWorkspace(.shelter) } }
             Divider()
             Button("Show or Hide Ask") { actions?.ask?() }.keyboardShortcut("a", modifiers: [.command, .shift]).disabled(actions?.ask == nil)
             Button("Reference Library") { actions?.references?() }.keyboardShortcut("r", modifiers: [.command, .shift]).disabled(actions?.references == nil)
@@ -104,7 +104,6 @@ private struct WorkspaceDestinationCommands: View {
     var body: some View {
         let shortcuts = WorkspaceShortcuts(encoded: savedShortcuts) ?? WorkspaceShortcuts()
         ForEach(WorkspaceDestination.allCases) { destination in
-            if destination == .reference { Button("Surf") { home.showWorkspace(.surf) } }
             if destination == .editor { Divider() }
             Button(destination.title) { activate(destination) }
                 .keyboardShortcut(shortcuts[destination].shortcut)
@@ -117,8 +116,10 @@ private struct WorkspaceDestinationCommands: View {
         switch destination {
         case .home: home.showWorkspace(.home)
         case .search: home.activateWorkspace(.search)
+        case .surf: home.showWorkspace(.surf)
         case .reference: home.activateWorkspace(.reference)
         case .overleaf: home.showOverleaf()
+        case .shelter: home.showWorkspace(.shelter)
         case .extensions: home.showWorkspace(.extensions)
         case .editor: home.resumeEditor()
         case .libraryDocument: home.resumeLibraryDocument()

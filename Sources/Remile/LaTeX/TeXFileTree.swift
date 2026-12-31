@@ -121,11 +121,12 @@ struct TeXFileTree: NSViewRepresentable {
         var project: TeXProject
         weak var outline: NSOutlineView?
         private var roots: [Node] = []
+        private var unfilteredRoots: [Node] = []
+        private var lastQuery = ""
         private struct TreeState: Equatable {
             let project: UUID
             let main: String
             let showCollections: Bool
-            let filter: String
             let files: [String]
             let folders: [String]
             let collections: [TeXCollections.Group]
@@ -166,23 +167,28 @@ struct TeXFileTree: NSViewRepresentable {
             let query = filter.trimmingCharacters(in: .whitespacesAndNewlines)
             let creation = project.newItemDraft.flatMap { $0.isRename ? nil : $0 }
             let current = TreeState(project: project.identity, main: project.main, showCollections: showCollections,
-                                    filter: query, files: project.treeFiles, folders: project.treeFolders,
+                                    files: project.treeFiles, folders: project.treeFolders,
                                     collections: showCollections ? project.collections : [], creationID: creation?.id)
             let sourceChanged = lastOpened != project.selected
-            guard current != loadedTree || sourceChanged else { return }
+            let rebuild = current != loadedTree
+            let filterChanged = query != lastQuery
+            guard rebuild || filterChanged || sourceChanged else { return }
 
             reloading = true
             defer { reloading = false; lastOpened = project.selected }
-            if current == loadedTree {
+            if !rebuild && !filterChanged {
                 selectSource(in: outline)
                 return
             }
             let modeChanged = current.showCollections != loadedTree?.showCollections
-            let filterChanged = current.filter != loadedTree?.filter
+            lastQuery = query
             let selected = Set(outline.selectedRowIndexes.compactMap { (outline.item(atRow: $0) as? Node)?.key })
-            loadedTree = current
-            roots = Self.makeRoots(files: current.files, folders: current.folders, collections: current.collections,
-                                   filter: query, creation: creation)
+            if rebuild {
+                loadedTree = current
+                unfilteredRoots = Self.makeRoots(files: current.files, folders: current.folders, collections: current.collections,
+                                                 filter: "", creation: creation)
+            }
+            roots = Self.filtered(unfilteredRoots, by: query)
             outline.reloadData()
             let collectionExpansion = Dictionary(current.collections.map { ($0.id, $0.expanded) }, uniquingKeysWith: { first, _ in first })
             restoreExpansion(in: outline, nodes: roots, groups: collectionExpansion, searching: !query.isEmpty)
@@ -210,7 +216,7 @@ struct TeXFileTree: NSViewRepresentable {
                             children: insertingCreation(in: key, children: (item.children ?? []).map(file)))
             }
             let byParent = Dictionary(grouping: collections, by: \.parent)
-            let available = Set(files)
+            let available = collections.isEmpty ? Set<String>() : Set(files)
             func groups(_ parent: UUID?, ancestors: Set<UUID> = []) -> [Node] {
                 (byParent[parent] ?? []).filter { !ancestors.contains($0.id) }.map { group in
                     let members = group.paths.filter(available.contains).map {
@@ -224,7 +230,11 @@ struct TeXFileTree: NSViewRepresentable {
             }
             let grouped = Set(collections.flatMap(\.paths))
             let roots = insertingCreation(in: nil, children: groups(nil)
-                + TeXFileNode.tree(files.filter { !grouped.contains($0) }, folders: folders).map(file))
+                + TeXFileNode.tree(grouped.isEmpty ? files : files.filter { !grouped.contains($0) }, folders: folders).map(file))
+            return filtered(roots, by: filter)
+        }
+
+        private static func filtered(_ roots: [Node], by filter: String) -> [Node] {
             guard !filter.isEmpty else { return roots }
 
             func matching(_ node: Node) -> Node? {
@@ -354,7 +364,7 @@ struct TeXFileTree: NSViewRepresentable {
         func outlineViewItemDidExpand(_ notification: Notification) { expansion(notification, value: true) }
         func outlineViewItemDidCollapse(_ notification: Notification) { expansion(notification, value: false) }
         private func expansion(_ notification: Notification, value: Bool) {
-            guard !reloading, loadedTree?.filter.isEmpty == true, let node = notification.userInfo?["NSObject"] as? Node else { return }
+            guard !reloading, loadedTree != nil, lastQuery.isEmpty, let node = notification.userInfo?["NSObject"] as? Node else { return }
             if value { expanded.insert(node.key) } else { expanded.remove(node.key) }
             if let id = node.group, let index = project.collections.firstIndex(where: { $0.id == id }), project.collections[index].expanded != value {
                 var groups = project.collections; groups[index].expanded = value; project.setCollectionExpansion(groups)

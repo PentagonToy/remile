@@ -36,6 +36,7 @@ enum PDFPageOCR {
         let data: Data?
         let pagesAdded: Int
         let scannedPages: Int
+        var indexText: [Int: String] = [:]
     }
 
     private struct Raster {
@@ -78,14 +79,14 @@ enum PDFPageOCR {
     }
 
     /// Page numbers are one-based. Passing nil processes the entire PDF.
-    static func searchable(data: Data, page: Int? = nil,
+    static func searchable(data: Data, page: Int? = nil, includeMixedForIndex: Bool = false,
                            progress: @escaping @Sendable (Progress) async -> Void = { _ in }) async throws -> Output {
         try Task.checkCancellation()
         guard !data.isEmpty else { throw Failure.invalidPDF }
         guard data.count <= maximumBytes else { throw Failure.tooLarge }
         let cancellation = Cancellation()
         let worker = Task.detached(priority: .userInitiated) {
-            try await recognise(data: data, page: page, cancellation: cancellation, progress: progress)
+            try await recognise(data: data, page: page, includeMixedForIndex: includeMixedForIndex, cancellation: cancellation, progress: progress)
         }
         return try await withTaskCancellationHandler {
             let output = try await worker.value
@@ -97,7 +98,25 @@ enum PDFPageOCR {
         }
     }
 
-    private static func recognise(data: Data, page: Int?, cancellation: Cancellation,
+    // PDFKit character bounds can be in rotated text space. Line selections use page coordinates.
+    private static func nativeLines(_ page: PDFPage) -> [CGRect] {
+        let range = NSRange(location: 0, length: page.numberOfCharacters)
+        return page.selection(for: range)?.selectionsByLine().map { $0.bounds(for: page) }.filter { !$0.isEmpty } ?? []
+    }
+
+    static func needsBodyText(_ page: PDFPage, text: String) -> Bool {
+        guard !text.isEmpty, text.utf16.count <= 120, page.numberOfCharacters <= 256, let reference = page.pageRef else { return false }
+        let crop = reference.getBoxRect(.cropBox)
+        let centre = crop.insetBy(dx: crop.width * 0.1, dy: crop.height * 0.15)
+        let lines = nativeLines(page)
+        guard !lines.isEmpty, !lines.contains(where: centre.intersects) else { return false }
+        return PDFImageRegions.scan(reference).images.contains {
+            let visible = $0.bounds.intersection(crop)
+            return visible.width >= crop.width * 0.55 && visible.height >= crop.height * 0.45
+        }
+    }
+
+    private static func recognise(data: Data, page: Int?, includeMixedForIndex: Bool, cancellation: Cancellation,
                                   progress: @escaping @Sendable (Progress) async -> Void) async throws -> Output {
         try cancellation.check()
         guard let document = PDFDocument(data: data), document.pageCount > 0 else { throw Failure.invalidPDF }
@@ -117,6 +136,7 @@ enum PDFPageOCR {
         guard let consumer = CGDataConsumer(data: overlay as CFMutableData),
               let context = CGContext(consumer: consumer, mediaBox: nil, nil) else { throw Failure.output }
         var layers: [PDFOCRLayer.Page] = []
+        var indexText = [Int: String]()
         var scanned = 0
         var characters = 0
         await progress(Progress(completed: 0, total: pages.count))
@@ -124,7 +144,8 @@ enum PDFPageOCR {
             try cancellation.check()
             try autoreleasepool {
                 guard let page = document.page(at: index), let reference = page.pageRef else { throw Failure.page }
-                if page.string?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false { return }
+                let existing = page.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if !existing.isEmpty && !(includeMixedForIndex && needsBodyText(page, text: existing)) { return }
                 scanned += 1
                 let raster = try makeRaster(reference)
                 let observations = try recognise(raster.image, cancellation: cancellation)
@@ -134,6 +155,17 @@ enum PDFPageOCR {
                 guard !text.isEmpty else { return }
                 characters += text.reduce(0) { $0 + $1.text.utf16.count }
                 guard characters <= 10_000_000 else { throw Failure.outputLimit }
+
+                if !existing.isEmpty {
+                    let native = nativeLines(page)
+                    let lines = text.filter { line in
+                        let a = raster.point(line.region.bottomLeft), b = raster.point(line.region.topRight)
+                        let bounds = CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y).standardized
+                        return !native.contains { bounds.intersects($0) }
+                    }
+                    if !lines.isEmpty { indexText[index] = lines.map(\.text).joined(separator: "\n") }
+                    return
+                }
 
                 var box = reference.getBoxRect(.cropBox)
                 let media = Data(bytes: &box, count: MemoryLayout<CGRect>.size)
@@ -149,7 +181,7 @@ enum PDFPageOCR {
         }
         context.closePDF()
         try cancellation.check()
-        guard !layers.isEmpty else { return Output(data: nil, pagesAdded: 0, scannedPages: scanned) }
+        guard !layers.isEmpty else { return Output(data: nil, pagesAdded: 0, scannedPages: scanned, indexText: indexText) }
 
         let output: Data
         do {
@@ -166,7 +198,7 @@ enum PDFPageOCR {
                   page.bounds(for: .cropBox) == document.page(at: layer.index)?.bounds(for: .cropBox),
                   page.rotation == document.page(at: layer.index)?.rotation else { throw Failure.output }
         }
-        return Output(data: output, pagesAdded: layers.count, scannedPages: scanned)
+        return Output(data: output, pagesAdded: layers.count, scannedPages: scanned, indexText: indexText)
     }
 
     private static func recognise(_ image: CGImage, cancellation: Cancellation) throws -> [VNRecognizedTextObservation] {

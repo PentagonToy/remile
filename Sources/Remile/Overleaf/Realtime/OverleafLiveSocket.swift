@@ -6,6 +6,8 @@ protocol OverleafLiveChannel: Sendable {
     func join(_ document: String) async throws -> OverleafLive.Snapshot
     func leave(_ document: String) async throws
     func submit(_ operation: OverleafLive.Submission) async throws
+    func beginPresence() async -> String?
+    func sharePosition(_ position: OverleafPosition) async
     func stop() async
 }
 
@@ -24,6 +26,9 @@ actor OverleafLiveSocket: OverleafLiveChannel {
     private struct Request { let reply: CheckedContinuation<[JSON], Error>; let timer: Task<Void, Never> }
     private var requests: [Int: Request] = [:]
     private var sequence = 0
+    private var publicID: String?
+    private var rosterRequest: Int?
+    private var tracking = false
     private var epoch = UUID()
     private var lastFrame = Date()
     private let project: String
@@ -78,6 +83,25 @@ actor OverleafLiveSocket: OverleafLiveChannel {
         _ = try await request("leaveDoc", [.string(document)])
     }
     func stop() async { fail(CancellationError(), epoch: epoch); await closing?.value }
+
+    // A missing participant list must never time out the source writer.
+    func beginPresence() async -> String? {
+        guard let publicID, let browser, sequence < Int.max, !NetworkAccess.offline else { return nil }
+        sequence += 1
+        tracking = true
+        rosterRequest = sequence
+        if let frame = try? OverleafLiveWire.event("clientTracking.getConnectedUsers", [], id: sequence) {
+            Task { try? await browser.send(frame) }
+        }
+        return publicID
+    }
+
+    func sharePosition(_ position: OverleafPosition) async {
+        guard publicID != nil, let browser, !Task.isCancelled, !NetworkAccess.offline,
+              let frame = try? OverleafLiveWire.event("clientTracking.updatePosition", [position.payload]) else { return }
+        try? await browser.send(frame)
+    }
+
     private func request(_ name: String, _ args: [JSON]) async throws -> [JSON] {
         try NetworkAccess.requireOnline(); try Task.checkCancellation()
         guard let browser, requests.count < 100, sequence < Int.max else { throw OverleafLiveWire.Failure.disconnected }
@@ -105,6 +129,12 @@ actor OverleafLiveSocket: OverleafLiveChannel {
                 case .heartbeat: try await browser.send("2::")
                 case .closed: throw OverleafLiveWire.Failure.disconnected
                 case .acknowledgement(let id, let args):
+                    if id == rosterRequest {
+                        rosterRequest = nil
+                        let users = args.count == 2 && args[0] == .null ? args[1].array : nil
+                        output.yield(Event(name: "remileParticipants", args: users ?? []))
+                        continue
+                    }
                     guard let request = requests.removeValue(forKey: id) else { continue }
                     request.timer.cancel()
                     if let error = args.first, error != .null { request.reply.resume(throwing: OverleafLiveWire.Failure.permission) }
@@ -113,6 +143,7 @@ actor OverleafLiveSocket: OverleafLiveChannel {
                     if name == "joinProjectResponse" {
                         guard let value = args.first, ["readAndWrite", "owner"].contains(value["permissionsLevel"].string ?? ""), value["publicId"].string != nil else { throw OverleafLiveWire.Failure.permission }
                         guard let joining else { throw OverleafLiveWire.Failure.protocolMismatch }
+                        publicID = value["publicId"].string
                         self.joining = nil; joining.resume(returning: value["project"])
                     } else if name == "connectionAccepted" {
                         Task {
@@ -124,7 +155,11 @@ actor OverleafLiveSocket: OverleafLiveChannel {
                         }
                     } else if name == "connectionRejected" || name == "forceDisconnect" { throw OverleafLiveWire.Failure.permission }
                     else if name == "otUpdateError" { throw OverleafLiveWire.Failure.protocolMismatch }
-                    else {
+                    else if name.hasPrefix("clientTracking.") {
+                        // Keep optional traffic out of the queue while joining documents.
+                        guard tracking else { continue }
+                        output.yield(Event(name: name, args: args))
+                    } else {
                         if case .dropped = output.yield(Event(name: name, args: args)) { throw OverleafLiveWire.Failure.protocolMismatch }
                     }
                 case .connected, .ignored: break
@@ -134,6 +169,7 @@ actor OverleafLiveSocket: OverleafLiveChannel {
     }
     private func fail(_ error: Error, epoch expected: UUID) {
         guard epoch == expected else { return }; epoch = UUID()
+        publicID = nil; rosterRequest = nil; tracking = false
         joining?.resume(throwing: error); joining = nil
         for request in requests.values { request.timer.cancel(); request.reply.resume(throwing: error) }; requests.removeAll()
         reader?.cancel(); watchdog?.cancel(); reader = nil; watchdog = nil

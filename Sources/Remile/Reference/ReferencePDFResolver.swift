@@ -10,7 +10,47 @@ enum ReferencePDFResolver {
         var relatedArchiveID: String? = nil
         var isPublicPDF = false
         var isOpenAlexContent = false
+        var nvaPublication: URL?
     }
+
+    // Reuse a search result once. Only a host preference survives the download.
+    actor LocationIndex {
+        private var batches: [String: (expires: Date, copies: [Candidate])] = [:]
+        private var preferredHosts: [String: String] = [:]
+
+        func store(_ locations: [String: [Candidate]], now: Date = Date()) {
+            batches = batches.filter { $0.value.expires > now }
+            if batches.count + locations.count > 60 { batches.removeAll() }
+            for (doi, copies) in locations.prefix(60) {
+                batches[doi] = (now.addingTimeInterval(180), copies)
+            }
+        }
+
+        func take(_ doi: String, now: Date = Date()) -> [Candidate]? {
+            guard let batch = batches.removeValue(forKey: doi), batch.expires > now else { return nil }
+            return batch.copies
+        }
+
+        func contains(_ doi: String, now: Date = Date()) -> Bool {
+            (batches[doi]?.expires ?? .distantPast) > now
+        }
+
+        func remember(_ host: String, for doi: String) {
+            if preferredHosts.count >= 128 { preferredHosts.removeAll() }
+            preferredHosts[doi] = host
+        }
+
+        func ordered(_ copies: [Candidate], for doi: String) -> [Candidate] {
+            let preferred = preferredHosts[doi]
+            func rank(_ copy: Candidate) -> Int {
+                guard copy.isPublicPDF, !["doi.org", "dx.doi.org"].contains(copy.url.host() ?? "") else { return 6 }
+                let version = copy.version == "Published version" ? 0 : copy.version == "Preprint" ? 4 : 2
+                return version + (copy.url.host() == preferred ? 0 : 1)
+            }
+            return copies.sorted { rank($0) < rank($1) }
+        }
+    }
+    static let index = LocationIndex()
     struct BrowserPDF: LocalizedError, Equatable, Sendable {
         let article: URL
         var directPDF: URL? = nil
@@ -57,7 +97,7 @@ enum ReferencePDFResolver {
     }
 
     static func resolve(_ record: ReferenceRecord, startingAt url: URL? = nil, preferOpenAccessIndex: Bool = false,
-                        load: Loader = ReferencePDFTransfer.fetch, locations: Locations = openLocations,
+                        load: Loader? = nil, locations: Locations = openLocations,
                         metadata: Metadata = ReferencePaperLookup.pdfMetadata, preserveTransientFailure: Bool = false,
                         fallbackLocations: Locations? = nil, useArchiveFallback: Bool = false,
                         openAlexKey: @Sendable () -> String? = { nil }) async throws -> Found {
@@ -70,12 +110,12 @@ enum ReferencePDFResolver {
         return found
     }
 
-    static func fromLink(_ url: URL, target: ReferenceRecord?, load: Loader = ReferencePDFTransfer.fetch) async throws -> (ReferenceRecord, Found?) {
+    static func fromLink(_ url: URL, target: ReferenceRecord?, load: Loader? = nil) async throws -> (ReferenceRecord, Found?) {
         try await discover(target, startingAt: url, includeRecordSources: false, load: load, locations: openLocations, metadata: ReferencePaperLookup.pdfMetadata)
     }
 
     private static func discover(_ record: ReferenceRecord?, startingAt url: URL?, includeRecordSources: Bool = true,
-                                 preferOpenAccessIndex: Bool = false, load: Loader, locations: Locations,
+                                 preferOpenAccessIndex: Bool = false, load customLoad: Loader?, locations: Locations,
                                  metadata: Metadata, preserveTransientFailure: Bool = false,
                                  fallbackLocations: Locations? = nil, useArchiveFallback: Bool = false,
                                  openAlexKey: @Sendable () -> String? = { nil }) async throws -> (ReferenceRecord, Found?) {
@@ -94,7 +134,7 @@ enum ReferencePDFResolver {
             if let index = copies.firstIndex(where: \.isOpenAlexContent) {
                 content = copies.remove(at: index)
             }
-            return copies
+            return boundedLookup ? await index.ordered(copies, for: doi) : copies
         }
         var browserPDF = record.flatMap(ReferencePublisherSource.openArticle).map { BrowserPDF(article: $0) }
         var prefetchedFallback: Task<[Candidate], Error>?
@@ -123,6 +163,8 @@ enum ReferencePDFResolver {
         var archivePending = useArchiveFallback
         var freeDeadline: Date?
         var retriedPDF = false
+        var backup: (url: URL, task: Task<Resource, Error>)?
+        defer { backup?.task.cancel() }
         var landingReference: ReferenceRecord?
         var last: Error = ReferenceFailure("No accessible PDF found. You can add a local PDF.")
         while Date() < deadline {
@@ -136,7 +178,7 @@ enum ReferencePDFResolver {
                         let found: [Candidate]
                         if let prefetchedFallback { found = try await prefetchedFallback.value }
                         else { found = try await lookup(doi, min(deadline, Date().addingTimeInterval(4))) }
-                        queue.insert(contentsOf: found, at: 0)
+                        queue.insert(contentsOf: await index.ordered(found, for: doi), at: 0)
                     } catch is CancellationError { throw CancellationError() }
                     catch { try Task.checkCancellation(); rememberTransientFailure(error) }
                 }
@@ -217,10 +259,17 @@ enum ReferencePDFResolver {
             }
             attempts += 1
             do {
-                let candidateBudget: TimeInterval = candidate.isPublicPDF ? 12 : 8
+                let file = candidate.isPublicPDF || candidate.isOpenAlexContent || candidate.url.host() == "scholar.archive.org"
+                let candidateBudget: TimeInterval = timedOutHosts.contains(candidate.url.host() ?? "") ? 3 : (file ? 12 : 5)
                 let started = Date()
                 let sourceDeadline = candidate.isOpenAlexContent ? deadline : freeDeadline ?? deadline
                 let transferDeadline = boundedLookup ? min(sourceDeadline, started.addingTimeInterval(candidateBudget)) : deadline
+                // A DOI redirect can otherwise spend a second full timeout on the same repository.
+                let redirectExclusions = boundedLookup ? blockedHosts.union(timedOutHosts) : blockedHosts
+                let load: Loader = customLoad ?? { url, limit in
+                    try await ReferencePDFTransfer.fetchRestricted(url, deadline: limit, allowedHosts: nil,
+                                                                  busyHosts: redirectExclusions, finishActivePDF: boundedLookup)
+                }
                 let resource: Resource
                 if candidate.isOpenAlexContent {
                     guard let key = openAlexKey(), !key.isEmpty else { continue }
@@ -228,21 +277,32 @@ enum ReferencePDFResolver {
                         resource = try await openAlexPDF(candidate.url, key: key, deadline: transferDeadline, load: load)
                     } catch is CancellationError { throw CancellationError() }
                     catch { try Task.checkCancellation(); continue }
+                } else if let pending = backup, pending.url == candidate.url {
+                    backup = nil
+                    resource = try await withTaskCancellationHandler { try await pending.task.value } onCancel: { pending.task.cancel() }
                 } else {
                     do { resource = try await load(candidate.url, transferDeadline) }
                     catch let error as ReferencePDFTransfer.Busy
                         where boundedLookup && candidate.isPublicPDF && !retriedPDF && error.allowsQuickRetry
+                            && (Date().timeIntervalSince(started) < 6 || candidate.version == "Published version")
                             && sourceDeadline.timeIntervalSinceNow > 4 {
                         retriedPDF = true
+                        // Overlap one independent copy with the retry, keeping the publisher first.
+                        if attempts < attemptLimit, let next = queue.first, next.isPublicPDF, !next.isOpenAlexContent,
+                           let host = next.url.host(), host != error.host, host != candidate.url.host(),
+                           !blockedHosts.contains(host), !timedOutHosts.contains(host), seen[next.url] == nil,
+                           ReferencePaperLookup.publicURL(next.url), !ReferencePublisherSource.requiresManualPDFDownload(next.url) {
+                            let limit = min(sourceDeadline, Date().addingTimeInterval(12))
+                            backup = (next.url, Task { try await load(next.url, limit) })
+                        }
                         try await Task.sleep(for: .seconds(1))
                         let retry = dspaceContentURL(candidate.url) ?? candidate.url
-                        // Leave time for independent sources after a slow 503.
                         let retryBudget = Date().timeIntervalSince(started) > 6 ? 4.0 : 8.0
                         resource = try await load(retry, min(sourceDeadline, Date().addingTimeInterval(retryBudget)))
                     }
                 }
                 try Task.checkCancellation()
-                guard Date() < deadline else { break }
+                guard Date() < deadline || (boundedLookup && !resource.html) else { break }
                 if resource.html {
                     if candidate.url.host() == "scholar.archive.org" { continue }
                     if preserveTransientFailure, browserPDF == nil, !candidate.isPublicPDF,
@@ -305,7 +365,12 @@ enum ReferencePDFResolver {
                 try Task.checkCancellation()
                 guard let result else { last = ReferenceFailure("The PDF could not be matched or opened. You can add it locally after checking."); continue }
                 let version = result.version ?? copyVersion(candidate.version, source: resource.url, paper: expected)
-                return (result.record, Found(data: resource.data, source: resource.url, version: version))
+                if boundedLookup, candidate.isPublicPDF, !candidate.isOpenAlexContent,
+                   let host = candidate.url.host(), let doi = expected?.fields["doi"] {
+                    await index.remember(host, for: ReferenceDuplicates.normaliseDOI(doi))
+                }
+                let source = candidate.url.host() == "api.nva.unit.no" ? candidate.url : resource.url
+                return (result.record, Found(data: resource.data, source: source, version: version))
             } catch is CancellationError { throw CancellationError() }
             catch let busy as ReferencePDFTransfer.Busy {
                 blockedHosts.insert(busy.host)
@@ -504,8 +569,22 @@ enum ReferencePDFResolver {
     }
 
     static func openLocations(_ doi: String, deadline: Date) async throws -> [Candidate] {
-        let data = try await ReferencePaperLookup.openAccessData(doi: doi, deadline: deadline)
-        var candidates = try parseLocations(data, doi: doi)
+        var candidates: [Candidate]
+        if let batch = await index.take(doi) {
+            candidates = batch
+        } else {
+            let data = try await ReferencePaperLookup.openAccessData(doi: doi, deadline: deadline)
+            candidates = try parseLocations(data, doi: doi)
+        }
+        if let publication = candidates.compactMap(\.nvaPublication).first {
+            do {
+                if let file = try await ReferencePaperLookup.nvaOpenPDF(publication, doi: doi,
+                        deadline: min(deadline, Date().addingTimeInterval(4))) {
+                    candidates.insert(file, at: 0)
+                }
+            } catch is CancellationError { throw CancellationError() }
+            catch { try Task.checkCancellation() }
+        }
         if let position = candidates.firstIndex(where: { ReferencePMCOpenAccess.identifier(in: $0.url) != nil }),
            let id = ReferencePMCOpenAccess.identifier(in: candidates[position].url) {
             do {
@@ -650,6 +729,10 @@ enum ReferencePDFResolver {
 
     static func parseLocations(_ data: Data, doi: String? = nil) throws -> [Candidate] {
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
+        return parseLocations(object, doi: doi)
+    }
+
+    static func parseLocations(_ object: [String: Any], doi: String?) -> [Candidate] {
         let matchesDOI = doi.map { ReferenceDuplicates.normaliseDOI($0) == ReferenceDuplicates.normaliseDOI(object["doi"] as? String ?? "") }
         if matchesDOI == false, object["doi"] is String { return [] }
         var locations = object["locations"] as? [[String: Any]] ?? []
@@ -666,7 +749,16 @@ enum ReferencePDFResolver {
             let version = ["publishedVersion": "Published version", "acceptedVersion": "Accepted manuscript", "submittedVersion": "Preprint"][item["version"] as? String ?? ""] ?? ""
             for key in ["pdf_url", "landing_page_url"] {
                 if let raw = item[key] as? String, let url = publicLocation(raw), seen.insert(url).inserted {
-                    result.append(Candidate(url: url, version: version, isPublicPDF: key == "pdf_url"))
+                    var archive: String?
+                    if matchesDOI == true, doi?.isEmpty == false, url.host() == "arxiv.org",
+                       let id = ReferencePDFMetadata.arxivID(in: url.absoluteString),
+                       item["id"] as? String == "pmh:oai:arXiv.org:" + id,
+                       url.path == "/pdf/" + id || url.path == "/abs/" + id {
+                        archive = id
+                    }
+                    let publication = matchesDOI == true ? ReferenceNVAOpenAccess.publication(item["id"] as? String) : nil
+                    result.append(Candidate(url: url, version: version, relatedArchiveID: archive, isPublicPDF: key == "pdf_url",
+                                            nvaPublication: publication))
                 }
             }
             if result.count >= 12 { break }
@@ -714,7 +806,8 @@ enum ReferencePDFTransfer {
         try await fetchRestricted(url, deadline: deadline, allowedHosts: nil)
     }
 
-    static func fetchRestricted(_ url: URL, deadline: Date, allowedHosts: Set<String>?) async throws -> ReferencePDFResolver.Resource {
+    static func fetchRestricted(_ url: URL, deadline: Date, allowedHosts: Set<String>?, busyHosts: Set<String> = [],
+                                finishActivePDF: Bool = false) async throws -> ReferencePDFResolver.Resource {
         try NetworkAccess.requireOnline()
         guard !ReferencePublisherSource.requiresManualPDFDownload(url) else {
             throw ReferenceFailure("Use ScienceDirect’s PDF button to download this article.")
@@ -727,7 +820,7 @@ enum ReferencePDFTransfer {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil; configuration.httpCookieStorage = nil; configuration.httpShouldSetCookies = false; configuration.urlCredentialStorage = nil
         configuration.timeoutIntervalForRequest = min(15, deadline.timeIntervalSinceNow)
-        configuration.timeoutIntervalForResource = min(allowedHosts == nil ? 30 : 50, deadline.timeIntervalSinceNow)
+        configuration.timeoutIntervalForResource = finishActivePDF ? 150 : min(allowedHosts == nil ? 30 : 50, deadline.timeIntervalSinceNow)
         var request = URLRequest(url: url)
         // Repository file APIs may require a wildcard even when the file is a PDF.
         request.setValue("application/pdf,text/html;q=0.9,*/*;q=0.1", forHTTPHeaderField: "Accept")
@@ -738,12 +831,15 @@ enum ReferencePDFTransfer {
         let file = directory.appendingPathComponent("download")
         FileManager.default.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o600])
         let download = try ReferencePDFDownload(request: request, configuration: configuration, file: file,
-                                                allowedHosts: allowedHosts)
+                                                allowedHosts: allowedHosts, busyHosts: busyHosts)
         defer { download.cancel() }
         let lease = try NetworkAccess.gate.watch { download.cancel() }; defer { NetworkAccess.gate.release(lease) }
-        let result = try await download.run()
+        SurfSearch.trace("request=resource host=\(url.host ?? "-")")
+        let result = try await download.run(discoveryDeadline: finishActivePDF ? deadline : nil)
         try Task.checkCancellation(); try NetworkAccess.requireOnline()
-        guard Date() < deadline else { throw ReferenceFailure("PDF lookup timed out. Try again.", retryable: true) }
+        guard Date() < deadline || (finishActivePDF && !result.html) else {
+            throw ReferenceFailure("PDF lookup timed out. Try again.", retryable: true)
+        }
         return result
     }
 }

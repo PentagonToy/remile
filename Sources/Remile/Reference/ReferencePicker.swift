@@ -19,6 +19,7 @@ struct ReferencePicker: View {
         var lastChoice: ReferenceCitationPreferences.Choice?
         @Published var evidence: ReferenceRecord?
         @Published var matches: [ReferenceRecord] = []
+        var filteredQuery = ""
         var entries: [ReferenceCitationIndex.Entry] = []
         @Published var libraries: [ReferenceLibrary] = []
         @Published var selected = Set<UUID>()
@@ -62,6 +63,10 @@ struct ReferencePicker: View {
                 }) {
                     TextField("Find a reference", text: $state.query).focused($queryFocused)
                         .onAppear { queryFocused = true }
+                        .onSubmit {
+                            guard let insert, let match = returnMatch else { return }
+                            insertRecord(match, using: insert)
+                        }
                 }
                 if state.matches.isEmpty {
                     RemileEmptyState(state.query.isEmpty ? "No references in the selected libraries" : "No matching references")
@@ -89,6 +94,12 @@ struct ReferencePicker: View {
         .onChange(of: state.bibliography) { if !state.loading { remember() } }
     }
 
+    private var returnMatch: ReferenceRecord? {
+        guard !state.loadingZotero, state.filteredQuery == state.query, state.matches.count == 1,
+              !state.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return state.matches.first
+    }
+
     private var results: some View {
         List(state.matches) { record in
             VStack(alignment: .leading, spacing: 6) {
@@ -110,8 +121,9 @@ struct ReferencePicker: View {
                     } label: { SymbolIcon(systemName: "doc.text.magnifyingglass") }.buttonStyle(RemileToolStyle()).accessibilityLabel("View source").remileHelp("View source")
                     Button { perform { let text = try ReferenceCitation.text(record, format: format); NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string); state.message = "Citation copied." } } label: { SymbolIcon(systemName: "doc.on.doc") }.buttonStyle(RemileToolStyle()).accessibilityLabel("Copy citation").remileHelp("Copy citation")
                     if let insert, format == .markdown || embeddedClose != nil {
-                        Button("Insert citation") { insertRecord(record, using: insert) }
+                        Button(returnMatch == nil || !queryFocused ? "Insert citation" : "Insert citation  ↩") { insertRecord(record, using: insert) }
                             .buttonStyle(RemileActionStyle(emphasis: .primary))
+                            .accessibilityLabel("Insert citation")
                     }
                 }
             }.padding(.vertical, 6)
@@ -186,12 +198,12 @@ struct ReferencePicker: View {
 
     private func insertChoice(_ record: ReferenceRecord, using insert: (ReferenceRecord, String) throws -> Void) throws {
         try insert(record, state.bibliography)
-        if let embeddedClose { embeddedClose() }
-        else { close() }
+        close()
     }
 
     private func close() {
-        if let closeDialog { closeDialog() }
+        if let embeddedClose { embeddedClose() }
+        else if let closeDialog { closeDialog() }
         else { dismiss() }
     }
 
@@ -215,6 +227,7 @@ struct ReferencePicker: View {
         .remileHelp("Choose one or more libraries for this document's citation suggestions.")
     }
     private func filter() {
+        state.filteredQuery = state.query
         let words = ReferenceCitationIndex.fold(state.query).split(whereSeparator: \.isWhitespace).map(String.init)
         state.matches = state.entries.filter { entry in
             ReferenceCitationPreferences.includes(entry.record, libraries: state.selected) && words.allSatisfy { entry.search.contains($0) }

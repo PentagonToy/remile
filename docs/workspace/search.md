@@ -20,9 +20,9 @@ Right-click a PDF result or its preview title and choose **Open PDF** to continu
 
 Choose **Update Index** in the Library’s **…** menu to check all folders after files change. Use the same command in a folder’s **…** menu to update that folder alone. remile reads new and changed files, retries files that previously failed and keeps the indexed text of unchanged files. Use **Add Folder…** to add and index a folder.
 
-Open **Index Status** from the Library or a folder’s menu. Filter by filename or switch between all files, issues, failed files and pages without text. **Retry failed files** appears when there are failures in the current scope. For one scan, choose **Open for OCR**, use **Scan & OCR** in the reader and press **⌘S** to save the text layer.
+Open **Index Status** from the Library or a folder’s menu. Filter by filename or switch between all files, issues, failed files and pages that may need OCR. **Retry failed files** appears when there are failures in the current scope. For one scan, choose **Open for OCR**, use **Scan & OCR** in the reader and press **⌘S** to save the text layer.
 
-Choose **Update Index with OCR…** and confirm to add searchable text to eligible scans in the existing PDF files and index the saved result. **Stop** cancels remaining work and keeps PDFs already saved. Signed and protected files are skipped.
+**Update Index with OCR…** saves a searchable layer on image-only pages. On scans with just a page number or short text in the margins, it adds the scanned body to the search index only. Run OCR again after rebuilding the index. Signed and protected files are skipped. **Stop** keeps PDFs already saved.
 
 In a folder’s **…** menu, choose **Rebuild Index** to read every file in that folder again, or **Search This Folder** to use it as the search scope. Removing a folder clears its index entries and reclaims unused database space where possible.
 

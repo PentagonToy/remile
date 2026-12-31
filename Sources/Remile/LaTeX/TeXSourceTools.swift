@@ -92,57 +92,6 @@ enum TeXSourceTools {
         source.contains(bibliographyMarker + "begin ")
     }
 
-    /// Build a separate submission copy only from labels produced by a successful build.
-    static func submissionBibliography(_ source: String, bbl: String, aux: String, file: String) throws -> (main: String, support: String) {
-        let failure = Failure(errorDescription: "The generated bibliography cannot be prepared safely for a single-pass submission. Review it manually.")
-        guard file.range(of: #"^[A-Za-z0-9._-]+\.tex$"#, options: .regularExpression) != nil,
-              !source.contains("remilesubmissionbibliography"), !bbl.contains("\\endinput"), !bbl.contains("\\catcode"),
-              bbl.utf8.count <= 4_000_000, aux.utf8.count <= 4_000_000,
-              bbl.contains("\\begin{thebibliography}"), bbl.contains("\\end{thebibliography}"),
-              !bbl.contains("\\refsection") else { throw failure }
-        let safeKey = #"^[A-Za-z0-9:_.+/-]+$"#
-        let safeLabel = #"^(?:[0-9]+|\{[0-9]+\}\{\}\{\{\}\}\{\{\}\})$"#
-        let auxText = aux as NSString
-        var labels: [String: String] = [:]
-        for command in try commands(aux) where command.name == "bibcite" {
-            let key = try argument(auxText, from: NSMaxRange(command.range))
-            let label = try argument(auxText, from: key.end)
-            guard key.text.range(of: safeKey, options: .regularExpression) != nil,
-                  label.text.range(of: safeLabel, options: .regularExpression) != nil,
-                  labels.updateValue(label.text, forKey: key.text) == nil else { throw failure }
-        }
-        let bblText = bbl as NSString
-        var keys: [String] = []
-        for command in try commands(bbl) where command.name == "bibitem" {
-            let start = NSMaxRange(command.range)
-            let afterOptional = (try? argument(bblText, from: start, opening: 91, closing: 93))?.end ?? start
-            let key = try argument(bblText, from: afterOptional).text
-            guard key.range(of: safeKey, options: .regularExpression) != nil, labels[key] != nil,
-                  !keys.contains(key) else { throw failure }
-            keys.append(key)
-        }
-        guard !keys.isEmpty, Set(keys) == Set(labels.keys), Set(labels.values).count == labels.count else { throw failure }
-        let sourceText = source as NSString
-        let sourceCommands = try commands(source)
-        let documents = try sourceCommands.filter { $0.name == "begin" }.compactMap { command -> Int? in
-            let arg = try argument(sourceText, from: NSMaxRange(command.range))
-            return arg.text == "document" ? arg.end : nil
-        }
-        let bibliographies = sourceCommands.filter { $0.name == "bibliography" }
-        guard documents.count == 1, bibliographies.count == 1,
-              !sourceCommands.contains(where: { ["printbibliography", "addbibresource"].contains($0.name) }) else { throw failure }
-        var edits: [(NSRange, String)] = [(NSRange(location: documents[0], length: 0), "\n\\input{" + file + "}\n")]
-        for command in sourceCommands where ["bibliography", "bibliographystyle"].contains(command.name) {
-            let end = try argument(sourceText, from: NSMaxRange(command.range)).end
-            let replacement = command.name == "bibliography" ? "\\def\\remilesubmissionbibliography{}\\input{" + file + "}" : ""
-            edits.append((NSRange(location: command.range.location, length: end - command.range.location), replacement))
-        }
-        let main = NSMutableString(string: source)
-        for (range, value) in edits.sorted(by: { $0.0.location > $1.0.location }) { main.replaceCharacters(in: range, with: value) }
-        let preloaded = keys.map { "\\@ifundefined{b@" + $0 + "}{\\global\\@namedef{b@" + $0 + "}{" + labels[$0]! + "}}{}" }.joined(separator: "\n")
-        let support = "\\ifdefined\\remilesubmissionbibliography\n" + bbl.trimmingCharacters(in: .whitespacesAndNewlines) + "\n\\else\n\\makeatletter\n" + preloaded + "\n\\makeatother\n\\fi\n"
-        return (main as String, support)
-    }
     static func inlineBibliography(_ source: String, bbl: String, keepOrigin: Bool = false) throws -> String {
         guard bbl.utf8.count <= 4_000_000, bbl.contains("\\begin{thebibliography}"), bbl.contains("\\end{thebibliography}"), !bbl.contains("\\refsection") else { throw Failure(errorDescription: "This bibliography is not a classic BibTeX bibliography. biblatex/Biber output cannot be embedded this way.") }
         let commands = try commands(source), value = source as NSString

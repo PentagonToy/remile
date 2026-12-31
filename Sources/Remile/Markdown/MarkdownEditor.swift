@@ -63,12 +63,34 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
     private var appliedTheme: String?
     private var hasStyled = false
     private var documentID: String?
-    private struct DocumentPosition {
+    struct DocumentPosition {
         let selection: NSRange
         let origin: NSPoint
     }
+
+    func position(in file: String) -> DocumentPosition? {
+        guard documentID == file, let view = textView, !view.hasMarkedText() else { return nil }
+        return DocumentPosition(selection: view.selectedRange(), origin: scroll?.contentView.bounds.origin ?? .zero)
+    }
+
+    func restorePosition(_ position: DocumentPosition?) {
+        guard let view = textView, !view.hasMarkedText() else { return }
+        clearFlash()
+        let length = view.string.utf16.count
+        let selection = position?.selection ?? NSRange(location: 0, length: 0)
+        let start = min(selection.location, length)
+        view.setSelectedRange(NSRange(location: start, length: min(selection.length, length - start)))
+        if let scroll {
+            scroll.contentView.scroll(to: position?.origin ?? .zero)
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+    }
     private var texDocumentPositions: [String: DocumentPosition] = [:]
     let selectionChanges = PassthroughSubject<Void, Never>()
+    func showCollaborators(_ peers: [OverleafPresence.Peer]) {
+        guard let view = textView as? MarkdownSourceTextView else { return }
+        view.showCollaborators(peers.filter { $0.offset != nil && $0.path != nil && $0.path == documentID })
+    }
     private var caretLineAnchor = EditorLineAnchor()
     var resumeCaret: (file: String, offset: Int, digest: String)?
     func caretOffset(for file: String, source: String) -> Int? {
@@ -111,6 +133,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
     private var softWrapEnabled = false
     private var softWrapWidth: CGFloat = 0
     let mathCheckpoints = TeXMathEditing.Checkpoints()
+    private var markdownScanner = MathCompletion.Scanner()
     private var scrollObserver: NSObjectProtocol?
     private var liveScrollObservers: [NSObjectProtocol] = []
     private var scrolling = false
@@ -160,7 +183,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         view.suggestAtCaret = { [weak self, weak view] in
             guard let self, let view, self.suggestionsVisible,
                   view.window?.firstResponder === view else { return }
-            self.assistance.schedule(view, file: self.completionFile, latex: self.texTheme != nil)
+            self.scheduleInline(in: view)
         }
         view.sourceInteraction = { [weak self] in self?.fadeFlash(); self?.writingReview?.dismissSuggestion(); self?.dismissDraftNotice() }
         view.inspectCitation = { [weak self] key in self?.inspectCitation?(key) }
@@ -316,6 +339,14 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
     private func refreshWordCompletion() {
         guard assistance.preferencesChanged(), suggestionsVisible, let view = textView,
               view.window?.firstResponder === view, !completion.visible else { return }
+        scheduleInline(in: view)
+    }
+
+    private func scheduleInline(in view: NSTextView) {
+        if texTheme == nil, markdownScanner.region(in: view.string as NSString, caret: view.selectedRange().location) != .prose {
+            assistance.cancel()
+            return
+        }
         assistance.schedule(view, file: completionFile, latex: texTheme != nil)
     }
     func update(_ source: String, size: CGFloat, serif: Bool, document: String? = nil) {
@@ -324,9 +355,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         let sameDocument = documentID == document
         let restoresTeXPosition = texTheme != nil && !sameDocument && !view.hasMarkedText()
         if restoresTeXPosition, let previous = documentID {
-            texDocumentPositions[previous] = DocumentPosition(
-                selection: view.selectedRange(), origin: scroll?.contentView.bounds.origin ?? .zero
-            )
+            texDocumentPositions[previous] = position(in: previous)
         }
         if !sameDocument {
             cancelRuleScan()
@@ -340,6 +369,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
             assistance.cancel()
             writingReview?.dismissSuggestion()
             mathCheckpoints.invalidate(from: 0)
+            markdownScanner.invalidate(from: 0)
             caretLineAnchor = EditorLineAnchor()
             documentID = document
             view.undoManager?.removeAllActions()
@@ -399,15 +429,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         if needsStyle || softWrapEnabled != (texTheme != nil) { scheduleSoftWrap() }
         if needsStyle { hasStyled = true; scheduleStyle() }
         if restoresTeXPosition {
-            let position = document.flatMap { texDocumentPositions[$0] }
-            let length = (source as NSString).length
-            let selection = position?.selection ?? NSRange(location: 0, length: 0)
-            let start = min(selection.location, length)
-            view.setSelectedRange(NSRange(location: start, length: min(selection.length, length - start)))
-            if let scroll {
-                scroll.contentView.scroll(to: position?.origin ?? .zero)
-                scroll.reflectScrolledClipView(scroll.contentView)
-            }
+            restorePosition(document.flatMap { texDocumentPositions[$0] })
         }
         if let caret = resumeCaret, let document, !document.isEmpty, !view.hasMarkedText() {
             resumeCaret = nil
@@ -436,8 +458,25 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         if !continuesCitation(in: view) { citationContinuation = nil }
         fadeFlash(); changed(view.string); scroll?.verticalRulerView?.needsDisplay = true; scheduleStyle()
         if suggestionsVisible, view.window?.firstResponder === view {
-            scheduleCompletion()
-            assistance.schedule(view, file: completionFile, latex: texTheme != nil)
+            if texTheme == nil {
+                let region = markdownScanner.region(in: view.string as NSString, caret: view.selectedRange().location)
+                if region == .maths {
+                    completion.show(in: view, tex: false, mathOnly: true)
+                } else {
+                    completion.dismiss()
+                }
+                if region == .prose { assistance.schedule(view, file: completionFile, latex: false) }
+                else { assistance.cancel() }
+            } else if !view.hasMarkedText(), view.selectedRange().length == 0, let text = view.textStorage?.mutableString,
+                      view.selectedRange().location > 0, view.selectedRange().location <= text.length,
+                      text.character(at: view.selectedRange().location - 1) == 92 {
+                // A backslash should never wait for the project index or an AI response.
+                assistance.cancel()
+                scheduleCompletion(localOnly: true)
+            } else {
+                scheduleCompletion()
+                assistance.schedule(view, file: completionFile, latex: true)
+            }
         }
         updateBracketMatch()
         scheduleMathPreview()
@@ -543,7 +582,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
     func pasteMarkdown() { (textView as? MarkdownSourceTextView)?.pasteMarkdown(nil) }
     func textViewDidChangeSelection(_ notification: Notification) {
         if let view = textView, !continuesCitation(in: view) { citationContinuation = nil }
-        if texTheme == nil || textView.map({ completion.isRefreshing(afterEditIn: $0) }) != true { completion.dismiss() }
+        if textView.map({ completion.isRefreshing(afterEditIn: $0) }) != true { completion.dismiss() }
         if focusMode || liveFormatting || !ruleRanges.isEmpty { scheduleStyle() }
         if let view = textView, (view as? MarkdownSourceTextView)?.trackingCompletionClick != true { assistance.selectionChanged(view) }
         updateBracketMatch()
@@ -577,12 +616,10 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         return citationContinuation.source == view.string && citationContinuation.selection == view.selectedRange()
     }
 
-    private func scheduleCompletion(explicit: Bool = false) {
+    private func scheduleCompletion(explicit: Bool = false, localOnly: Bool = false) {
         guard suggestionsVisible else { return }
         completionTask?.cancel()
-        let debounced = !explicit && texTheme == nil
         completionTask = Task { @MainActor [weak self] in
-            if debounced { do { try await Task.sleep(for: .milliseconds(160)) } catch { return } }
             guard !Task.isCancelled, let self else { return }
             guard let view = self.textView, view.window?.firstResponder === view, !view.hasMarkedText() else {
                 self.completionTask = nil
@@ -591,7 +628,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
             }
             let source = view.string, selection = view.selectedRange()
             let appending = self.continuesCitation(in: view)
-            let custom = self.texTheme == nil ? nil : await self.citationCompletion?(source, selection, appending)
+            let custom = self.texTheme == nil || localOnly ? nil : await self.citationCompletion?(source, selection, appending)
             guard !Task.isCancelled else { return }
             self.completionTask = nil
             guard self.suggestionsVisible, view.window?.firstResponder === view, !view.hasMarkedText(), view.string == source,
@@ -638,7 +675,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         let text = source as NSString, start = max(0, selection.location - 240)
         let suffix = text.substring(with: NSRange(location: start, length: selection.location - start))
         let line = suffix.components(separatedBy: "\n").last ?? ""
-        guard citationCompletion != nil, EditorCompletion.commandRange(line, text: text, cursor: selection.location) != nil else { return false }
+        guard citationCompletion != nil, EditorCompletion.commandRange(line, cursor: selection.location) != nil else { return false }
         pendingTeXAcceptance = .init(source: source, selection: selection, event: event)
         return true
     }
@@ -651,6 +688,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
     }
     private func sourceEdited(in edit: NSRange, changeInLength delta: Int) {
         mathCheckpoints.invalidate(from: edit.location)
+        markdownScanner.invalidate(from: edit.location)
         caretLineAnchor.invalidate(from: edit.location)
         cancelRuleScan()
         // TextKit moves temporary attributes with the edit. Track their new extent for removal.
@@ -1036,7 +1074,11 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         guard !pairing, !textView.hasMarkedText(), UserDefaults.standard.object(forKey: "markdown.autoPair") as? Bool ?? true,
               let replacementString else { return true }
         let change: MarkdownEditing.Change?
-        if (replacementString == "_" || replacementString == "^"), mathDocument != nil {
+        if replacementString == "/", affectedCharRange.length > 0, mathDocument != nil,
+           (textView as? MarkdownSourceTextView)?.typingMathScript == true,
+           textView.undoManager?.isUndoing != true, textView.undoManager?.isRedoing != true {
+            change = TeXMathEditing.fraction(textView.string, selection: affectedCharRange, checkpoint: mathCheckpoints.ticket())
+        } else if (replacementString == "_" || replacementString == "^"), mathDocument != nil {
             guard (textView as? MarkdownSourceTextView)?.typingMathScript == true,
                   textView.undoManager?.isUndoing != true, textView.undoManager?.isRedoing != true else { return true }
             change = TeXMathEditing.scriptChange(textView.string, selection: affectedCharRange, marker: replacementString, checkpoint: mathCheckpoints.ticket())
@@ -1048,7 +1090,7 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
         }
         guard let change else { return true }
         pairing = true; defer { pairing = false }
-        apply(change, name: "Pair Delimiters")
+        apply(change, name: replacementString == "/" ? "Create Fraction" : "Pair Delimiters")
         if replacementString == "{", suggestionsVisible, texTheme != nil, textView.window?.firstResponder === textView {
             assistance.schedule(textView, file: completionFile, latex: true)
         }
@@ -1080,6 +1122,16 @@ final class MarkdownEditorController: NSObject, ObservableObject, NSTextViewDele
                 textView.scrollRangeToVisible(range)
                 return true
             }
+        }
+        let backwards = commandSelector == #selector(NSResponder.insertBacktab(_:))
+        if (backwards || commandSelector == #selector(NSResponder.insertTab(_:))), mathDocument != nil,
+           let cell = TeXMathEditing.matrixDestination(textView.string, selection: textView.selectedRange(), backwards: backwards, checkpoint: mathCheckpoints.ticket()) {
+            let range = NSRange(location: cell, length: 0)
+            textView.setSelectedRange(range)
+            textView.scrollRangeToVisible(range)
+            return true
+        }
+        if commandSelector == #selector(NSResponder.insertTab(_:)) {
             if texTheme != nil, let change = EditorSourceEditing.indent(textView.string, selection: textView.selectedRange(), reverse: false) { apply(change, name: "Indent"); return true }
         }
         if commandSelector == #selector(NSResponder.insertBacktab(_:)), texTheme != nil, let change = EditorSourceEditing.indent(textView.string, selection: textView.selectedRange(), reverse: true) { apply(change, name: "Outdent"); return true }
@@ -1190,6 +1242,8 @@ private final class SourceEditorClipView: NSClipView {
 /// Native editing, explicit mathematical completion and optional local suggestion lists.
 @MainActor
 final class MarkdownSourceTextView: NSTextView {
+    var collaborators: [OverleafPresence.Peer] = []
+    var collaboratorFade: Task<Void, Never>?
     private(set) var trackingCompletionClick = false
     var reviewDeletionOffset: Int? { didSet { needsDisplay = true } }
     var bracketMatch: EditorBracketMatch? {
@@ -1223,8 +1277,15 @@ final class MarkdownSourceTextView: NSTextView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        // NSTextView clips to its text inset. The first cursor label needs the top margin.
+        let showsPeers = !collaborators.isEmpty
+        if showsPeers { NSGraphicsContext.saveGraphicsState() }
         super.draw(dirtyRect)
         drawBracketMatch(in: dirtyRect)
+        if showsPeers {
+            NSGraphicsContext.restoreGraphicsState()
+            drawCollaborators(in: dirtyRect)
+        }
         guard let offset = reviewDeletionOffset, offset <= (string as NSString).length, let window else { return }
         // Deleted text is absent from the buffer. Mark its insertion point without changing source or Undo.
         let screen = firstRect(forCharacterRange: NSRange(location: offset, length: 0), actualRange: nil)
@@ -1319,7 +1380,7 @@ final class MarkdownSourceTextView: NSTextView {
         performDefaultKey(event)
     }
     func performDefaultKey(_ event: NSEvent) {
-        typingMathScript = !markdownMode && (event.characters == "_" || event.characters == "^")
+        typingMathScript = !markdownMode && (event.characters == "_" || event.characters == "^" || event.characters == "/")
         defer { typingMathScript = false }
         super.keyDown(with: event)
     }

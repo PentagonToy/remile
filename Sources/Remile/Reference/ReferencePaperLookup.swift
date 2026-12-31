@@ -44,7 +44,7 @@ enum ReferencePaperLookup {
         return !compact.isEmpty && expected.count == authors.count && compact == expected
     }
 
-    private static func identity(_ value: String) -> String {
+    static func identity(_ value: String) -> String {
         value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
             .unicodeScalars.filter(CharacterSet.alphanumerics.contains).map(String.init).joined()
     }
@@ -78,6 +78,29 @@ enum ReferencePaperLookup {
     }
     static func pdfMetadata(_ record: ReferenceRecord, deadline: Date) async throws -> ReferenceRecord {
         try await pdfMetadata(record, book: nil, deadline: deadline)
+    }
+    // Proceedings without a DOI may only have a publisher landing page in DBLP.
+    static func surfPDFMetadata(_ record: ReferenceRecord, deadline: Date) async throws -> ReferenceRecord {
+        do { return try await pdfMetadata(record, deadline: deadline) }
+        catch is CancellationError { throw CancellationError() }
+        catch {
+            try Task.checkCancellation()
+            guard ["article", "conference", "inproceedings"].contains(record.type),
+                  (record.fields["doi"] ?? "").isEmpty, !record.year.isEmpty, !record.authors.isEmpty else { throw error }
+            let candidates = try await searchDBLP(ReferenceText.display(record.title),
+                                                  deadline: min(deadline, Date().addingTimeInterval(5)))
+            guard let match = proceedingsMatch(record, in: candidates) else { throw error }
+            return match
+        }
+    }
+
+    static func proceedingsMatch(_ paper: ReferenceRecord, in candidates: [ReferenceRecord]) -> ReferenceRecord? {
+        let family = identity(ReferenceText.firstAuthorFamily(in: paper.authors))
+        let exact = candidates.filter {
+            $0.type == "inproceedings" && matches(paper, fields: $0.fields) && $0.year == paper.year &&
+                !family.isEmpty && family == identity(ReferenceText.firstAuthorFamily(in: $0.authors))
+        }
+        return exact.count == 1 ? exact.first : nil
     }
     static func pdfMetadata(_ record: ReferenceRecord, book: ReferenceBookLookup.Evidence?, bookDOI: String? = nil, deadline: Date) async throws -> ReferenceRecord {
         try Task.checkCancellation()
@@ -726,7 +749,7 @@ enum ReferencePaperLookup {
         guard doi.hasPrefix("10.") else { throw ReferenceFailure("Add a DOI to search public repositories.") }
         var url = URLComponents(string: "https://api.openalex.org")!
         url.percentEncodedPath = "/works/https://doi.org/" + encoded(doi)
-        let fields = abstractOnly ? "doi,locations,abstract_inverted_index" : "id,doi,type,has_content,open_access,best_oa_location,locations"
+        let fields = abstractOnly ? "doi,locations,abstract_inverted_index" : openAccessFields
         url.queryItems = [.init(name: "select", value: fields)]
         return try await request(url.url!, limit: abstractOnly ? 200_000 : 2_000_000, accept: "application/json", deadline: deadline)
     }
@@ -764,47 +787,76 @@ enum ReferencePaperLookup {
         }
     }
 
+    static func nvaOpenPDF(_ publication: URL, doi: String, deadline: Date) async throws -> ReferencePDFResolver.Candidate? {
+        let data = try await request(publication, limit: 500_000, accept: "application/json", deadline: deadline)
+        guard let file = try ReferenceNVAOpenAccess.file(data, publication: publication, doi: doi) else { return nil }
+        let link = publication.appendingPathComponent("filelink").appendingPathComponent(file.id)
+        let response = try await request(link, limit: 16_000, accept: "application/json", deadline: deadline)
+        guard let alias = try ReferenceNVAOpenAccess.alias(response, id: file.id) else { return nil }
+        return .init(url: alias, version: file.version, isPublicPDF: true)
+    }
+
     static func zenodoOpenPDFs(id: Int, doi: String, deadline: Date) async throws -> [URL] {
         let data = try await request(ReferenceZenodoOpenAccess.recordURL(id: id), limit: 256_000,
                                      accept: "application/json", deadline: deadline)
         return try ReferenceZenodoOpenAccess.pdfs(data, id: id, doi: doi)
     }
+    private static let openAccessFields = "id,doi,type,has_content,open_access,best_oa_location,locations"
+
     enum IndexedAccess: Equatable, Sendable {
         case open
         case library
     }
 
-    static func indexedAccess(for papers: [Paper], deadline: Date) async throws -> [String: IndexedAccess] {
-        let hits = papers.compactMap { paper -> String? in
-            guard paper.record.attachments.isEmpty, !SurfSearch.opensAtSource(paper.record),
-                  ReferencePDFResolver.archiveID(paper.record) == nil,
-                  ReferencePublisherSource.openArticle(paper.record) == nil else { return nil }
-            let doi = ReferenceDuplicates.normaliseDOI(paper.record.fields["doi"] ?? "")
-            guard doi.hasPrefix("10."), doi.count <= 200,
-                  !doi.contains(where: { $0.isWhitespace || "|,!".contains($0) }) else { return nil }
-            return doi
-        }
-        let dois = Array(Set(hits).sorted().prefix(20))
-        guard !dois.isEmpty, var url = URLComponents(string: "https://api.openalex.org/works") else { return [:] }
-        url.queryItems = [
-            .init(name: "filter", value: "doi:" + dois.joined(separator: "|")),
-            .init(name: "select", value: "doi,open_access,best_oa_location"),
-            .init(name: "per_page", value: String(dois.count))
-        ]
-        guard let endpoint = url.url else { return [:] }
-        let data = try await request(endpoint, limit: 500_000, accept: "application/json", deadline: deadline)
-        return try parseIndexedAccess(data, requested: Set(dois))
+    static func batchDOI(_ record: ReferenceRecord) -> String? {
+        guard record.attachments.isEmpty, !SurfSearch.opensAtSource(record),
+              ReferencePDFResolver.archiveID(record) == nil,
+              ReferencePublisherSource.openArticle(record) == nil else { return nil }
+        return ReferenceCitationLookup.validDOI(record.fields["doi"])
     }
 
-    static func parseIndexedAccess(_ data: Data, requested: Set<String>) throws -> [String: IndexedAccess] {
+    static func indexedAccess(for papers: [Paper], deadline: Date) async throws -> [String: IndexedAccess] {
+        let hits = papers.compactMap { batchDOI($0.record) }
+        return try await indexedAccess(dois: hits, deadline: deadline)
+    }
+
+    static func openAlexBatch(_ ids: [String], byDOI: Bool, fields: String, limit: Int, deadline: Date) async throws -> Data {
+        guard (1...20).contains(ids.count), var url = URLComponents(string: "https://api.openalex.org/works") else {
+            throw URLError(.badURL)
+        }
+        url.queryItems = [
+            .init(name: "filter", value: (byDOI ? "doi:" : "openalex:") + ids.joined(separator: "|")),
+            .init(name: "select", value: fields),
+            .init(name: "per_page", value: String(ids.count))
+        ]
+        guard let endpoint = url.url else { throw URLError(.badURL) }
+        return try await request(endpoint, limit: limit, accept: "application/json", deadline: deadline)
+    }
+
+    static func indexedAccess(dois hits: [String], deadline: Date) async throws -> [String: IndexedAccess] {
+        let dois = Array(Set(hits).sorted().prefix(20))
+        guard !dois.isEmpty else { return [:] }
+        let data = try await openAlexBatch(dois, byDOI: true, fields: openAccessFields, limit: 2_000_000, deadline: deadline)
+        let batch = try parseAccessBatch(data, requested: Set(dois))
+        try Task.checkCancellation()
+        await ReferencePDFResolver.index.store(batch.locations)
+        return batch.access
+    }
+
+    static func parseAccessBatch(_ data: Data, requested: Set<String>) throws
+        -> (access: [String: IndexedAccess], locations: [String: [ReferencePDFResolver.Candidate]]) {
         let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         let works = object?["results"] as? [[String: Any]] ?? []
         var result: [String: IndexedAccess] = [:]
+        var locations: [String: [ReferencePDFResolver.Candidate]] = [:]
         for work in works.prefix(20) {
             let doi = ReferenceDuplicates.normaliseDOI(work["doi"] as? String ?? "")
             guard requested.contains(doi),
                   let availability = work["open_access"] as? [String: Any],
                   let open = availability["is_oa"] as? Bool else { continue }
+            if work["locations"] is [[String: Any]] {
+                locations[doi] = ReferencePDFResolver.parseLocations(work, doi: doi)
+            }
             if !open {
                 result[doi] = .library
             } else {
@@ -815,7 +867,7 @@ enum ReferencePaperLookup {
                 }
             }
         }
-        return result
+        return (result, locations)
     }
 
     static func parseCrossref(_ data: Data, single: Bool, matchingISBN: String? = nil, limit: Int = 5, surf: Bool = false) throws -> [ReferenceRecord] {
@@ -1006,7 +1058,7 @@ enum ReferencePaperLookup {
         private var count = 0
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { count += 1; completionHandler(count <= 8 && request.url.map(publicURL) == true ? request : nil) }
     }
-    private static func request(_ url: URL, limit: Int, accept: String, deadline: Date = .distantFuture,
+    static func request(_ url: URL, limit: Int, accept: String, deadline: Date = .distantFuture,
                                 missingIsEmpty: Bool = false) async throws -> Data {
         try await fetch(url, limit: limit, accept: accept, deadline: deadline, missingIsEmpty: missingIsEmpty).0
     }
@@ -1022,6 +1074,7 @@ enum ReferencePaperLookup {
         defer { session.invalidateAndCancel() }
         let lease = try NetworkAccess.gate.watch(session); defer { NetworkAccess.gate.release(lease) }
         var request = URLRequest(url: url); request.setValue(accept, forHTTPHeaderField: "Accept"); request.setValue("remile/\(RemileRelease.current) Reference", forHTTPHeaderField: "User-Agent")
+        SurfSearch.trace("request=metadata host=\(url.host ?? "-")")
         let (stream, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         if ProcessInfo.processInfo.environment["REMILE_SURF_DIAGNOSTICS"] == "1" {

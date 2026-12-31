@@ -97,7 +97,7 @@ struct LibraryManager: View {
                             SymbolLabel("Index Status", systemImage: "exclamationmark.circle")
                         }
                         .buttonStyle(RemileActionStyle(emphasis: .quiet))
-                        .remileHelp("See files that could not be indexed and pages without searchable text")
+                        .remileHelp("See files that could not be indexed and pages that may need OCR")
                     }
                 }
             }
@@ -223,8 +223,8 @@ struct LibraryManager: View {
     private func ocrConfirmation(_ scope: OCRScope) -> some View {
         VStack(alignment: .leading, spacing: RemileControl.rowSpacing) {
             Text("Save searchable text?").font(RemileType.section)
-            Text(scope.folder.map { "Adds searchable text to PDF files in “\($0.name)” and saves those files." }
-                 ?? "Adds searchable text to PDF files in this library and saves those files.")
+            Text(scope.folder.map { "Adds searchable text to image-only pages in “\($0.name)” and saves those PDFs. Pages with printed margins are indexed only." }
+                 ?? "Adds searchable text to image-only pages in this library and saves those PDFs. Pages with printed margins are indexed only.")
                 .font(RemileType.caption).foregroundStyle(theme.secondaryInk).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
@@ -298,7 +298,7 @@ private struct LibraryIndexStatus: View {
     private var coverageSummary: String {
         var parts: [String] = []
         let pages = model.summary.needsOCR, failed = model.summary.failed
-        if pages > 0 { parts.append("\(pages.formatted()) \(pages == 1 ? "page" : "pages") without text") }
+        if pages > 0 { parts.append("\(pages.formatted()) \(pages == 1 ? "page" : "pages") may need OCR") }
         if failed > 0 { parts.append("\(failed.formatted()) \(failed == 1 ? "file" : "files") not indexed") }
         return parts.joined(separator: " · ")
     }

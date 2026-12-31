@@ -14,7 +14,11 @@ enum SourceDigest {
 
     private static let digits = Array("0123456789abcdef".utf8)
     static func sha256(_ source: String) -> String {
-        hex(SHA256.hash(data: Data(source.utf8)))
+        sha256(Data(source.utf8))
+    }
+
+    static func sha256(_ data: Data) -> String {
+        hex(SHA256.hash(data: data))
     }
 
     static func cancellableSHA256(_ data: Data) throws -> SHA256.Digest {

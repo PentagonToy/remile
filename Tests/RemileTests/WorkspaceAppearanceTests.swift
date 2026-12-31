@@ -439,7 +439,7 @@ final class WorkspaceAppearanceTests: XCTestCase {
                        "Paper3/Manuscript.tex", "Downloads/Workshop.pdf", "Notes/Meeting minutes.md",
                        "Reading/References.pdf", "Paper3/Appendix.tex", "Reading/Reading list.md"]
             .map { URL(fileURLWithPath: "/Documents").appendingPathComponent($0) }
-        let dashboard = HomeDashboard(model: home, open: { _ in }, copyLocalID: { _, _ in }, clearHistory: {}, startTour: {})
+        let dashboard = HomeDashboard(model: home, open: { _ in }, copyLocalID: { _, _ in }, clearHistory: {})
         let texRoot = root.appendingPathComponent("LaTeX")
         try FileManager.default.createDirectory(at: texRoot, withIntermediateDirectories: false)
         try "\\documentclass{article}\n\\begin{document}A quiet page.\\end{document}"
@@ -469,6 +469,55 @@ final class WorkspaceAppearanceTests: XCTestCase {
                 }
             }
         }
+    }
+
+    @MainActor func testHomeWithoutArtworkAndWithLongNames() throws {
+        guard ProcessInfo.processInfo.environment["REMILE_SETTINGS_CAPTURES"] != nil else {
+            throw XCTSkip("Set REMILE_SETTINGS_CAPTURES to capture Home.")
+        }
+        let suite = UUID().uuidString
+        let store = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        let home = RemileWindows().makeHome(recordRecent: false)
+        let dashboard = HomeDashboard(model: home, open: { _ in }, copyLocalID: { _, _ in }, clearHistory: {})
+            .defaultAppStorage(store)
+        for theme in WorkspaceVisualTheme.allCases {
+            for empty in [true, false] {
+                store.set(!empty, forKey: "editor.sidebarArtwork")
+                home.recent = empty ? [] : [URL(fileURLWithPath: "/Documents/Research/Convergence of a numerical method for turbulent flows — revised manuscript.tex")]
+                let name = (empty ? "empty-" : "long-") + theme.rawValue.lowercased()
+                try capture(dashboard, theme: theme, dark: theme == .retro, name: name,
+                            size: CGSize(width: 640, height: 640))
+            }
+        }
+    }
+
+    @MainActor func testLaTeXTitleStaysInWindowMenu() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try "Hello".write(to: root.appendingPathComponent("main.tex"), atomically: true, encoding: .utf8)
+        let home = RemileWindows().makeHome(recordRecent: false)
+        home.texProject = try TeXProject(root, historyEnabled: false)
+        home.resumeEditor()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+                              styleMask: [.titled], backing: .buffered, defer: true)
+        window.title = "My paper"
+        let host = NSHostingView(rootView: WindowCloseGuard(reader: home.reader, home: home))
+        window.contentView = host
+        defer {
+            RemileWindows.shared.remove(window)
+            window.contentView = nil
+        }
+        host.layoutSubtreeIfNeeded()
+        for _ in 0..<20 where window.titleVisibility != .hidden { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(window.titleVisibility, .hidden)
+        XCTAssertEqual(window.title, "My paper")
+        home.takeTour()
+        host.rootView = WindowCloseGuard(reader: home.reader, home: home)
+        host.layoutSubtreeIfNeeded()
+        for _ in 0..<20 where window.titleVisibility != .visible { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(window.titleVisibility, .visible)
     }
 
     @MainActor func testCompileControlKeepsItsSizeAcrossThemesAndStates() throws {
@@ -544,6 +593,25 @@ final class WorkspaceAppearanceTests: XCTestCase {
                 XCTAssertTrue(window.childWindows?.isEmpty != false)
             }
         }
+    }
+
+    @MainActor func testTourRestartsOnlyInTheChosenWindow() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = OverleafLibrary(directory: root.appendingPathComponent("Overleaf"))
+        let index = LibraryIndex(location: root.appendingPathComponent("search.sqlite"))
+        let first = HomeModel(index: index, overleaf: library)
+        let second = HomeModel(index: index, overleaf: library)
+        first.showWorkspace(.search)
+        second.showWorkspace(.search)
+        first.tour.step = 2
+        first.takeTour()
+        XCTAssertEqual(first.page, .home)
+        XCTAssertEqual(first.tour.step, 0)
+        XCTAssertTrue(first.tour.replay)
+        XCTAssertEqual(second.page, .search)
+        XCTAssertFalse(second.tour.replay)
     }
 
     @MainActor func testTourOutlineFitsAtBothWindowEdges() throws {

@@ -2,11 +2,11 @@ import Darwin
 import Foundation
 
 enum SurfBrowserDownloads {
-    static func pdfs(in directory: URL) throws -> [URL] {
+    static func pdfs(in directory: URL, excluding known: Set<URL> = []) throws -> [URL] {
         try FileManager.default.contentsOfDirectory(
-            at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles]
+            at: directory, includingPropertiesForKeys: [], options: [.skipsHiddenFiles]
         ).filter { url in
-            guard url.pathExtension.lowercased() == "pdf",
+            guard url.pathExtension.lowercased() == "pdf", !known.contains(url),
                   let attributes = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) else { return false }
             return attributes.isRegularFile == true && attributes.isSymbolicLink != true
         }
@@ -28,7 +28,7 @@ enum SurfBrowserDownloads {
               tail[eof.upperBound...].allSatisfy({ [0, 9, 10, 12, 13, 32].contains($0) }) else { return nil }
 
         try handle.seek(toOffset: 0)
-        let data = try handle.read(upToCount: ReferencePaperLookup.pdfLimit + 1) ?? Data()
+        let data = try handle.read(upToCount: Int(original.st_size)) ?? Data()
         var after = stat()
         guard fstat(descriptor, &after) == 0, after.st_size == original.st_size,
               after.st_mtimespec.tv_sec == original.st_mtimespec.tv_sec,

@@ -14,6 +14,8 @@ Text controls the font, size and colour. Paragraph holds alignment, line spacing
 
 Insert a line, rectangle, image, table or LaTeX equation. Double-click a rectangle or table cell to write inside it. Drag objects into place. Hold Shift to keep a line horizontal or vertical.
 
+In the equation editor, type `\` to see local LaTeX commands. Use Tab or Return to insert the selected command. Escape closes the list.
+
 ## Set the page
 
 Choose **Page** in the inspector to set paper size, orientation, columns, headers, footers, page numbers and rulers.

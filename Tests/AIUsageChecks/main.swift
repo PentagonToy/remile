@@ -32,11 +32,7 @@ Task { @MainActor in
     precondition(!usage.showsGPTMark, "Offline fallback uses the local mark")
 
     usage.online = true
-    let workersStarted = usage.beginWorkersAI()
     precondition(usage.reason == nil && usage.requests == 1)
-    precondition(usage.today.workersAI.requests == 1 && usage.today.workersAI.tokens == nil)
-    usage.finishWorkersAI(started: workersStarted, tokens: AIUsage.Tokens(input: 50, output: 18)!)
-    _ = usage.beginWorkersAI()
 
     try usage.begin()
     usage.identifyChatGPTRequest(model: "terra", name: "GPT-6.1 Terra")
@@ -58,20 +54,24 @@ Task { @MainActor in
     usage.resume()
     precondition(!usage.paused)
 
+    // Older builds stored counters for an extra provider alongside ChatGPT.
+    let usageKey = "assistant.dailyUsage"
+    var saved = try JSONSerialization.jsonObject(with: defaults.data(forKey: usageKey)!) as! [String: Any]
+    saved["workersAI"] = ["requests": 2, "tokens": ["input": 50, "output": 18]]
+    defaults.set(try JSONSerialization.data(withJSONObject: saved), forKey: usageKey)
     let restored = AIUsage(defaults: defaults, monitoring: false, now: { now })
     precondition(restored.today.chatGPTModels["luna"]?.counts.requests == 1)
     precondition(restored.today.chatGPTModels["luna"]?.counts.tokens == nil)
     precondition(restored.today.chatGPTUnattributed.requests == 1)
     precondition(restored.today.chatGPT.tokens == AIUsage.Tokens(input: 30, output: 10))
-    precondition(restored.today.total.requests == 5 && restored.today.total.tokens == AIUsage.Tokens(input: 80, output: 28))
+    precondition(restored.requests == 3 && restored.reason == "Daily app limit reached")
 
     defaults.set(5, forKey: "chatgpt.dailyLimit")
     try restored.begin()
     restored.identifyChatGPTRequest(model: "terra", name: "GPT-6.1 Terra")
     now = Calendar.current.date(byAdding: .day, value: 1, to: now)!
     restored.finish(tokens: AIUsage.Tokens(input: 170, output: 92))
-    restored.finishWorkersAI(started: workersStarted, tokens: AIUsage.Tokens(input: 170, output: 92)!)
-    precondition(restored.today.total.requests == 0 && restored.today.total.tokens == nil)
+    precondition(restored.requests == 0 && restored.today.chatGPT.tokens == nil)
     precondition(restored.reason == nil)
 
     ChatGPTConnection.shared.connected = false
@@ -84,7 +84,7 @@ Task { @MainActor in
     let custom = AIUsage(defaults: defaults, monitoring: false)
     precondition(custom.limit == 25)
     defaults.removePersistentDomain(forName: name)
-    print("Passed AI usage policy, provider totals, migration and rollover checks")
+    print("Passed AI usage policy, model totals, migration and rollover checks")
     exit(0)
 }
 RunLoop.main.run()

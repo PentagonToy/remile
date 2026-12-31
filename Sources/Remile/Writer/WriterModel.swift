@@ -362,11 +362,10 @@ import CryptoKit
                 try data.write(to: output, options: .atomic)
             }
             foreignDocument = nextForeign
-            url = output; sourceFingerprint = digest(data); dirty = false; revision = UUID(); didVisit?(output); return true
+            url = output; sourceFingerprint = SourceDigest.sha256(data); dirty = false; revision = UUID(); didVisit?(output); return true
         }
         catch { self.error = error.localizedDescription; return false }
     }
-    private func digest(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
     nonisolated static func digestFile(_ source: URL) throws -> String {
         let values = try source.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
         guard values.isRegularFile == true, (values.fileSize ?? Int.max) <= 32_000_000 else { throw ReferenceFailure("Use a DOCX smaller than 32 MB.") }

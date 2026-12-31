@@ -2,11 +2,17 @@ import Foundation
 
 @MainActor enum OverleafReviewService {
     typealias Request = @MainActor (String, UUID, Bool) async throws -> Data
-    static func read(_ connection: OverleafConnection, paths: [String], main: String? = nil, request: @escaping Request = { path, profile, document in
+    static func read(_ connection: OverleafConnection, paths: [String], main: String? = nil,
+                     sources: [String: String] = [:], request: @escaping Request = { path, profile, document in
         try await OverleafWebClient.request(path, profile: profile, document: document)
     }) async throws -> OverleafReviewSnapshot {
         try await withThrowingTaskGroup(of: OverleafReviewSnapshot.self) { group in
-            group.addTask { try await fetch(connection, paths: paths, main: main, request: request) }
+            group.addTask {
+                var result = try await fetch(connection, paths: paths, main: main, request: request)
+                result.orderForReading(sources: sources)
+                try Task.checkCancellation()
+                return result
+            }
             group.addTask {
                 try await Task.sleep(for: .seconds(90))
                 throw OverleafGit.Failure("Review took too long to load. Try again.")

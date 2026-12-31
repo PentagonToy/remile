@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 enum WorkspaceDestination: String, CaseIterable, Identifiable {
-    case home, search, reference, overleaf, extensions, editor, libraryDocument
+    case home, search, surf, reference, overleaf, shelter, extensions, editor, libraryDocument
 
     var id: String { rawValue }
 
@@ -10,8 +10,10 @@ enum WorkspaceDestination: String, CaseIterable, Identifiable {
         return switch self {
         case .home: "Home"
         case .search: "Search Library"
+        case .surf: "Surf"
         case .reference: "Reference Workspace"
         case .overleaf: "Overleaf"
+        case .shelter: "Shelter"
         case .extensions: "Extensions"
         case .editor: "Resume Editor"
         case .libraryDocument: "Resume Library Document"
@@ -24,8 +26,10 @@ enum WorkspaceDestination: String, CaseIterable, Identifiable {
         return switch self {
         case .home: WorkspaceShortcut(key: "h", flags: shifted)
         case .search: WorkspaceShortcut(key: "f", flags: shifted)
+        case .surf: WorkspaceShortcut(key: "s", flags: alternate)
         case .reference: WorkspaceShortcut(key: "r", flags: alternate)
         case .overleaf: WorkspaceShortcut(key: "o", flags: alternate)
+        case .shelter: WorkspaceShortcut(key: "l", flags: alternate)
         case .extensions: WorkspaceShortcut(key: "x", flags: alternate)
         case .editor: WorkspaceShortcut(key: "e", flags: alternate)
         case .libraryDocument: WorkspaceShortcut(key: "p", flags: alternate)
@@ -97,6 +101,15 @@ struct WorkspaceShortcuts {
         guard let stored = try? JSONDecoder().decode([String: WorkspaceShortcut].self, from: Data(encoded.utf8)),
               stored.allSatisfy({ WorkspaceDestination(rawValue: $0.key) != nil && $0.value.isValid && !$0.value.isReserved }) else { return nil }
         overrides = stored
+        // Earlier versions let users assign either new shortcut to another workspace.
+        for destination in [WorkspaceDestination.surf, .shelter] where stored[destination.rawValue] == nil {
+            let key = destination.defaultShortcut.key
+            if conflict(for: self[destination], excluding: destination) != nil {
+                let alternatives = [WorkspaceShortcut(key: key, flags: [.control, .option, .command])]
+                    + WorkspaceDestination.allCases.map(\.defaultShortcut)
+                overrides[destination.rawValue] = alternatives.first { conflict(for: $0, excluding: destination) == nil }
+            }
+        }
         let effective = WorkspaceDestination.allCases.map { self[$0] }
         guard Set(effective).count == effective.count else { return nil }
     }

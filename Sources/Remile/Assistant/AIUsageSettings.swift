@@ -7,22 +7,22 @@ struct AIUsageSettings: View {
 
     var body: some View {
         let today = usage.today
-        PreferenceSection("Usage") {
+        PreferenceSection("ChatGPT usage") {
             HStack(spacing: RemileControl.spacing / 2) {
                 Text("Today on this Mac").font(RemileType.caption).foregroundStyle(theme.secondaryInk)
-                PreferenceHelp("About AI usage", text: "Totals cover requests from remile today. Token counts use the values reported by each provider. Use the account links for plan limits and Cloudflare Neuron usage.")
+                PreferenceHelp("About ChatGPT usage", text: "Only remile requests on this Mac count towards the daily limit. Token counts appear when ChatGPT reports them.")
             }
-            summary(today.total)
+            summary(today.chatGPT)
+            if !today.chatGPTModels.isEmpty {
+                DisclosureGroup("Usage by model") {
+                    breakdown(today).padding(.top, RemileControl.spacing)
+                }
+            }
             WorkspaceRule(subdued: true)
-            breakdown(today)
-            WorkspaceRule(subdued: true)
-            RemileSettingsStepper(title: "Daily ChatGPT request limit", value: $dailyLimit, range: 5...200,
+            RemileSettingsStepper(title: "Daily request limit", value: $dailyLimit, range: 5...200,
                                   formatted: dailyLimit.formatted(), step: 5)
             if usage.paused { Button("Resume ChatGPT requests") { usage.resume() } }
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: RemileControl.spacing) { accountLinks }
-                VStack(alignment: .leading, spacing: RemileControl.spacing) { accountLinks }
-            }
+            ExternalLink("ChatGPT usage & limits", destination: URL(string: "https://chatgpt.com/settings/usage")!)
         }
         .onAppear { usage.refreshDay() }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in usage.refreshDay() }
@@ -55,36 +55,26 @@ struct AIUsageSettings: View {
         }
         return Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 7) {
             GridRow {
-                Text("Provider / model").frame(maxWidth: .infinity, alignment: .leading)
+                Text("Model").frame(maxWidth: .infinity, alignment: .leading)
                 Text("Requests")
                 Text("Input")
                 Text("Output")
             }
             .foregroundStyle(theme.secondaryInk)
 
-            row("ChatGPT", counts: today.chatGPT, subtotal: true)
             ForEach(models, id: \.key) { _, model in
                 row(model.name, counts: model.counts)
             }
             if today.chatGPTUnattributed.requests > 0 {
                 row("Unknown model", counts: today.chatGPTUnattributed)
             }
-            WorkspaceRule(subdued: true).gridCellUnsizedAxes(.horizontal)
-            row("Cloudflare Workers AI", counts: today.workersAI, subtotal: true, model: GemmaRepair.modelName)
         }
         .font(RemileType.caption)
     }
 
-    private func row(_ title: String, counts: AIUsage.Counts, subtotal: Bool = false, model: String? = nil) -> some View {
+    private func row(_ title: String, counts: AIUsage.Counts) -> some View {
         GridRow(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                if let model {
-                    Text(model).fontWeight(.regular).foregroundStyle(theme.secondaryInk)
-                }
-            }
-            .padding(.leading, subtotal ? 0 : RemileControl.spacing)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            Text(title).frame(maxWidth: .infinity, alignment: .leading)
             Text(formatted(counts.requests)).gridColumnAlignment(.trailing)
                 .accessibilityLabel("Requests").accessibilityValue(counts.requests.formatted())
             Text(formatted(counts.tokens?.input)).gridColumnAlignment(.trailing)
@@ -92,14 +82,8 @@ struct AIUsageSettings: View {
             Text(formatted(counts.tokens?.output)).gridColumnAlignment(.trailing)
                 .accessibilityLabel("Output tokens").accessibilityValue(counts.tokens?.output.formatted() ?? "Unavailable")
         }
-        .fontWeight(subtotal ? .semibold : .regular)
         .monospacedDigit()
         .accessibilityElement(children: .combine)
-    }
-
-    @ViewBuilder private var accountLinks: some View {
-        ExternalLink("ChatGPT usage & limits", destination: URL(string: "https://chatgpt.com/settings/usage")!)
-        ExternalLink("Cloudflare dashboard", destination: URL(string: "https://dash.cloudflare.com/?to=/:account/ai/workers-ai")!)
     }
 
     private func formatted(_ value: Int?) -> String { value?.formatted() ?? "—" }

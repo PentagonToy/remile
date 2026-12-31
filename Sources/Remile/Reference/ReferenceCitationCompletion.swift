@@ -1,5 +1,4 @@
 import Foundation
-import CryptoKit
 
 /// Project-local preferences stay outside the manuscript and travel through neither Git nor Live.
 enum ReferenceCitationPreferences {
@@ -10,7 +9,7 @@ enum ReferenceCitationPreferences {
         var selectedLibraries: Set<UUID> { Set(libraries ?? library.map { [$0] } ?? []) }
     }
     static func includes(_ record: ReferenceRecord, libraries: Set<UUID>) -> Bool { libraries.contains(record.library) || record.collectionID.map(libraries.contains) == true }
-    static func key(_ context: String) -> String { "reference.citation." + SHA256.hash(data: Data(context.utf8)).map { String(format: "%02x", $0) }.joined() }
+    static func key(_ context: String) -> String { "reference.citation." + SourceDigest.sha256(context) }
     static func read(_ context: String, store: UserDefaults = .standard) -> Choice {
         guard let data = store.data(forKey: key(context)), let choice = try? JSONDecoder().decode(Choice.self, from: data) else { return Choice() }
         return choice

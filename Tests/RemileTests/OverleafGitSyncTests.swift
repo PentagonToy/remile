@@ -1214,6 +1214,60 @@ final class OverleafGitSyncTests: XCTestCase {
         let connection = OverleafConnection(id: UUID(), projectID: String(repeating: "a", count: 24), name: "Fixture", account: "Test", branch: "main")
         try work(local, other, remote, connection)
     }
+    func testConflictChoicesPreserveBothIndependentEdits() throws {
+        try resolveConflictChoices(publish: false)
+        try resolveConflictChoices(publish: true)
+    }
+
+    private func resolveConflictChoices(publish: Bool) throws {
+        try fixture { local, other, remote, project in
+            let shared = (1...24).map { "Line \($0)\n" }
+            func manuscript(_ edits: [Int: String]) -> Data {
+                var lines = shared
+                for (n, text) in edits { lines[n] = text + "\n" }
+                return Data(lines.joined().utf8)
+            }
+            let file = local.appendingPathComponent("main.tex")
+            try manuscript([:]).write(to: file)
+            _ = try git(["commit", "-am", "Common manuscript"], local)
+            _ = try git(["push", "origin", "main"], local)
+            _ = try git(["pull", "--ff-only"], other)
+            let ours = manuscript([0: "Local title", 6: "Local A", 15: "Local B"])
+            try ours.write(to: file)
+            let theirs = manuscript([6: "Remote A", 15: "Remote B", 23: "Remote end"])
+            try theirs.write(to: other.appendingPathComponent("main.tex"))
+            _ = try git(["commit", "-am", "Remote edits"], other)
+            _ = try git(["push", "origin", "main"], other)
+            let review = try OverleafGit.prepare(project, root: local, reviewRoot: local.deletingLastPathComponent().appendingPathComponent("Reviews"), transport: remote.path)
+            let plan = try XCTUnwrap(review.changes.first?.conflictPlan)
+            XCTAssertEqual(plan.hunks.count, 2)
+            XCTAssertThrowsError(try OverleafGit.finish(review, choices: [:], hunks: ["main.tex": [0: .local]], publish: false))
+            XCTAssertEqual(try Data(contentsOf: file), ours)
+            let picks: OverleafGit.HunkChoices = ["main.tex": [0: .local, 1: .overleaf]]
+            XCTAssertThrowsError(try OverleafGit.finish(review, choices: ["main.tex": true], hunks: picks, publish: publish))
+            try OverleafGit.finish(review, choices: [:], hunks: picks, publish: publish)
+            let expected = manuscript([0: "Local title", 6: "Local A", 15: "Remote B", 23: "Remote end"])
+            XCTAssertEqual(try Data(contentsOf: file), expected)
+            XCTAssertEqual(try OverleafGit.run(["show", "main:main.tex"], at: remote).data, publish ? expected : theirs)
+        }
+    }
+
+    func testConflictMarkersMustBeUnambiguous() throws {
+        let merged = "α\r\n<<<<<<< HEAD\r\nB\r\n=======\r\n>>>>>>> abc\r\nZ\r\n"
+        func plan(_ local: String, head: String = "abc") -> OverleafConflictPlan? {
+            OverleafConflictPlan(merged: merged, local: local, remote: "α\r\nZ\r\n", head: head)
+        }
+        let text = "α\r\nB\r\nZ\r\n"
+        let valid = try XCTUnwrap(plan(text))
+        XCTAssertEqual(valid.resolved([0: .local]), text)
+        XCTAssertEqual(valid.resolved([0: .overleaf]), "α\r\nZ\r\n")
+        XCTAssertNil(valid.resolved([2: .local]))
+        XCTAssertNil(plan(text, head: "other"))
+        XCTAssertNil(plan("=======\n" + text))
+        let last = "α\n<<<<<<< HEAD\nB\n=======\n>>>>>>> abc\n"
+        XCTAssertNil(OverleafConflictPlan(merged: last, local: "α\nB", remote: "α\n", head: "abc"))
+    }
+
     func testFreeSpaceRequiresAnExactRemoteCopyAndProtectsPendingWork() throws {
         try fixture { local, other, remote, project in
             let recovery = local.deletingLastPathComponent().appendingPathComponent("Recovery")

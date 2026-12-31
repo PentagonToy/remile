@@ -32,7 +32,7 @@ import Foundation
             }
             let (paths, sources) = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
             let snapshot = try await OverleafReviewService.read(
-                connection, paths: paths, main: project?.main)
+                connection, paths: paths, main: project?.main, sources: sources ?? buffers)
             library.comments[connection.id] = snapshot.archive
             project?.overleafReview = snapshot
             if let bundle, let sources {

@@ -4,7 +4,7 @@ import SwiftUI
 
 enum OverleafLiveSyncPreference {
     static let key = "extensions.overleaf.experimentalSync"
-    static let notice = "Live sync uses an unofficial Overleaf connection. You’re responsible for its use, and Overleaf may restrict your account."
+    static let notice = "Live sync shares edits and your cursor position through an unofficial Overleaf connection. You’re responsible for its use, and Overleaf may restrict your account."
     static var enabled: Bool { UserDefaults.standard.bool(forKey: key) }
 
     static func activationBinding(_ enabled: Binding<Bool>, confirm: @escaping () -> Void) -> Binding<Bool> {
@@ -56,7 +56,12 @@ enum OverleafLiveSyncPreference {
     private var connection: OverleafConnection?
     private var ticker: Task<Void, Never>?
     private var scheduledWake: Date?
-    private var visible = true
+    private var visible = true {
+        didSet {
+            cloudSync?.presenceVisible = visible
+            if visible, !oldValue, let cloudSync { Task { await cloudSync.publishCursor() } }
+        }
+    }
     @Published private(set) var loadingLocalCopy = true
     private var initialPreviewPending = false
     private var departure: Task<Void, Never>?

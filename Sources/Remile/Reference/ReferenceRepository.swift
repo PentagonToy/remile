@@ -58,7 +58,7 @@ struct ReferenceRepository: Sendable {
     func records() throws -> [ReferenceRecord] { try readCatalogue().records }
     func libraries() throws -> [ReferenceLibrary] { try readCatalogue().libraries ?? [.primary] }
     /// Explicit imports store a normal managed attachment. Nothing is fetched by catalogue reads.
-    @discardableResult func importRemarkable(_ item: RemarkableCloudItem, file: URL, fields: [String: String]) throws
+    @discardableResult func importRemarkable(_ item: RemarkableCloudItem, file: URL, fields: [String: String], ink: RemarkableInk? = nil) throws
         -> UUID
     {
         guard UUID(uuidString: item.id) != nil, item.title.count <= 500, item.revision.count <= 128 else {
@@ -72,7 +72,7 @@ struct ReferenceRepository: Sendable {
         guard let pdf = PDFDocument(data: data), !pdf.isLocked, pdf.pageCount > 0 else {
             throw ReferenceFailure("The received PDF could not be opened.")
         }
-        let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let hash = SourceDigest.sha256(data)
         var created: URL?
         do {
             return try catalogueTransaction { catalogue in
@@ -151,7 +151,8 @@ struct ReferenceRepository: Sendable {
                     id: item.id, revision: item.revision, title: item.title, fileType: item.fileType ?? "unknown",
                     attachmentID: attachment.id, generatedKey: record.remarkable?.generatedKey ?? (index == nil ? record.key : nil), sha256: hash,
                     created: record.remarkable?.created ?? item.createdDate,
-                    sourceModified: item.modifiedDate ?? record.remarkable?.sourceModified)
+                    sourceModified: item.modifiedDate ?? record.remarkable?.sourceModified,
+                    ink: ink?.compared(to: record.remarkable))
                 if let index {
                     if record != catalogue.records[index] {
                         record.revision = UUID(); record.modified = Date(); catalogue.records[index] = record
@@ -472,7 +473,7 @@ struct ReferenceRepository: Sendable {
             let url = attachmentURL(file)
             guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 200_000_000 else { throw ReferenceFailure("This PDF is too large to update.") }
             let data = try Data(contentsOf: url, options: .mappedIfSafe)
-            let sha = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            let sha = SourceDigest.sha256(data)
             guard file.sha256 != sha else { return }
             for index in records.indices {
                 var changed = false
@@ -796,7 +797,7 @@ struct ReferenceRepository: Sendable {
                 record.libraryID = destination.parentID ?? destination.id; record.collectionID = destination.parentID == nil ? nil : destination.id
                 if let bytes = pdf {
                     guard bytes.count <= ReferencePaperLookup.pdfLimit, let document = PDFDocument(data: bytes), !document.isLocked, document.pageCount > 0 else { throw ReferenceFailure("Choose a readable PDF smaller than 50 MB.") }
-                    let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+                    let hash = SourceDigest.sha256(bytes)
                     if target != nil, let existing = record.attachments.first(where: { $0.sha256 == hash }), (try? Data(contentsOf: attachmentURL(existing), options: .mappedIfSafe)) == bytes { return record }
                     var attachment = ReferenceAttachment(name: String(record.displayTitle.prefix(100)) + ".pdf", sha256: hash, bytes: bytes.count)
                     if let shared = (records.flatMap(\.attachments) + (garbage ?? [])).first(where: { $0.sha256 == hash && !StoragePaths.isPlaceholder(attachmentURL($0)) && (try? Data(contentsOf: attachmentURL($0), options: .mappedIfSafe)) == bytes }) { attachment = shared }

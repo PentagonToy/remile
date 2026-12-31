@@ -223,7 +223,7 @@ import UniformTypeIdentifiers
     }
     func addLibrary(_ name: String, parentID: UUID? = nil, failure: @escaping () -> Void = {}, completion: @escaping () -> Void = {}) { perform(completion: { if let last = self.activeLibraries.last { self.selectLibrary(last.id) }; completion() }, failure: failure) { _ = try $0.addLibrary(name, parentID: parentID); return nil } }
     func importRemarkable(
-        _ item: RemarkableCloudItem, file: URL, fields: [String: String], recogniseAfterImport: Bool = true, completion: @escaping (Bool) -> Void
+        _ item: RemarkableCloudItem, file: URL, fields: [String: String], ink: RemarkableInk? = nil, recogniseAfterImport: Bool = true, completion: @escaping (Bool) -> Void
     ) {
         do { try RemarkableExtensionAccess.requireEnabled() } catch {
             self.error = error.localizedDescription; completion(false); return
@@ -242,7 +242,7 @@ import UniformTypeIdentifiers
                 self.recognise([record])
             }, failure: { completion(false) }, selectResult: false
         ) { repository in
-            _ = try repository.importRemarkable(item, file: file, fields: fields)
+            _ = try repository.importRemarkable(item, file: file, fields: fields, ink: ink)
             return nil
         }
     }

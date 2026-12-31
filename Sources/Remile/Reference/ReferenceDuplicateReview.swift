@@ -64,7 +64,7 @@ struct ReferenceDuplicateReview: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(20).scrollContentGutter()
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(RemileDialogSize.margin).scrollContentGutter()
             }
             RemileActionBar {
                 VStack(alignment: .leading, spacing: 4) {

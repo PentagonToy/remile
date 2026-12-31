@@ -263,7 +263,7 @@ struct LibrarySearchView: View {
                     }
                     .buttonStyle(RemileToolStyle()).accessibilityLabel(coverageTitle)
                     .foregroundStyle(model.summary.failed > 0 ? RemileStyle.warning : RemileStyle.secondaryInk)
-                    .remileHelp("\(coverageTitle) · \(model.summary.needsOCR) pages without indexed text · \(model.summary.failed) documents failed")
+                    .remileHelp("\(coverageTitle) · \(model.summary.needsOCR) pages may need OCR · \(model.summary.failed) documents failed")
                 }
                 Button { citationState.settingsPresented = true } label: {
                     SymbolIcon(systemName: "gearshape")

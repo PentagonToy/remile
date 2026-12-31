@@ -8,6 +8,8 @@ Stay close to the source, with the finished page beside it.
 2. Choose the main document if asked.
 3. The first compile starts automatically with your local TeX installation. Choose Compile or press `⌘Return` after later edits.
 
+LaTeX and Overleaf reuse the last successful local preview when the project is unchanged. After a text edit, remile reuses build files where possible. Choose **Recompile from scratch** after changing external inputs or installed packages. Submission checks always start fresh.
+
 Save chooses a folder for a new draft. An unchanged draft closes quietly. Edited drafts ask whether to save, discard or stay. Working copies remain in remile’s private draft folder until saved or discarded.
 
 A source ZIP opens into a new project folder. The ZIP stays unchanged. Source remains editable if compilation fails.
@@ -21,6 +23,8 @@ When you close the project or switch away from remile, it saves the active sourc
 Groups, the main document and your choice of Reference libraries and bibliography follow the project. Equation templates are shared across projects. Each Mac keeps its own expanded groups and TeX installation. Avoid changing the same setting on two Macs at once.
 
 ## Find your way
+
+After a jump, press `⌘[` to return to your previous source position or `⌘]` to go forwards. These shortcuts work within a file and across files in LaTeX and Overleaf.
 
 Drop files or folders into **Files** or onto a project folder. Folder imports keep their nested structure. Compiling refreshes the list after changes made outside the app. To list or move files from a terminal, use the [CLI](../cli.md#open-editor).
 
@@ -38,7 +42,9 @@ Select a file in **Files** or **Groups** to switch source. Edits stay in the pro
 
 Source line numbers are on by default. Change **Settings → LaTeX → Line numbers** to hide them. Source text defaults to 14 pt, and a saved size stays in place. Both settings apply to Overleaf sources.
 
-Double-click in the PDF to return to the corresponding source. Word context refines the target when it matches clearly. Ambiguous text and figures keep the SyncTeX location. Selecting text alone does not move the source. Type `\cite{` to search your bibliography and Reference while writing. [Find and add citations →](../reference.md#cite-while-writing)
+Double-click in the PDF to return to the corresponding source. Word context refines the target when it matches clearly. Ambiguous text and figures keep the SyncTeX location. Selecting text alone does not move the source.
+
+Type `\cite{` to search as you write, or press **⇧⌘R** to open Reference. When your search has one match, press **Return** to insert the citation. Press **Escape** to close the panel. [Find and add citations →](../reference.md#cite-while-writing)
 
 Type `\input{`, `\include{` or `\includegraphics{` to see matching project files. Keep typing to narrow the list by filename or folder path. `\ref{…}` and `\eqref{…}` suggest labels from the project. Completing a supported `\begin{…}` inserts its matching end and places the cursor inside. These suggestions use local project data without a network request.
 
@@ -52,13 +58,21 @@ Press `⌘F` to open Find below the source. `⌥⌘F` also opens the replacement
 
 Wrapped source lines follow their existing indentation without changing the file. [Inline writing suggestions](../assistant.md#inline-suggestions) appear at the caret.
 
-Place the caret next to a bracket to see its partner. A red outline marks a bracket whose partner is missing within the inspected source. Type a backslash and a letter for local command suggestions. `⌥Escape` opens completion after a bare backslash. Arrow keys choose an item, Return or Tab accepts it, and Escape dismisses the list. Common maths commands show a symbol or a short example beside the command.
+Place the caret next to a bracket to see its partner. A red outline marks a bracket whose partner is missing within the inspected source.
 
-While the cursor is inside a supported equation, the preview below the source grows for multiple rows and scales to fit long equations. Use **Settings → LaTeX → Live equation preview** to turn it off. With automatic delimiter pairing enabled, type `_` or `^` to insert braces around a subscript or superscript. At the closing brace, press Tab to leave the argument. In a fraction, Tab moves from the numerator to the denominator, then out of the fraction. An incomplete edit dims the last valid preview of the same equation. Use the PDF build to check equations that use custom commands.
+Type `\` to see common commands for prose or maths. Keep typing to narrow the list. If no command starts with your letters, try an abbreviation such as `\frc` for `\frac`. Use the arrow keys to choose, Tab or Return to insert, Escape to dismiss and `⌥Escape` to reopen the list.
+
+**Settings → LaTeX → Live equation preview** shows the equation at the cursor. An incomplete edit dims the last valid preview. Compile to check custom commands.
+
+| Inside an equation | Action |
+| --- | --- |
+| Subscript or superscript | Type `_` or `^` with automatic pairing on. |
+| Fraction | Select the numerator and press `/` with automatic pairing on. Type the denominator, then press Tab to leave. |
+| Matrix or `cases` | Tab and Shift-Tab move between existing cells. Accepting a suggestion or leaving an argument takes priority. |
 
 Automatic pairing also works for ordinary braces, brackets and parentheses inside equations. Type `\left[` to insert `\right]`, or use a sized opener such as `\bigl(` to insert `\bigr)`. The cursor stays inside the pair. Press Tab immediately before an inserted TeX closer to move past it.
 
-In the completion list, use the arrow keys to see the shape of a fraction, root or other supported maths template. Press Tab or Return to insert the command with empty arguments.
+Inside maths, try `@/` for a fraction or `@a` for alpha. The list previews supported templates. Completing a command before existing braces keeps the arguments.
 
 In an `align` environment, the preview highlights the equation row at the cursor. To reuse a formula, select its source and choose **Equation Templates → Save Selection as Template** from the context menu. Choose the template by name from the same menu to insert it.
 
@@ -78,7 +92,7 @@ The last complete PDF stays visible when a build fails. Before the first success
 
 If the compiler cannot find your TeX tools, open **TeX setup → LaTeX settings** and choose the binaries folder under **Typesetting**. For a missing package, **TeX setup** shows package-specific guidance.
 
-Common warnings explain when to act directly in the log. For a build error, click its ChatGPT control to send the relevant source and a compiler excerpt. Review the edit and choose **Apply and compile**, or follow the next step shown when a source edit is unavailable.
+To request a fix, turn on **Settings → AI → Use ChatGPT for LaTeX fixes**. Open the ChatGPT control beside a build error and choose **Suggest Fix** to send the relevant source and compiler diagnostics. Review the suggestion before choosing **Apply and compile**.
 
 <details>
 <summary>Watch ChatGPT correct a misspelled command</summary>
@@ -87,7 +101,14 @@ Common warnings explain when to act directly in the log. For a build error, clic
 
 </details>
 
-Choose **Submission check** from the options segment of **Compile** to build a clean copy with your local TeX engine and the current project files. A supplied `.bbl` is checked without regenerating it. Select a compiler error, unresolved citation or reference, or duplicate label to open its source when a location is available. Use **View log** for the full compiler output.
+Open **Writing tools → Submit → Check…** or **Compile → Submission check**. remile checks the current editor contents with three pdfLaTeX passes, excluding separate bibliography files and cached output. Expand **Source issues** to jump to a problem when its location is known.
+
+If a classic BibTeX bibliography needs embedding, choose **Embed references and recheck**. remile checks a temporary copy and compares its final PDF text with the normal build. **Original issues** still lists the findings from the unchanged source. If the copy needs multiple passes, check that the journal allows them.
+
+| After the copy passes | Result |
+| --- | --- |
+| **Export ZIP…** | Save the verified copy without changing the original. |
+| **Apply to original** | Update the main file in the editor and check the original again. Press **⌘Z** to undo the edit. |
 
 Choose **Anonymous review check** to check a successful build for author metadata, email addresses on the first PDF page, and plain-text LaTeX author names visible on that page.
 
@@ -101,9 +122,14 @@ The terminal and PDF share one button. Open logs, then click the PDF icon to ret
 
 Double-click a flagged term in the source to add it to the shared personal dictionary. Manage terms under **Editor → Personal Dictionary…** in LaTeX settings or in General settings.
 
-In **Writing tools**, choose **Embed references**, then **Review changes**. Check the bibliography block before choosing **Apply to editor**. **Restore references** reconnects the original `.bib` files if they are still present and the embedded block is intact. Edits elsewhere in the source stay in place.
+| Tool | What to expect |
+| --- | --- |
+| **References → Citation check** | Sends cited DOIs to OpenAlex. Review title, first author, year and retraction flags. Missing results stay unverified. Click a file and line to open the bibliography entry or an in-text citation. Expand **Matching references** to see verified matches. |
+| **References → Unused references** | Review removals and spacing in active `.bib` files. Extra blank lines between entries become one, even when all entries are cited. Comments and paragraphs inside entries stay intact. |
+| **Write → Unused acronyms** | Review unused definitions by file and line. |
+| **Embed references** / **Restore references** | Preview the bibliography before embedding it. Restore requires the original files and an intact embedded block. |
 
-Choose **Unused references** or **Unused acronyms**, then **Review changes**. The build identifies unused entries and lists their files and line numbers. Choose **Apply changes** to remove the listed entries. **Cancel** leaves the source intact. Press **⌘Z** to undo the cleanup.
+Apply the reviewed cleanup or go back without editing. **⌘Z** restores all affected files together.
 
 <details>
 <summary>Watch how to embed a BibTeX bibliography</summary>

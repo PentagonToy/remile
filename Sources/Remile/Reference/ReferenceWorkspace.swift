@@ -365,7 +365,7 @@ struct ReferenceWorkspace: View {
                     Text(error).font(RemileType.caption).foregroundStyle(RemileStyle.warning).textSelection(.enabled)
                     Spacer()
                     Button { model.error = nil } label: { SymbolIcon(systemName: "xmark") }
-                        .buttonStyle(RemileCompactToolStyle())
+                        .buttonStyle(RemileToolStyle())
                         .accessibilityLabel("Dismiss message").remileHelp("Dismiss message")
                 }.padding(10).background(theme.toolbar)
             }
@@ -476,7 +476,7 @@ struct ReferenceWorkspace: View {
             Text(notice.message).font(RemileType.callout)
                 .fixedSize(horizontal: false, vertical: true)
             Button { model.importNotice = nil } label: { SymbolIcon(systemName: "xmark") }
-                .buttonStyle(RemileCompactToolStyle())
+                .buttonStyle(RemileToolStyle())
                 .accessibilityLabel("Dismiss import message").remileHelp("Dismiss import message")
         }
         .padding(.leading, 14)

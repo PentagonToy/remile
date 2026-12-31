@@ -1,8 +1,148 @@
-import Foundation
+import AppKit
 import XCTest
 @testable import Remile
 
 final class OverleafCloudSyncTests: XCTestCase {
+    func testCursorOffsetsRespectUTF16AndLineBoundaries() throws {
+        let text = "a\r\n🧭b\n"
+        XCTAssertEqual(OverleafPosition.offset(row: 1, column: 2, in: text), 5)
+        XCTAssertEqual(OverleafPosition.offset(row: 2, column: 0, in: text), 7)
+        XCTAssertNil(OverleafPosition.offset(row: 1, column: 1, in: text))
+        XCTAssertNil(OverleafPosition.offset(row: 3, column: 0, in: text))
+        XCTAssertNil(OverleafPosition.offset(row: 0, column: .max, in: text))
+        XCTAssertEqual(OverleafPosition.offset(row: 0, column: 0, in: ""), 0)
+        let value = OverleafPosition(document: "doc", row: 1, column: 2)
+        XCTAssertEqual(value.payload, .object(["doc_id": .string("doc"), "row": .int(1), "column": .int(2)]))
+        XCTAssertTrue(try OverleafLiveWire.event("clientTracking.updatePosition", [value.payload]).hasPrefix("5:::"))
+    }
+
+    @MainActor func testCursorsShareOneSessionWithoutEditingOrReplayingStalePositions() async throws {
+        _ = NSApplication.shared
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let projectID = String(repeating: "1", count: 24), doc = String(repeating: "2", count: 24)
+        let second = String(repeating: "3", count: 24)
+        let connection = OverleafConnection(id: UUID(), projectID: projectID, name: "Fixture", account: "Test", branch: "main")
+        let root = OverleafLibrary.projectRoot(connection, directory: directory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let text = "First\n🧭line\n"
+        for path in ["main.tex", "notes.tex"] { try Data(text.utf8).write(to: root.appendingPathComponent(path)) }
+        let library = OverleafLibrary(directory: directory)
+        let project = try TeXProject(root, historyEnabled: false)
+        project.compiling = true
+        project.selected = "main.tex"
+        let channel = TestChannel(projectID: projectID, documentID: doc, text: text, accepts: true)
+        await channel.addDocument(second, named: "notes.tex", text: text)
+        let editor = project.sourceEditor
+        _ = editor.makeView()
+        editor.texTheme = .remile
+        editor.update(text, size: 15, serif: false, document: "main.tex")
+        let view = try XCTUnwrap(editor.textView as? MarkdownSourceTextView)
+        let sync = OverleafOnlineWorkspace(makeLiveChannel: { _ in channel })
+        await sync.start(project: project, library: library, connection: connection)
+        try await waitUntil { sync.connected }
+        let local = NSRange(location: 9, length: 0)
+        view.setSelectedRange(local)
+        editor.selectionChanges.send()
+        try await waitUntilAsync { await channel.positions.last == .init(document: doc, row: 1, column: 3) }
+        await channel.presence("clientTracking.clientUpdated", [.object([
+            "id": .string("A"), "name": .string("Ada Lane"), "doc_id": .string(doc), "row": .int(1), "column": .int(2)
+        ])])
+        await channel.presence("clientTracking.clientDisconnected", [.string("gone")])
+        await channel.presence("remileParticipants", [
+            .object(["client_id": .string("my-session")]), .object(["client_id": .string("gone")]),
+            .object(["client_id": .string("A")]),
+            .object(["client_id": .string("B"), "first_name": .string("Bo"), "last_name": .string("Lin"),
+                     "cursorData": OverleafPosition(document: second, row: 0, column: 3).payload])
+        ])
+        try await waitUntil { project.collaborators.peers.count == 2 }
+        XCTAssertEqual(project.collaborators.peers.map(\.initials), ["AL", "BL"])
+        XCTAssertEqual(view.collaborators.map(\.offset), [8])
+        XCTAssertEqual(view.selectedRange(), local)
+        XCTAssertFalse(project.dirty)
+        let writes = await channel.writes
+        XCTAssertEqual(writes, 0)
+        sync.setVisible(false)
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        editor.selectionChanges.send()
+        await channel.presence("clientTracking.refresh", [])
+        try await Task.sleep(for: .milliseconds(300))
+        let hidden = await channel.positions.last
+        XCTAssertEqual(hidden?.column, 3)
+        sync.setVisible(true)
+        try await waitUntilAsync { await channel.positions.last?.column == 0 }
+        try await channel.pushRemote("Prefix " + text)
+        try await waitUntil { view.collaborators.first?.offset == 15 }
+        project.jumpToCollaborator("B")
+        XCTAssertEqual(project.selected, "notes.tex")
+        XCTAssertEqual(project.sourceJump?.location.range, NSRange(location: 3, length: 0))
+        editor.update(text, size: 15, serif: false, document: "notes.tex")
+        XCTAssertEqual(view.collaborators.map(\.id), ["B"])
+        project.compiling = false
+        await channel.rename(second, to: "other.tex")
+        try await waitUntil { project.collaborators.peers.last?.path == "other.tex" }
+        await channel.presence("clientTracking.clientDisconnected", [.string("A")])
+        try await waitUntil { project.collaborators.peers.count == 1 }
+        await sync.stop()
+        XCTAssertTrue(project.collaborators.peers.isEmpty)
+        XCTAssertTrue(view.collaborators.isEmpty)
+    }
+
+    @MainActor func testCursorIgnoresOnlyRecentEchoesAcrossEdits() {
+        let session = OverleafPresence()
+        let editor = MarkdownEditorController()
+        session.start(id: "self", editor: editor) {}
+        defer { session.clear() }
+        let now = Date()
+        func update(_ text: String, _ column: Int, after delay: Double = 0) {
+            let peer: OverleafLiveWire.JSON = .object(["id": .string("A"), "doc_id": .string("doc"),
+                                                     "row": .int(0), "column": .int(column)])
+            session.receive(.init(name: "clientTracking.clientUpdated", args: [peer]), paths: ["doc": "m"],
+                            buffers: ["m": text], now: now.addingTimeInterval(delay)) { _ in text }
+        }
+        update("abc", 2)
+        session.edited("m", before: "abc", after: "Xabc", now: now)
+        session.edited("m", before: "Xabc", after: "Y\nXabc", now: now)
+        update("Y\nXabc", 2, after: 1)
+        XCTAssertEqual(session.peers.first?.offset, 5)
+        update("Y\nXabc", 1, after: 1)
+        XCTAssertEqual(session.peers.first?.offset, 1)
+        session.edited("m", before: "Y\nXabc", after: "BY\nXabc", now: now)
+        update("BY\nXabc", 1, after: 1)
+        XCTAssertEqual(session.peers.first?.offset, 2)
+        update("BY\nXabc", 1, after: 2.1)
+        XCTAssertEqual(session.peers.first?.offset, 1)
+    }
+
+    @MainActor func testCursorFollowsLocalEditsAndIgnoresInvalidPositions() throws {
+        let session = OverleafPresence()
+        let editor = MarkdownEditorController()
+        session.start(id: "self", editor: editor) {}
+        defer { session.clear() }
+        let base = "First\nLast"
+        let local = "New\n" + base
+        func update(_ column: Int, document: String = "doc") {
+            let peer: OverleafLiveWire.JSON = .object([
+                "id": .string("A"), "name": .string("  "), "doc_id": .string(document), "email": .string("private"),
+                "row": .int(1), "column": .int(column)
+            ])
+            session.receive(.init(name: "clientTracking.clientUpdated", args: [peer]), paths: ["doc": "main.tex"],
+                            buffers: ["main.tex": local]) { _ in base }
+        }
+        update(2)
+        let first = try XCTUnwrap(session.peers.first)
+        XCTAssertEqual(first.offset, 12)
+        XCTAssertEqual(first.name, "Guest")
+        session.edited("main.tex", before: local, after: base)
+        XCTAssertEqual(session.peers.first?.offset, 8)
+        update(-1)
+        XCTAssertNil(session.peers.first?.offset)
+        update(1, document: "../outside.tex")
+        XCTAssertNil(session.peers.first?.path)
+        XCTAssertNil(session.peers.first?.offset)
+        XCTAssertEqual(session.peers.first?.colour, first.colour)
+    }
+
     @MainActor func testLiveOpenImportsAndReusesAFreeProjectWithoutGit() async throws {
         let manager = FileManager.default
         let folder = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -1153,6 +1293,12 @@ private actor TestChannel: OverleafLiveChannel {
     private var attachments: [String: String] = [:]
     private(set) var writes = 0
     private(set) var joins = 0
+    private(set) var positions: [OverleafPosition] = []
+    func beginPresence() -> String? { "my-session" }
+    func sharePosition(_ position: OverleafPosition) { positions.append(position) }
+    func presence(_ name: String, _ args: [OverleafLiveWire.JSON]) {
+        output.yield(.init(name: name, args: args))
+    }
 
     init(projectID: String, documentID: String, text: String, version: Int = 1, accepts: Bool, textAfterConcurrentEdit: String? = nil,
          holdConfirmation: Bool = false, beforeConnect: @escaping @Sendable () async -> Void = {}) {

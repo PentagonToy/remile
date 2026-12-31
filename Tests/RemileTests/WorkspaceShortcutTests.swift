@@ -6,7 +6,17 @@ final class WorkspaceShortcutTests: XCTestCase {
     func testInitialShortcutsMatchExistingMenu() {
         let shortcuts = WorkspaceShortcuts()
         XCTAssertEqual(WorkspaceDestination.allCases.map { shortcuts[$0].label },
-                       ["⇧⌘H", "⇧⌘F", "⌥⌘R", "⌥⌘O", "⌥⌘X", "⌥⌘E", "⌥⌘P"])
+                       ["⇧⌘H", "⇧⌘F", "⌥⌘S", "⌥⌘R", "⌥⌘O", "⌥⌘L", "⌥⌘X", "⌥⌘E", "⌥⌘P"])
+    }
+
+    func testExistingBindingsWinWhenNewDefaultsAreTaken() throws {
+        let saved = try JSONEncoder().encode(["home": WorkspaceDestination.surf.defaultShortcut,
+                                              "editor": WorkspaceDestination.shelter.defaultShortcut])
+        let restored = try XCTUnwrap(WorkspaceShortcuts(encoded: String(decoding: saved, as: UTF8.self)))
+        XCTAssertEqual(restored[.home].label, "⌥⌘S")
+        XCTAssertEqual(restored[.editor].label, "⌥⌘L")
+        XCTAssertEqual(Set(WorkspaceDestination.allCases.map { restored[$0] }).count, WorkspaceDestination.allCases.count)
+        XCTAssertEqual(WorkspaceShortcuts(encoded: restored.encoded)?.encoded, restored.encoded)
     }
 
     func testOverridesRoundTripAndDefaultAssignmentClearsTheOverride() throws {

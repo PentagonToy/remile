@@ -1,15 +1,23 @@
 import SwiftUI
 import CryptoKit
 
+enum TeXRepairProvider: String {
+    static let preference = "assistant.latexRepairProvider"
+    case manual = "Manual", chatGPT = "ChatGPT"
+
+    var usesChatGPT: Bool {
+        get { self == .chatGPT }
+        set { self = newValue ? .chatGPT : .manual }
+    }
+}
+
 struct TeXRepairReview: View {
     @Environment(\.workspaceVisualTheme) private var visualTheme
     @ObservedObject var project: TeXProject
     let diagnostic: TeXDiagnostic
-    let provider: TeXRepairProvider
     let openLog: () -> Void
     let close: () -> Void
     @ObservedObject private var connection = ChatGPTConnection.shared
-    @ObservedObject private var gemma = GemmaRepair.shared
     @ObservedObject private var usage = AIUsage.shared
     @ObservedObject private var network = NetworkAccessState.shared
     @StateObject private var state = State()
@@ -28,21 +36,16 @@ struct TeXRepairReview: View {
     }
     private var focus: TeXDiagnostic { TeXDiagnostics.repairFocus(diagnostic, entries: project.diagnostics) }
     private var needsRecompile: Bool { project.compiling || project.diagnosticsAreStale }
-    private var needsConnection: Bool {
-        provider == .gemma ? !gemma.saved : usage.needsConnection
-    }
+    private var needsConnection: Bool { usage.needsConnection }
     private var unavailable: String? {
-        if provider == .manual { return "LaTeX repair is off." }
         if network.offline || !usage.online { return "Go online to request a fix." }
-        if provider == .chatGPT { return usage.active ? "ChatGPT is answering another request." : usage.reason }
-        if gemma.busy { return "Gemma 4 is checking another error." }
-        return gemma.quotaMessage
+        return usage.active ? "ChatGPT is answering another request." : usage.reason
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: RemileControl.spacing) {
-                TeXRepairSymbol(provider: provider)
+                TeXRepairSymbol()
                     .accessibilityHidden(true)
                 RemileDialogTitle("Fix LaTeX error")
                 Spacer()
@@ -78,7 +81,7 @@ struct TeXRepairReview: View {
                 if !needsConnection, let unavailable, unavailable != state.error {
                     SettingsHint(unavailable)
                 } else if !needsConnection && state.error == nil {
-                    SettingsHint("Send the relevant source and build diagnostics to " + (provider == .gemma ? "Cloudflare Workers AI." : "ChatGPT."))
+                    SettingsHint("Send the relevant source and build diagnostics to ChatGPT.")
                 }
                 HStack {
                     if needsConnection { Button("Open AI Settings") { state.settings = true } }
@@ -89,7 +92,7 @@ struct TeXRepairReview: View {
                     if state.error != nil { Button("View build log") { openLog(); close() } }
                 }
             }
-        }.padding(18).remileDialogSize(.form).background(RemileStyle.background)
+        }.padding(RemileDialogSize.margin).remileDialogSize(.form).background(RemileStyle.background)
             .remileSheet(isPresented: $state.settings) { ChatGPTSettings() }
             .onDisappear { state.task?.cancel() }
     }
@@ -145,28 +148,19 @@ struct TeXRepairReview: View {
         let input = TeXDiagnostics.repairEvidence(selected: diagnostic, focus: focus, entries: entries, file: file, excerpt: Self.excerpt(source, line: focus.line), main: project.main, preamble: project.buffers[project.main] ?? "", log: project.log)
         guard let data = try? JSONSerialization.data(withJSONObject: input, options: [.sortedKeys]) else { return }
         let payload = String(decoding: data, as: UTF8.self)
-        let model = provider == .gemma ? GemmaRepair.model : connection.model
         let hash = SHA256.hash(data: Data((source + payload).utf8))
-        let key = provider.rawValue + "|" + model + "|" + file + "|" + hash.description
+        let key = connection.model + "|" + file + "|" + hash.description
         if let edit = TeXFixCache.entries.first(where: { $0.key == key })?.edit { state.edit = edit; return }
         state.busy = true
         state.task = Task {
             defer { state.busy = false }
             do {
-                @MainActor func checkSource() throws {
-                    guard !needsRecompile, project.buffers == state.buffers, project.log == state.log, project.main == state.main else {
-                        throw ChatGPTIdentity.Failure("Recompile to check the current source.")
-                    }
+                let response = try await connection.respond(payload, instructions: AssistantPrompts.latexRepair)
+                try Task.checkCancellation()
+                guard !needsRecompile, project.buffers == state.buffers, project.log == state.log, project.main == state.main else {
+                    throw ChatGPTIdentity.Failure("Recompile to check the current source.")
                 }
-                let reply: (edit: ChatGPTEdit?, nextStep: String?)?
-                if provider == .gemma {
-                    reply = try await gemma.suggest(payload, source: source, checkSource: checkSource)
-                } else {
-                    let response = try await connection.respond(payload, instructions: AssistantPrompts.latexRepair)
-                    try Task.checkCancellation()
-                    try checkSource()
-                    reply = try? ChatGPTEdit.parseRepair(response, source: source)
-                }
+                let reply = try? ChatGPTEdit.parseRepair(response, source: source)
                 guard let edit = reply?.edit else {
                     state.explanation = reply?.nextStep ?? "Check the first error in the build log."
                     return
@@ -176,7 +170,7 @@ struct TeXRepairReview: View {
             catch {
                 let message = error.localizedDescription
                 guard !Task.isCancelled else { return }
-                state.error = message.count <= 140 && !message.contains(where: \.isNewline) ? message : provider.rawValue + " could not complete the request."
+                state.error = message.count <= 140 && !message.contains(where: \.isNewline) ? message : "ChatGPT could not complete the request."
             }
         }
     }
@@ -189,7 +183,7 @@ struct TeXRepairReview: View {
         do {
             guard !needsRecompile, project.buffers == state.buffers, project.log == state.log, project.main == state.main else { throw ChatGPTIdentity.Failure("Recompile to check the current source.") }
             let after = try edit.applying(to: state.before)
-            guard project.applyTool(file: state.file, before: state.before, after: after, name: provider.rawValue + " LaTeX fix") else { throw ChatGPTIdentity.Failure(project.message ?? "Could not apply this edit.") }
+            guard project.applyTool(file: state.file, before: state.before, after: after, name: "ChatGPT LaTeX fix") else { throw ChatGPTIdentity.Failure(project.message ?? "Could not apply this edit.") }
             project.compile(); close()
         } catch {
             state.edit = nil
@@ -221,22 +215,11 @@ struct TeXRepairExcerpt {
 @MainActor private enum TeXFixCache { static var entries: [(key: String, edit: ChatGPTEdit)] = [] }
 
 struct TeXRepairSymbol: View {
-    let provider: TeXRepairProvider
-    @ObservedObject private var gemma = GemmaRepair.shared
     @ObservedObject private var chatGPT = ChatGPTConnection.shared
     @ObservedObject private var network = NetworkAccessState.shared
 
     var body: some View {
-        switch provider {
-        case .manual:
-            EmptyView()
-        case .gemma:
-            SymbolIcon(systemName: gemma.saved && !network.offline && gemma.quotaMessage == nil ? "cloud.fill" : "cloud")
-                .foregroundStyle(gemma.quotaMessage != nil ? RemileStyle.warning
-                    : gemma.saved && !network.offline ? RemileStyle.ink : RemileStyle.secondaryInk)
-        case .chatGPT:
-            GPTMark().frame(width: RemileControl.iconSlot, height: RemileControl.iconSlot)
-                .opacity(chatGPT.connected && !chatGPT.credentialUnavailable && !chatGPT.needsSignIn && !network.offline ? 1 : 0.55)
-        }
+        GPTMark().frame(width: RemileControl.iconSlot, height: RemileControl.iconSlot)
+            .opacity(chatGPT.connected && !chatGPT.credentialUnavailable && !chatGPT.needsSignIn && !network.offline ? 1 : 0.55)
     }
 }

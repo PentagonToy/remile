@@ -1,5 +1,4 @@
 import Foundation
-import CryptoKit
 import PDFKit
 
 struct ZoteroImportEntry: Sendable {
@@ -80,7 +79,7 @@ extension ReferenceRepository {
                             }
                             let data = try Data(contentsOf: file, options: .mappedIfSafe)
                             guard let pdf = PDFDocument(data: data), !pdf.isLocked, pdf.pageCount > 0 else { throw ReferenceFailure("A Zotero PDF could not be opened.") }
-                            let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+                            let hash = SourceDigest.sha256(data)
                             let local = previous.flatMap { previous in record.attachments.first { $0.matches(previous.attachment) } }
                             if previous?.sha256 == hash, local == nil { continue }
                             var attachment: ReferenceAttachment
@@ -130,7 +129,7 @@ extension ReferenceRepository {
         let url = attachmentURL(attachment)
         guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 200_000_000,
             let bytes = try? Data(contentsOf: url, options: .mappedIfSafe) else { return false }
-        return SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined() == expected
+        return SourceDigest.sha256(bytes) == expected
     }
 
 }

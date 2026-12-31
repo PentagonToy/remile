@@ -80,19 +80,23 @@ actor TeXLocalCompletion {
             guard !candidates.isEmpty else { return nil }
             return .init(range: NSRange(location: selection.location - (prefix as NSString).length, length: (prefix as NSString).length), items: candidates.prefix(12).map { .init(label: $0, insertion: $0) })
         }
-        guard let range = EditorCompletion.commandRange(line, text: text, cursor: selection.location) else {
+        guard let range = EditorCompletion.commandRange(line, cursor: selection.location) else {
             guard (file as NSString).pathExtension.lowercased() == "tex",
                   let (word, range) = TeXAcronymCompletion.word(in: text, cursor: selection.location, line: line) else { return nil }
             refresh(buffers, selected: file, main: main)
             return acronymContext(word, range: range, text: text, file: file, main: main)
         }
+        // A bare backslash has a fixed, immediate list in EditorCompletion.
+        guard range.length > 1, TeXMathEditing.allowsCommand(in: text, caret: range.location, checkpoint: checkpoint) else { return nil }
         let prefix = text.substring(with: range)
+        let tail = EditorCompletion.commandTail(text, cursor: selection.location)
+        let replacement = NSRange(location: range.location, length: range.length + tail.utf16.count)
         refresh(buffers, selected: file, main: main)
         guard !Task.isCancelled else { return nil }
 
         var matches: [Substring: (template: String, detail: String)] = [:]
         func add(_ template: String, detail: String) {
-            guard template.hasPrefix(prefix) else { return }
+            guard EditorCompletion.matchesCommand(template, prefix: prefix, tail: tail) else { return }
             let name = EditorCompletion.commandName(template)
             guard matches[name] == nil else { return }
             matches[name] = (template, detail)
@@ -112,7 +116,7 @@ actor TeXLocalCompletion {
         let generic = EditorCompletion.context(source, selection: selection, tex: true, checkpoint: checkpoint,
                                                commandLimit: limit, commandUsage: usage)
         let builtinNames = Set((generic?.items ?? []).map { EditorCompletion.commandName($0.label) })
-        let installed = prefix.utf16.count >= 3 ? packageDefinitions() : []
+        let installed = packageDefinitions()
         guard !Task.isCancelled else { return nil }
         for entry in installed {
             let detail = entry.file.hasSuffix(".sty") ? String(entry.file.dropLast(4)) + " package" : entry.file
@@ -121,14 +125,18 @@ actor TeXLocalCompletion {
             }
         }
         guard !matches.isEmpty else { return nil }
-        let remaining = (generic?.items ?? []).filter { matches[EditorCompletion.commandName($0.label)] == nil }
-        let projectItems = matches.values.filter { $0.template != prefix }.map {
-            EditorCompletion.commandItem($0.template, text: text, cursor: selection.location, detail: $0.detail)
+        // A literal project or package prefix takes precedence over built-in abbreviations.
+        let remaining = (generic?.items ?? []).filter {
+            let name = EditorCompletion.commandName($0.label)
+            return matches[name] == nil && (!name.hasPrefix("\\") || name.hasPrefix(prefix))
+        }
+        let projectItems = matches.values.filter { $0.template != prefix + tail }.map {
+            EditorCompletion.commandItem($0.template, text: text, cursor: NSMaxRange(replacement), detail: $0.detail)
         }
         let candidates = projectItems + remaining
         let inMath = generic?.inMath ?? EditorCompletion.mathPreference(for: candidates, in: text, caret: range.location, checkpoint: checkpoint)
         let items = EditorCompletion.orderedCommands(candidates, matching: prefix, inMath: inMath, usage: usage)
-        return items.isEmpty ? nil : .init(range: range, items: Array(items.prefix(limit)))
+        return items.isEmpty ? nil : .init(range: replacement, items: Array(items.prefix(limit)))
     }
 
     private func packageDefinitions() -> [(file: String, definitions: TeXCompletionDefinitions)] {

@@ -1,7 +1,128 @@
+import AppKit
 import XCTest
 @testable import Remile
 
 final class TeXMathEditingTests: XCTestCase {
+    func testFractionWrapsOnlyABalancedMathSelection() throws {
+        let source = #"😀 $x^{2}+y$"#
+        let selection = (source as NSString).range(of: "x^{2}+y")
+        let change = try XCTUnwrap(TeXMathEditing.fraction(source, selection: selection))
+        let result = (source as NSString).replacingCharacters(in: change.range, with: change.text)
+        XCTAssertEqual(result, #"😀 $\frac{x^{2}+y}{}$"#)
+        XCTAssertEqual((result as NSString).substring(from: change.selection.location), "}$")
+        for text in ["path/pdf", "% $path$", #"\verb|$path$|"#, #"$\text{path}$"#] {
+            XCTAssertNil(TeXMathEditing.fraction(text, selection: (text as NSString).range(of: "path")))
+        }
+        XCTAssertNil(TeXMathEditing.fraction(source, selection: (source as NSString).range(of: "x^{2")))
+    }
+
+    @MainActor func testSlashKeyWrapsSelectionInOneUndoStep() throws {
+        _ = NSApplication.shared
+        let editor = MarkdownEditorController()
+        editor.texTheme = .remile
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 360), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = editor.makeView()
+        defer { editor.suspend(); window.close() }
+        editor.update("$x+y$", size: 15, serif: false, document: "main.tex")
+        let view = try XCTUnwrap(editor.textView)
+        XCTAssertTrue(window.makeFirstResponder(view))
+        view.setSelectedRange(NSRange(location: 1, length: 3))
+        let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: "/", charactersIgnoringModifiers: "/", isARepeat: false, keyCode: 44))
+        view.keyDown(with: event)
+        XCTAssertEqual(view.string, #"$\frac{x+y}{}$"#)
+        XCTAssertEqual(view.selectedRange().location, 12)
+        view.undoManager?.undo()
+        XCTAssertEqual(view.string, "$x+y$")
+    }
+
+    func testMatrixNavigationSkipsEscapesAndNestedCells() {
+        let (source, selection) = input(#"$\begin{pmatrix}a\&b & c¦ \\[2pt] d & e\end{pmatrix}$"#)
+        let text = source as NSString
+        XCTAssertEqual(TeXMathEditing.matrixDestination(source, selection: selection, backwards: false), text.range(of: "d &").location)
+        XCTAssertEqual(TeXMathEditing.matrixDestination(source, selection: selection, backwards: true), text.range(of: #"a\&"#).location)
+        for example in [#"$a¦ & b$"#, #"% $\begin{matrix}a¦ & b\end{matrix}$"#, #"$\begin{cases}a¦ & b$"#] {
+            let (source, selection) = input(example)
+            XCTAssertNil(TeXMathEditing.matrixDestination(source, selection: selection, backwards: false))
+        }
+    }
+
+    func testCompletionUsesCommandBoundariesAndPreservesArguments() throws {
+        func context(_ text: String, tex: Bool = true) -> EditorCompletion.Context? {
+            let (source, selection) = input(text)
+            return EditorCompletion.context(source, selection: selection, tex: tex)
+        }
+        XCTAssertEqual(context(#"See \¦"#)?.items.first?.insertion, #"\begin{}"#)
+        XCTAssertNil(context(#"See \¦"#, tex: false))
+        XCTAssertNil(context(#"line \\¦"#))
+        XCTAssertNil(context(#"% \¦"#))
+        XCTAssertNil(context("\\begin{verbatim}\n\\fr¦\n\\end{verbatim}"))
+        XCTAssertNil(context("Email editor@a¦"))
+        XCTAssertNil(context("Use @a¦"))
+        XCTAssertNil(context("List @/¦", tex: false))
+        XCTAssertNil(context(#"\fr¦other"#))
+        XCTAssertNil(context(#"\¦existing"#))
+        for tex in [true, false] {
+            XCTAssertEqual(context("$@/¦$", tex: tex)?.items.first?.insertion, #"\frac{}{}"#)
+            XCTAssertEqual(context("$@a¦$", tex: tex)?.items.first?.insertion, #"\alpha"#)
+            XCTAssertEqual(context(#"$\¦$"#, tex: tex)?.items.first?.insertion, #"\frac{}{}"#)
+            XCTAssertTrue(context(#"$\frc¦$"#, tex: tex)?.items.contains { $0.insertion == #"\frac{}{}"# } == true)
+            let current = try XCTUnwrap(context(#"$\fr¦c{a}{b}$"#, tex: tex))
+            let fraction = try XCTUnwrap(current.items.first { $0.label == #"\frac{}{}"# })
+            let edited = (#"$\frc{a}{b}$"# as NSString).replacingCharacters(in: current.range, with: fraction.insertion)
+            XCTAssertEqual(edited, #"$\frac{a}{b}$"#)
+        }
+    }
+
+    @MainActor func testCompletionInSourceNotesAndWriterEquation() async throws {
+        _ = NSApplication.shared
+        let frame = NSRect(x: 0, y: 0, width: 640, height: 360)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        func key(_ text: String, _ code: UInt16) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text,
+                isARepeat: false, keyCode: code))
+        }
+        func exercise(_ view: NSTextView, equation: Bool) async throws {
+            XCTAssertTrue(window.makeFirstResponder(view))
+            view.setSelectedRange(NSRange(location: equation ? 0 : 1, length: 0))
+            view.insertText("\\", replacementRange: view.selectedRange())
+            for _ in 0..<100 where window.childWindows?.contains(where: \.isVisible) != true {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            XCTAssertTrue(window.childWindows?.contains(where: \.isVisible) == true)
+            view.keyDown(with: try key("\u{1B}", 53))
+            XCTAssertFalse(window.childWindows?.contains(where: \.isVisible) == true)
+            view.insertText("fr", replacementRange: view.selectedRange())
+            for _ in 0..<100 where window.childWindows?.contains(where: \.isVisible) != true {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            if equation { XCTAssertTrue(view.performKeyEquivalent(with: try key("\r", 36))) }
+            else { view.keyDown(with: try key("\t", 48)) }
+            XCTAssertEqual(view.string, equation ? #"\frac{}{}"# : #"$\frac{}{}$"#)
+            XCTAssertEqual(view.selectedRange().location, equation ? 6 : 7)
+        }
+        for mode in ["tex", "markdown", "shelter"] {
+            let editor = MarkdownEditorController()
+            if mode == "tex" { editor.texTheme = .remile }
+            editor.liveFormatting = mode == "shelter"
+            window.contentView = editor.makeView()
+            defer { editor.suspend() }
+            editor.update("$$", size: 15, serif: false)
+            try await exercise(XCTUnwrap(editor.textView), equation: false)
+        }
+        let equation = WriterEquationText(frame: frame)
+        window.contentView = equation
+        try await exercise(equation, equation: true)
+        equation.insertText("\\", replacementRange: equation.selectedRange())
+        XCTAssertTrue(equation.completion.visible)
+        equation.setSelectedRange(NSRange(location: 0, length: 0))
+        XCTAssertFalse(equation.completion.visible)
+    }
+
     private func input(_ markedSource: String) -> (String, NSRange) {
         let marker = (markedSource as NSString).range(of: "¦")
         precondition(marker.location != NSNotFound)

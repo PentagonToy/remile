@@ -1,5 +1,4 @@
 import PDFKit
-import CryptoKit
 
 enum PDFSignatureSaveStatus { case unsigned, preserved, atRisk }
 
@@ -67,7 +66,7 @@ enum PDFFormPreservation {
                 var result: CGPDFStringRef?; guard CGPDFObjectGetValue(value, .string, &result), let result else { throw PDFReplyWriter.Failure.unsupported }
                 if key != "Contents", let text = CGPDFStringCopyTextString(result) { return "text:" + quote(text as String) }
                 guard let bytes = CGPDFStringGetBytePtr(result) else { return "bytes:" }
-                return "bytes:" + digest(Data(bytes: bytes, count: CGPDFStringGetLength(result)))
+                return "bytes:" + SourceDigest.sha256(Data(bytes: bytes, count: CGPDFStringGetLength(result)))
             case .array:
                 var result: CGPDFArrayRef?; guard CGPDFObjectGetValue(value, .array, &result), let result else { throw PDFReplyWriter.Failure.unsupported }
                 return try (0..<CGPDFArrayGetCount(result)).map { index in
@@ -81,7 +80,7 @@ enum PDFFormPreservation {
                 var result: CGPDFStreamRef?; guard CGPDFObjectGetValue(value, .stream, &result), let result else { throw PDFReplyWriter.Failure.unsupported }
                 var format = CGPDFDataFormat.raw
                 guard let data = CGPDFStreamCopyData(result, &format), CFDataGetLength(data) <= 10_000_000 else { throw PDFReplyWriter.Failure.unsupported }
-                return "stream:" + digest(data as Data)
+                return "stream:" + SourceDigest.sha256(data as Data)
             @unknown default: throw PDFReplyWriter.Failure.unsupported
             }
         }
@@ -98,7 +97,6 @@ enum PDFFormPreservation {
                 quote(key) + ":" + (try object(entries.values[key]!, key: key, depth: depth + 1))
             }.joined(separator: ",").wrapped("{", "}")
         }
-        func digest(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
         func quote(_ value: String) -> String { String(decoding: try! JSONEncoder().encode(value), as: UTF8.self) }
     }
 }

@@ -3,6 +3,7 @@ import SwiftUI
 /// The command row belongs to the current workspace, below the destination tabs.
 struct WorkspaceCommandBar<Content: View>: View {
     @Environment(\.workspaceVisualTheme) private var theme
+    @Environment(\.remileDialogViewport) private var dialogViewport
     var emphasized = true
     @ViewBuilder let content: () -> Content
 
@@ -11,7 +12,7 @@ struct WorkspaceCommandBar<Content: View>: View {
             HStack(spacing: RemileControl.spacing, content: content)
                 .font(theme.controlFont)
                 .buttonStyle(RemileToolStyle())
-                .padding(.horizontal, 14)
+                .padding(.horizontal, dialogViewport == nil ? 14 : RemileDialogSize.margin)
                 .padding(.vertical, 7)
             WorkspaceRule(emphasized: emphasized)
         }

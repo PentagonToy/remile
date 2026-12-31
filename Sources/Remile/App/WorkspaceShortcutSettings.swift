@@ -5,27 +5,38 @@ struct WorkspaceShortcutSettings: View {
     @AppStorage(WorkspaceShortcuts.preference) private var saved = "{}"
     @State private var editing: WorkspaceDestination?
 
-    private var shortcuts: WorkspaceShortcuts { WorkspaceShortcuts(encoded: saved) ?? WorkspaceShortcuts() }
-
     var body: some View {
-        PreferencePage {
+        let shortcuts = WorkspaceShortcuts(encoded: saved) ?? WorkspaceShortcuts()
+        return PreferencePage {
             PreferenceSection("Workspaces") {
-                ForEach(WorkspaceDestination.allCases) { destination in
-                    let shortcut = shortcuts[destination]
-                    LabeledContent(destination.title) {
-                        Button(shortcut.label) { editing = destination }
-                            .font(RemileType.control.monospaced())
-                            .frame(minWidth: 72, alignment: .trailing)
-                            .accessibilityLabel("Change \(destination.title) shortcut")
-                            .accessibilityValue(shortcut.spokenLabel)
+                VStack(spacing: RemileControl.spacing) {
+                    ForEach(WorkspaceDestination.allCases.prefix { $0 != .editor }) { destination in
+                        shortcutRow(destination, shortcuts[destination])
                     }
                 }
-                Button("Restore Default Shortcuts") { saved = "{}" }
-                    .disabled(shortcuts.encoded == "{}")
             }
+            PreferenceSection("Resume") {
+                VStack(spacing: RemileControl.spacing) {
+                    shortcutRow(.editor, shortcuts[.editor], label: "Editor")
+                    shortcutRow(.libraryDocument, shortcuts[.libraryDocument], label: "Library Document")
+                }
+            }
+            Button("Restore Default Shortcuts") { saved = "{}" }
+                .buttonStyle(RemileActionStyle(emphasis: .quiet))
+                .disabled(shortcuts.encoded == "{}")
         }
         .remileSheet(item: $editing) { destination in
             WorkspaceShortcutRecorder(destination: destination, saved: $saved)
+        }
+    }
+
+    private func shortcutRow(_ destination: WorkspaceDestination, _ shortcut: WorkspaceShortcut, label: String? = nil) -> some View {
+        LabeledContent(label ?? destination.title) {
+            Button { editing = destination } label: {
+                Text(shortcut.label).monospaced().frame(minWidth: 54)
+            }
+            .accessibilityLabel("Change \(destination.title) shortcut")
+            .accessibilityValue(shortcut.spokenLabel)
         }
     }
 }
@@ -40,7 +51,7 @@ private struct WorkspaceShortcutRecorder: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text(destination.title).font(RemileType.windowTitle)
-            Text("Press Command and a letter or number. You can also use Shift, Option or Control.")
+            Text("Press Command with a letter or number. Add Shift, Option or Control if needed.")
                 .fixedSize(horizontal: false, vertical: true)
             if let recorded {
                 Text(recorded.label).font(RemileType.heading.monospaced())

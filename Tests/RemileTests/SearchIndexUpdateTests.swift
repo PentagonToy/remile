@@ -167,7 +167,7 @@ final class SearchIndexUpdateTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let sources = root.appendingPathComponent("documents")
         try FileManager.default.createDirectory(at: sources, withIntermediateDirectories: true)
-        func scan(_ name: String, _ text: String) throws -> URL {
+        func scan(_ name: String, _ text: String, mixed: Bool = false, sideways: Bool = false) throws -> URL {
             let bitmap = try XCTUnwrap(CGContext(data: nil, width: 900, height: 600, bitsPerComponent: 8, bytesPerRow: 3600,
                                                   space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
             let bounds = CGRect(x: 0, y: 0, width: 900, height: 600)
@@ -178,10 +178,19 @@ final class SearchIndexUpdateTests: XCTestCase {
             CTLineDraw(CTLineCreateWithAttributedString(attributed), bitmap)
             let image = try XCTUnwrap(bitmap.makeImage())
             let url = sources.appendingPathComponent(name + ".pdf")
-            var box = bounds
+            var box = sideways ? CGRect(x: 0, y: 0, width: 600, height: 900) : bounds
             let writer = try XCTUnwrap(CGContext(url as CFURL, mediaBox: &box, nil))
             writer.beginPDFPage(nil)
+            if sideways {
+                writer.translateBy(x: 600, y: 0)
+                writer.rotate(by: .pi / 2)
+            }
             writer.draw(image, in: bounds)
+            if mixed {
+                writer.textPosition = .init(x: 400, y: 30)
+                let number = NSAttributedString(string: "712", attributes: [.font: CTFontCreateWithName("Helvetica" as CFString, 24, nil)])
+                CTLineDraw(CTLineCreateWithAttributedString(number), writer)
+            }
             writer.endPDFPage()
             writer.closePDF()
             return url
@@ -189,6 +198,20 @@ final class SearchIndexUpdateTests: XCTestCase {
 
         let first = try scan("first", "VORTICITY RECORD")
         let second = try scan("second", "THERMAL RECORD")
+        let mixed = try scan("mixed", "DIFFUSIVITY RECORD", mixed: true)
+        let mixedBytes = try Data(contentsOf: mixed)
+        let sideways = try scan("rotate", "ROTATED BODY", mixed: true, sideways: true)
+        let rotated = try XCTUnwrap(PDFDocument(data: Data(contentsOf: sideways)))
+        try FileManager.default.removeItem(at: sideways)
+        let page = try XCTUnwrap(rotated.page(at: 0))
+        page.rotation = 90
+        page.setBounds(CGRect(x: 10, y: 10, width: 580, height: 870), for: .cropBox)
+        let rotatedData = try XCTUnwrap(rotated.dataRepresentation())
+        let output = try await PDFPageOCR.searchable(data: rotatedData, includeMixedForIndex: true)
+        XCTAssertNil(output.data)
+        let rotatedText = try XCTUnwrap(output.indexText[0])
+        XCTAssertTrue(rotatedText.uppercased().contains("ROTATED BODY"))
+        XCTAssertFalse(rotatedText.contains("712"))
         let excluded = try scan("excluded", "UNSAVED RECORD")
         let baseline = try Data(contentsOf: first)
         let excludedBytes = try Data(contentsOf: excluded)
@@ -197,11 +220,14 @@ final class SearchIndexUpdateTests: XCTestCase {
         _ = try await refresh(index)
         XCTAssertEqual(try Data(contentsOf: first), baseline)
         let before = try await index.summary()
-        XCTAssertEqual(before.needsOCR, 3)
+        XCTAssertEqual(before.needsOCR, 4)
 
         let log = ProgressLog()
         let result = try await index.refresh(recogniseScans: true, excludingOCRPaths: [excluded.path]) { await log.append($0) }
-        XCTAssertEqual(result.updated, 2)
+        XCTAssertEqual(result.updated, 3)
+        XCTAssertEqual(try Data(contentsOf: mixed), mixedBytes)
+        let matched = try await index.rankedPage("diffusivity").hits
+        XCTAssertEqual(matched.map(\.path), [mixed.path])
         XCTAssertEqual(result.skipped, 1)
         XCTAssertEqual(result.failed, 0)
         XCTAssertTrue(try Data(contentsOf: first).starts(with: baseline))
@@ -214,8 +240,8 @@ final class SearchIndexUpdateTests: XCTestCase {
         XCTAssertEqual(updated.needsOCR, 1)
         XCTAssertEqual(updated.failed, 0)
         let progress = await log.values.filter(\.recognisingScans)
-        XCTAssertEqual(progress.last?.completed, 3)
-        XCTAssertEqual(progress.last?.total, 3)
+        XCTAssertEqual(progress.last?.completed, 4)
+        XCTAssertEqual(progress.last?.total, 4)
     }
 
     func testWorkersKeepEveryDocumentPairedWithItsPath() async throws {

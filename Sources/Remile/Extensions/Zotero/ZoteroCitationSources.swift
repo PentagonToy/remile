@@ -1,5 +1,4 @@
 import Foundation
-import CryptoKit
 
 /// Connected citation metadata only. No Reference catalogue or PDF copies.
 actor ZoteroCitationSources {
@@ -16,7 +15,7 @@ actor ZoteroCitationSources {
         String(UserDefaults.standard.bool(forKey: ZoteroAccess.enabledKey)) + (UserDefaults.standard.string(forKey: revisionKey) ?? "")
     }
     nonisolated static func identity(_ text: String) -> UUID {
-        let hex = SHA256.hash(data: Data(text.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+        let hex = SourceDigest.sha256(text).prefix(32)
         let lengths = [8, 4, 4, 4, 12]
         var index = hex.startIndex
         let parts = lengths.map { length -> String in

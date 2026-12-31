@@ -22,19 +22,6 @@ let strict = try TeXCompileJob().run(root: root, main: "main.tex", buffers: reco
 precondition(!strict.success && strict.pdf == nil && strict.submissionIssue == .compiler)
 print("Passed error preview: bibliography completes, PDF remains available, and the submission check still fails")
 let bbl = try String(contentsOf: normal.output.deletingPathExtension().appendingPathExtension("bbl"), encoding: .utf8)
-let aux = try String(contentsOf: normal.output.deletingPathExtension().appendingPathExtension("aux"), encoding: .utf8)
-let bundle = try TeXSourceTools.submissionBibliography(source, bbl: bbl, aux: aux, file: "remile-submission.tex")
-let bundleBuffers = ["main.tex": bundle.main, "remile-submission.tex": bundle.support]
-let bundleResult = try TeXSubmissionComparison.run(root: root, main: "main.tex", buffers: bundleBuffers,
-                                                    configuration: configuration, output: base.appendingPathComponent("single-pass-bundle"), job: TeXCompileJob())
-precondition(bundleResult.rows[0].state == "passed" && bundleResult.rows[0].firstPassCitationFindings?.isEmpty == true,
-             "The generated support file must resolve citations in the first pass")
-precondition(bundle.main.contains("\\input{remile-submission.tex}") && !bundle.main.contains("\\bibitem"))
-precondition((try? TeXSourceTools.submissionBibliography(source, bbl: bbl, aux: aux.replacingOccurrences(of: "\\bibcite{demo}", with: "\\bibcite{other}"), file: "remile-submission.tex")) == nil)
-precondition((try? TeXSourceTools.submissionBibliography(source, bbl: bbl, aux: aux.replacingOccurrences(of: "{demo}{1}", with: "{demo}{{Example}{2020}{{Example}}{{}}}"), file: "remile-submission.tex")) == nil,
-             "Do not guess labels for an unsupported author-year bibliography")
-precondition((try? TeXSourceTools.submissionBibliography(source, bbl: bbl, aux: aux + "\n\\bibcite{demo}{1}\n", file: "remile-submission.tex")) == nil,
-             "Duplicate labels must not produce a submission copy")
 try bbl.write(to: root.appendingPathComponent("main.bbl"), atomically: true, encoding: .utf8)
 let rejected = try TeXCompileJob().run(root: root, main: "main.tex", buffers: ["main.tex": source, "refs.bib": bib], configuration: configuration, output: base.appendingPathComponent("unembedded"), submissionCheck: true)
 precondition(!rejected.success && rejected.log.contains("Unresolved citations"))
@@ -65,33 +52,36 @@ precondition(comparison.rows.map(\.state) == ["failed", "passed"])
 precondition(comparison.rows[1].firstPassCitationFindings?.isEmpty == false,
              "A final-pass success must not hide unresolved first-pass citations")
 precondition(comparison.embedded?.contains("\\begin{thebibliography}") == true)
-precondition(comparison.bundle?.main.contains("\\input{remile-submission.tex}") == true,
-             "Offer a submission copy only after first-pass and PDF checks succeed")
-precondition(comparison.bundle?.firstPassReferenceFindings.isEmpty == true,
-             "A source without cross-references must not report a first-pass warning")
-precondition(comparison.bundle?.firstPassPDFMatches == true,
-             "A simple verified submission copy must match the normal PDF text on the first pass")
+let originalCheck = try TeXSubmissionComparison.run(root: root, main: "main.tex", buffers: ["main.tex": source, "refs.bib": bib],
+    configuration: configuration, output: base.appendingPathComponent("original"), job: TeXCompileJob(), mode: .submission)
+precondition(originalCheck.rows[0].canEmbed && originalCheck.rows[1].state == "skipped" && originalCheck.bundle == nil)
+precondition(!manager.fileExists(atPath: base.appendingPathComponent("original/Prepare").path))
+let copy = try TeXSubmissionComparison.run(root: root, main: "main.tex", buffers: ["main.tex": source, "refs.bib": bib],
+    configuration: configuration, output: base.appendingPathComponent("copy"), job: TeXCompileJob(), mode: .copy, previous: originalCheck.rows[0])
+precondition(copy.rows.map(\.state) == ["failed", "passed"] && copy.rows[1].neededRerun && copy.rows[1].recheckStarted)
+guard let verifiedCopy = copy.bundle else { fatalError(copy.bundleIssue ?? copy.rows[1].detail) }
+precondition(verifiedCopy.firstPassPDFMatches == false)
+let restoredCopy = try TeXSourceTools.restoreBibliography(verifiedCopy.main)
+precondition(restoredCopy.source.contains("\\bibliography{refs}"))
+let applied = try TeXSubmissionComparison.run(root: root, main: "main.tex", buffers: ["main.tex": verifiedCopy.main, "refs.bib": bib],
+    configuration: configuration, output: base.appendingPathComponent("applied"), job: TeXCompileJob(), mode: .submission)
+precondition(applied.rows[0].state == "passed" && !applied.rows[0].canEmbed)
 let forwardReference = source.replacingOccurrences(of: "Reference test", with: "See Section \\ref{sec:later}. Reference test")
     .replacingOccurrences(of: "\\end{document}", with: "\\section{Later}\\label{sec:later}\n\\end{document}")
 let crossReference = try TeXSubmissionComparison.run(root: root, main: "main.tex", buffers: ["main.tex": forwardReference, "refs.bib": bib],
-                                                      configuration: configuration, output: base.appendingPathComponent("first-pass-cross-reference"), job: TeXCompileJob())
-precondition(crossReference.bundle?.firstPassReferenceFindings.isEmpty == false,
-             "A verified final PDF must retain first-pass cross-reference warnings")
-precondition(crossReference.bundle?.firstPassPDFMatches == false,
-             "The first PDF must be compared before later passes resolve the reference")
-precondition(comparison.verificationLog?.contains("Submission check passed") == true,
-             "Keep the submission copy log after its temporary build is removed")
+    configuration: configuration, output: base.appendingPathComponent("first-pass-cross-reference"), job: TeXCompileJob(), mode: .copy, previous: originalCheck.rows[0])
+precondition(crossReference.rows[1].firstPassReferenceFindings?.isEmpty == false && crossReference.bundle?.firstPassPDFMatches == false)
 let badStyle = source.replacingOccurrences(of: "\\bibliographystyle{plain}", with: "\\bibliographystyle{remile-missing-style}")
 let failedPreparation = try TeXSubmissionComparison.run(root: root, main: "main.tex", buffers: ["main.tex": badStyle, "refs.bib": bib],
                                                          configuration: configuration, output: base.appendingPathComponent("failed-preparation"), job: TeXCompileJob())
-precondition(failedPreparation.rows[1].state == "failed" && failedPreparation.rows[1].log.contains("remile-missing-style"),
+precondition(!failedPreparation.rows[1].recheckStarted && failedPreparation.rows[1].state == "failed" && failedPreparation.rows[1].log.contains("remile-missing-style"),
              "Keep the failed preparation log for the reference check")
 let finalStop = TeXCompileJob()
 let finalStopOutput = base.appendingPathComponent("stop-at-report")
 do {
     _ = try TeXSubmissionComparison.run(root: root, main: "main.tex", buffers: ["main.tex": source, "refs.bib": bib],
                                         configuration: configuration, output: finalStopOutput, job: finalStop) { index, row in
-        if index == 1, row.state == "passed", manager.fileExists(atPath: finalStopOutput.appendingPathComponent("SubmissionCopy/Source").path) {
+        if index == 1, row.state == "passed" {
             finalStop.stop()
         }
     }
@@ -99,9 +89,9 @@ do {
 } catch is CancellationError {
     // The last progress update must still honour Stop.
 }
-if let verified = comparison.bundle {
+if let verified = copy.bundle {
     let zip = base.appendingPathComponent("submission.zip")
-    let exportBuffers = ["main.tex": verified.main, verified.file: verified.support]
+    let exportBuffers = ["main.tex": verified.main, "refs.bib": bib]
     try Data([0, 1, 2, 4]).write(to: asset)
     let staleZip = base.appendingPathComponent("stale-submission.zip")
     do {
@@ -117,19 +107,13 @@ if let verified = comparison.bundle {
     try unzip.run(); unzip.waitUntilExit()
     precondition(unzip.terminationStatus == 0)
     let exported = unpack.appendingPathComponent(root.lastPathComponent)
-    precondition(manager.fileExists(atPath: exported.appendingPathComponent(verified.file).path))
+    let exportedMain = try String(contentsOf: exported.appendingPathComponent("main.tex"), encoding: .utf8)
+    precondition(exportedMain == verified.main)
     precondition(!manager.fileExists(atPath: exported.appendingPathComponent("refs.bib").path))
     precondition(!manager.fileExists(atPath: exported.appendingPathComponent("main.bbl").path))
     let originalSource = try String(contentsOf: root.appendingPathComponent("main.tex"), encoding: .utf8)
     precondition(originalSource == source)
 }
-let existingSupport = root.appendingPathComponent("REMILE-SUBMISSION.TEX")
-try "User file".write(to: existingSupport, atomically: true, encoding: .utf8)
-let collision = try TeXSubmissionComparison.run(root: root, main: "main.tex", buffers: ["main.tex": source, "refs.bib": bib], configuration: configuration, output: base.appendingPathComponent("support-collision"), job: TeXCompileJob())
-precondition(collision.bundle?.file == "remile-submission-1.tex")
-let existingText = try String(contentsOf: existingSupport, encoding: .utf8)
-precondition(existingText == "User file")
-try manager.removeItem(at: existingSupport)
 precondition(comparison.rows.allSatisfy { $0.logPath != nil && !$0.log.isEmpty })
 let preparationLog = try String(contentsOf: base.appendingPathComponent("comparison/Prepare/compiler.log"), encoding: .utf8)
 precondition(preparationLog.contains("This is pdfTeX"))
@@ -159,28 +143,10 @@ try embeddedEdited.write(to: embeddedRoot.appendingPathComponent("main.tex"), at
 let embeddedComparison = try TeXSubmissionComparison.run(root: embeddedRoot, main: "main.tex", buffers: ["main.tex": embeddedEdited],
                                                           configuration: configuration, output: base.appendingPathComponent("writing-tools-submission"), job: TeXCompileJob())
 precondition(embeddedComparison.rows[0].firstPassCitationFindings?.isEmpty == false)
-precondition(embeddedComparison.bundle?.main.contains("Later writing edit") == true && embeddedComparison.bundle?.support.contains("\\bibitem{demo}") == true,
-             "Writing tools' embedded bibliography must produce a verified first-pass submission copy without the original .bib")
-precondition(embeddedComparison.verificationLog?.contains("Submission check passed") == true)
-if let verified = embeddedComparison.bundle {
-    let zip = base.appendingPathComponent("writing-tools-submission.zip")
-    try TeXSourceSnapshot.export(root: embeddedRoot, buffers: ["main.tex": verified.main, verified.file: verified.support],
-                                 to: zip, mode: .embeddedCheck, expectedFiles: verified.files)
-    let unpack = base.appendingPathComponent("writing-tools-unpacked")
-    try manager.createDirectory(at: unpack, withIntermediateDirectories: true)
-    let unzip = Process(); unzip.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-    unzip.arguments = ["-x", "-k", zip.path, unpack.path]
-    try unzip.run(); unzip.waitUntilExit()
-    precondition(unzip.terminationStatus == 0)
-    let exported = unpack.appendingPathComponent(embeddedRoot.lastPathComponent)
-    let check = try TeXCompileJob().run(root: exported, main: "main.tex", buffers: [:], configuration: configuration,
-                                        output: base.appendingPathComponent("writing-tools-exported-check"), submissionCheck: true)
-    precondition(check.success && check.firstPassLog.map { !TeXDiagnostics.parse($0).contains { $0.severity == .warning && $0.message.lowercased().contains("citation") && $0.message.lowercased().contains("undefined") } } == true,
-                 "The exported archive must also resolve citations on its first pass")
-}
+precondition(embeddedComparison.rows[0].state == "passed")
 let embeddedOriginal = try String(contentsOf: embeddedRoot.appendingPathComponent("main.tex"), encoding: .utf8)
 precondition(embeddedOriginal == embeddedEdited,
-             "Preparing the submission copy must not change the embedded project")
+             "Checking the embedded project must not change it")
 let restored = try TeXSourceTools.restoreBibliography(recorded)
 precondition(restored.source == source && restored.references == ["refs.bib"])
 let laterEdit = recorded.replacingOccurrences(of: "Reference test", with: "Later edit")
@@ -209,7 +175,7 @@ func checkCurrent(_ label: String, source: String, configuration: TeXConfigurati
     let output = base.appendingPathComponent(label)
     let result = try TeXSubmissionComparison.run(root: currentRoot, main: "main.tex", buffers: ["main.tex": source, "refs.bib": bib],
                                                   configuration: configuration, output: output, job: TeXCompileJob(),
-                                                  compareEmbedded: false, anonymousReview: anonymousReview)
+                                                  mode: .project, anonymousReview: anonymousReview)
     precondition(result.rows[1].state == "skipped" && result.embedded == nil)
     let snapshot = output.appendingPathComponent("Current/Source")
     precondition(manager.fileExists(atPath: snapshot.appendingPathComponent("refs.bib").path))

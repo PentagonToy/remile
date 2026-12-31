@@ -40,7 +40,7 @@ struct TeXAskPanel: View {
                 HStack(spacing: 8) {
                     SymbolLabel("Overleaf feedback attached", systemImage: "checkmark").font(RemileType.caption)
                     Button { state.feedback = false } label: { SymbolIcon(systemName: "xmark") }
-                        .buttonStyle(RemileCompactToolStyle()).remileHelp("Remove Overleaf feedback").accessibilityLabel("Remove Overleaf feedback")
+                        .buttonStyle(RemileToolStyle()).remileHelp("Remove Overleaf feedback").accessibilityLabel("Remove Overleaf feedback")
                 }.foregroundStyle(RemileStyle.secondaryInk).padding(.top, 3)
             }
             if let message = state.message {
@@ -63,7 +63,7 @@ struct TeXAskPanel: View {
         state.task = Task { @MainActor in
             defer { state.loading = false; state.task = nil }
             do {
-                let snapshot = try await OverleafReviewService.read(connection, paths: project.treeFiles, main: project.main)
+                let snapshot = try await OverleafReviewService.read(connection, paths: project.treeFiles, main: project.main, sources: project.buffers)
                 project.overleafReview = snapshot; archiveRead(snapshot.archive)
                 state.feedback = true; state.message = snapshot.warning
                 if assistant.question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -110,6 +110,6 @@ struct TeXAskPanel: View {
             project.visit(file: path, line: max(0, evidence.location.unit - 1)); return
         }
         guard let location = anchor?.location(in: project.buffers) else { state.message = "Source changed. Refresh feedback before navigating."; return }
-        project.selected = location.file; project.sourceJump = .init(location: location, highlight: path.hasPrefix("review-comment:") ? .comment : .change)
+        project.visit(.init(location: location, highlight: path.hasPrefix("review-comment:") ? .comment : .change))
     }
 }

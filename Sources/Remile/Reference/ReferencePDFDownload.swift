@@ -3,6 +3,7 @@ import Foundation
 /// Writes bounded response chunks to a temporary file without per-byte async iteration.
 final class ReferencePDFDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let allowedHosts: Set<String>?
+    private let busyHosts: Set<String>
     private let sensitiveHeaders: Set<String>
     private let file: URL
     private let handle: FileHandle
@@ -22,8 +23,9 @@ final class ReferencePDFDownload: NSObject, URLSessionDataDelegate, @unchecked S
     private var task: URLSessionDataTask!
 
     init(request: URLRequest, configuration: URLSessionConfiguration, file: URL,
-         allowedHosts: Set<String>?, sensitiveHeaders: Set<String> = []) throws {
+         allowedHosts: Set<String>?, sensitiveHeaders: Set<String> = [], busyHosts: Set<String> = []) throws {
         self.allowedHosts = allowedHosts
+        self.busyHosts = busyHosts
         self.sensitiveHeaders = sensitiveHeaders
         self.file = file
         self.handle = try FileHandle(forWritingTo: file)
@@ -32,8 +34,20 @@ final class ReferencePDFDownload: NSObject, URLSessionDataDelegate, @unchecked S
         task = session.dataTask(with: request)
     }
 
-    func run() async throws -> ReferencePDFResolver.Resource {
-        try await withTaskCancellationHandler {
+    func run(discoveryDeadline: Date? = nil) async throws -> ReferencePDFResolver.Resource {
+        // Inspect progress on the serial delegate queue, alongside response and data callbacks.
+        let timeout = discoveryDeadline.map { deadline in
+            Task { [weak self] in
+                try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow)))
+                self?.session.delegateQueue.addOperation { [weak self] in
+                    guard let self, failure == nil, !earlyFinish, html || count < 256 * 1024 else { return }
+                    failure = URLError(.timedOut)
+                    task.cancel()
+                }
+            }
+        }
+        defer { timeout?.cancel() }
+        return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 lock.lock()
                 if cancelled {
@@ -59,6 +73,7 @@ final class ReferencePDFDownload: NSObject, URLSessionDataDelegate, @unchecked S
         redirects += 1
         let allowed = request.url.map { url in
             ReferencePaperLookup.publicURL(url) && !ReferencePublisherSource.requiresManualPDFDownload(url)
+                && !busyHosts.contains(url.host() ?? "")
                 && (allowedHosts.map { hosts in url.host().map(hosts.contains) ?? false } ?? true)
                 && ((request.httpMethod?.uppercased() != "POST" && request.httpBody == nil && request.httpBodyStream == nil)
                     || url.host() == task.originalRequest?.url?.host())
@@ -144,23 +159,26 @@ final class ReferencePDFDownload: NSObject, URLSessionDataDelegate, @unchecked S
             dataTask.cancel()
             return
         }
-        let data = Data(chunk.prefix(remaining))
+        let data = chunk.prefix(remaining)
         if !html && signature.count < 5 { signature.append(data.prefix(5 - signature.count)) }
         if !html && signature.count == 5 && signature != Data("%PDF-".utf8) {
             failure = ReferenceFailure("The source did not return a PDF.")
             dataTask.cancel()
             return
         }
-        do { try handle.write(contentsOf: data) }
-        catch { failure = error; dataTask.cancel(); return }
         count += data.count
         if html {
             // Head parsing is limited to 192 KB, including pages without a closing head.
             head.append(data)
-            if count >= limit || (count >= 32_768 && String(decoding: head, as: UTF8.self).localizedCaseInsensitiveContains("</head>")) {
+            let previous = count - data.count
+            let start = previous < 32_768 ? 0 : previous - 6
+            if count >= limit || (count >= 32_768 && String(decoding: head[start...], as: UTF8.self).lowercased().contains("</head>")) {
                 earlyFinish = true
                 dataTask.cancel()
             }
+        } else {
+            do { try handle.write(contentsOf: data) }
+            catch { failure = error; dataTask.cancel() }
         }
     }
 
@@ -177,7 +195,8 @@ final class ReferencePDFDownload: NSObject, URLSessionDataDelegate, @unchecked S
         if let failure = failure ?? (earlyFinish ? nil : error) { continuation.resume(throwing: failure); return }
         do {
             guard let responseURL else { throw URLError(.badServerResponse) }
-            continuation.resume(returning: .init(data: try Data(contentsOf: file, options: .mappedIfSafe), url: responseURL, html: html))
+            let data = html ? head : try Data(contentsOf: file, options: .mappedIfSafe)
+            continuation.resume(returning: .init(data: data, url: responseURL, html: html))
         } catch { continuation.resume(throwing: error) }
     }
 }

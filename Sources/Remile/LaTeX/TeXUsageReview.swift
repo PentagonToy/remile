@@ -21,6 +21,7 @@ enum TeXUsageReview {
         let items: [Item]
         let referenceNote: String?
         let acronymNote: String?
+        var spacing: [String: [NSRange]] = [:]
     }
 
     struct Cleanup {
@@ -29,18 +30,22 @@ enum TeXUsageReview {
         var removed: Int { removals.count }
         let uncertain: Int
         let note: String?
+        var spacingFiles: [String] = []
     }
 
     static func cleanup(_ kind: Kind, in build: TeXBuild) throws -> Cleanup {
         let report = try inspect(build, kind: kind)
         let candidates = report.items
         let certain = candidates.filter { !$0.needsReview }
-        let files = try Dictionary(grouping: certain, by: \.file).reduce(into: [String: String]()) { files, group in
-            guard let source = build.buffers[group.key] else { throw failure("The source changed.") }
-            files[group.key] = try removing(group.value, from: source)
+        let removals = Dictionary(grouping: certain, by: \.file)
+        var files: [String: String] = [:]
+        for path in Set(removals.keys).union(report.spacing.keys) {
+            guard let source = build.buffers[path] else { throw failure("The source changed.") }
+            files[path] = try removing(removals[path] ?? [], from: source, spacing: report.spacing[path] ?? [])
         }
         return Cleanup(files: files, removals: certain, uncertain: candidates.count - certain.count,
-                       note: kind == .references ? report.referenceNote : report.acronymNote)
+                       note: kind == .references ? report.referenceNote : report.acronymNote,
+                       spacingFiles: report.spacing.keys.sorted())
     }
 
     private static let sourceLimit = 32_000_000
@@ -77,10 +82,16 @@ enum TeXUsageReview {
         }.count > 1
         let aux = try auxiliaryCommands(at: output.appendingPathExtension("aux"))
         var references: [Item] = []
+        var spacing: [String: [NSRange]] = [:]
         var referenceNote: String?
         if kind != .acronyms {
             do {
-                references = try reviewReferences(build, output: output, aux: aux, multipleMains: multipleMains)
+                if let bibliography = try bibliography(build, output: output, aux: aux) {
+                    references = try reviewReferences(bibliography, multipleMains: multipleMains)
+                    if kind == .references {
+                        spacing = extraBlankLines(bibliography, in: build, removing: Set(references.filter { !$0.needsReview }.map(\.key)))
+                    }
+                }
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -96,13 +107,40 @@ enum TeXUsageReview {
             if $0.file != $1.file { return $0.file.localizedStandardCompare($1.file) == .orderedAscending }
             return $0.range.location < $1.range.location
         }
-        return Report(items: items, referenceNote: referenceNote, acronymNote: acronymNote)
+        return Report(items: items, referenceNote: referenceNote, acronymNote: acronymNote, spacing: spacing)
     }
 
-    static func removing(_ items: [Item], from source: String) throws -> String {
+    // Only whitespace between two parsed entries qualifies. Keep indentation and the original line endings.
+    private static func extraBlankLines(_ bibliography: Bibliography, in build: TeXBuild, removing: Set<String>) -> [String: [NSRange]] {
+        var result: [String: [NSRange]] = [:]
+        for (path, rows) in Dictionary(grouping: bibliography.records.values, by: \.file) {
+            guard let text = build.buffers[path] as NSString? else { continue }
+            let entries = rows.map(\.entry).sorted { $0.range.location < $1.range.location }
+            for (left, right) in zip(entries, entries.dropFirst()) {
+                guard !removing.contains(left.record.key), !removing.contains(right.record.key) else { continue }
+                let start = NSMaxRange(left.range), count = right.range.location - start
+                guard count >= 3 else { continue }
+                let gap = text.substring(with: NSRange(location: start, length: count))
+                guard gap.allSatisfy(\.isWhitespace), let first = gap.firstIndex(where: \.isNewline),
+                      let last = gap.lastIndex(where: \.isNewline), first < last else { continue }
+                let middle = gap.index(after: first)..<last
+                guard gap[middle].contains(where: \.isNewline) else { continue }
+                let range = NSRange(middle, in: gap)
+                result[path, default: []].append(NSRange(location: start + range.location, length: range.length))
+            }
+        }
+        return result
+    }
+
+    static func removing(_ items: [Item], from source: String, spacing: [NSRange] = []) throws -> String {
         let text = NSMutableString(string: source)
         var end = text.length
+        var gaps = spacing[...]
         for item in items.sorted(by: { $0.range.location > $1.range.location }) {
+            while let gap = gaps.last, gap.location >= NSMaxRange(item.range) {
+                text.deleteCharacters(in: gap)
+                gaps.removeLast()
+            }
             guard !item.needsReview, item.range.location >= 0, item.range.length > 0, NSMaxRange(item.range) <= end else {
                 throw failure("An item changed. Review the current source again.")
             }
@@ -110,6 +148,7 @@ enum TeXUsageReview {
             else { text.deleteCharacters(in: item.range) }
             end = item.range.location
         }
+        for gap in gaps.reversed() { text.deleteCharacters(in: gap) }
         return text as String
     }
 
@@ -131,7 +170,50 @@ enum TeXUsageReview {
         text.replaceCharacters(in: NSRange(location: start, length: end - start), with: replacement)
     }
 
-    private static func reviewReferences(_ build: TeXBuild, output: URL, aux: [Token], multipleMains: Bool) throws -> [Item] {
+    private struct Bibliography {
+        let requested: Set<String>
+        let rendered: Set<String>
+        let records: [String: (file: String, entry: ReferenceBibTeX.Entry, line: Int)]
+        let aliases: [String: String]
+    }
+
+    struct CitationSource {
+        let entry: TeXSync.SourceLocation
+        let citation: TeXSync.SourceLocation
+    }
+
+    static func citedRecords(_ build: TeXBuild) throws -> (records: [ReferenceRecord], sources: [String: CitationSource]) {
+        let output = build.pdf.deletingPathExtension()
+        let aux = try auxiliaryCommands(at: output.appendingPathExtension("aux"))
+        guard let bibliography = try bibliography(build, output: output, aux: aux) else {
+            throw failure("Remove the wildcard citation to check individual references.")
+        }
+        let active = recordedSources(try read(output.appendingPathExtension("fls")), build: build)
+        var sources: [String: CitationSource] = [:]
+        let names = Set(TeXSourceTools.citationCommands).subtracting(["nocite"])
+        // Prefer the main file, then the first use in a stable file order.
+        let paths = active.sorted { lhs, rhs in
+            if lhs == build.main || rhs == build.main { return lhs != rhs && lhs == build.main }
+            return lhs < rhs
+        }
+        for path in paths where !path.lowercased().hasSuffix(".bib") {
+            guard let source = build.buffers[path] else { continue }
+            var lines = LineCursor(text: source as NSString)
+            for token in try tokens(in: source, names: names, citation: true) {
+                for key in keys(token.arg) where bibliography.requested.contains(key) {
+                    let canonical = bibliography.aliases[key] ?? key
+                    guard sources[canonical] == nil, let item = bibliography.records[canonical] else { continue }
+                    sources[canonical] = CitationSource(
+                        entry: .init(file: item.file, line: item.line - 1),
+                        citation: .init(file: path, line: lines.number(at: token.offset) - 1)
+                    )
+                }
+            }
+        }
+        return (sources.keys.sorted().compactMap { bibliography.records[$0]?.entry.record }, sources)
+    }
+
+    private static func bibliography(_ build: TeXBuild, output: URL, aux: [Token]) throws -> Bibliography? {
         let control = output.appendingPathExtension("bcf")
         let biblatex = FileManager.default.fileExists(atPath: control.path)
         var requested = Set(aux.filter { $0.name == "citation" }.flatMap { keys($0.arg) })
@@ -144,7 +226,7 @@ enum TeXUsageReview {
             sources = aux.filter { $0.name == "bibdata" }.flatMap { keys($0.arg) }
         }
         guard !sources.isEmpty else { throw failure("This build did not identify a project bibliography.") }
-        if requested.contains(where: { $0.contains("*") }) { return [] }
+        if requested.contains(where: { $0.contains("*") }) { return nil }
         let finalLog = try read(output.appendingPathExtension("log"))
         guard finalLog.range(of: #"(?i)undefined citations|Citation[^\r\n]*undefined|Please \(re\)run Biber|Please \(re\)run BibTeX"#,
                              options: .regularExpression) == nil else {
@@ -183,6 +265,12 @@ enum TeXUsageReview {
         guard aliases.allSatisfy({ records[$0.key] == nil || $0.key == $0.value }) else {
             throw failure("A citation alias collides with a bibliography key.")
         }
+        return Bibliography(requested: requested, rendered: rendered, records: records, aliases: aliases)
+    }
+
+    private static func reviewReferences(_ bibliography: Bibliography, multipleMains: Bool) throws -> [Item] {
+        let records = bibliography.records, aliases = bibliography.aliases
+        let requested = bibliography.requested, rendered = bibliography.rendered
         // Keep dependencies of entries left in the copy, even when those entries are unused by this document.
         let linked = records.values.flatMap { item in fieldLinks.flatMap { keys(item.entry.record.fields[$0] ?? "") } }
         var keep: Set<String> = []
@@ -296,21 +384,26 @@ enum TeXUsageReview {
         return (key, NSRange(location: command.range.location, length: offset - command.range.location), detail)
     }
 
-    private struct Token { let name: String; let arg: String; let next: String? }
-    private static func tokens(in source: String, names: Set<String>, pairs: Set<String> = []) throws -> [Token] {
+    private struct Token { let name: String; let arg: String; let next: String?; let offset: Int }
+    private static func tokens(in source: String, names: Set<String>, pairs: Set<String> = [], citation: Bool = false) throws -> [Token] {
         let text = source as NSString
         return try TeXSourceTools.commands(source).compactMap { command in
             guard names.contains(command.name) else { return nil }
             var offset = NSMaxRange(command.range)
-            let start = TeXSourceTools.skipSpace(text, offset)
-            if command.name == "bibitem", start < text.length, text.character(at: start) == 91 {
+            var start = TeXSourceTools.skipSpace(text, offset)
+            if citation, start < text.length, text.character(at: start) == 42 {
+                offset = start + 1
+                start = TeXSourceTools.skipSpace(text, offset)
+            }
+            while command.name == "bibitem" || citation, start < text.length, text.character(at: start) == 91 {
                 offset = try TeXSourceTools.argument(text, from: start, opening: 91, closing: 93).end
+                start = TeXSourceTools.skipSpace(text, offset)
             }
             let brace = TeXSourceTools.skipSpace(text, offset)
             guard brace < text.length, text.character(at: brace) == 123 else { return nil }
             let argument = try TeXSourceTools.argument(text, from: brace)
             let next = pairs.contains(command.name) ? try TeXSourceTools.argument(text, from: argument.end).text : nil
-            return Token(name: command.name, arg: argument.text, next: next)
+            return Token(name: command.name, arg: argument.text, next: next, offset: command.range.location)
         }
     }
 

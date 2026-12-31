@@ -90,7 +90,7 @@ struct TeXWorkspace: View {
                         }
                     }
             }
-        }.focusedSceneValue(\.workspaceActions, workspaceForeground && presentation.overleafFileReview.isEmpty ? WorkspaceActions(ask: { project.showsAssistant.toggle() }, references: toggleReferences, restorePanes: { presentation.paneReset = UUID() }, logs: toggleLogs, find: { presentation.pane = "Source"; editor.find($0) }, complete: { presentation.pane = "Source"; editor.complete() }, editorShortcuts: project.compiling ? [] : [recompileCommand]) : nil)
+        }.focusedSceneValue(\.workspaceActions, workspaceForeground && presentation.overleafFileReview.isEmpty ? WorkspaceActions(ask: { project.showsAssistant.toggle() }, references: toggleReferences, restorePanes: { presentation.paneReset = UUID() }, logs: toggleLogs, find: { presentation.pane = "Source"; editor.find($0) }, complete: { presentation.pane = "Source"; editor.complete() }, editorShortcuts: navigationCommands + (project.compiling ? [] : [recompileCommand])) : nil)
         .font(RemileType.control).background(interfaceTheme.canvas)
         .readerSettings(isPresented: $presentation.settings, initialPage: .latex, project: project)
         .remileModal(presented: project.showsSubmission) { _ in
@@ -394,8 +394,14 @@ struct TeXWorkspace: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("remile.toggleComment"))) { event in if event.object as? TeXProject === project { editor.toggleComment() } }
         .onReceive(project.$sourceJump) { jump in
-            guard let jump else { return }; presentation.pane = "Source"
+            guard let jump, project.selected == jump.location.file else { return }
+            presentation.pane = "Source"
             editor.update(project.buffers[jump.location.file] ?? "", size: CGFloat(fontSize), serif: false, document: jump.location.file)
+            if let position = jump.restore {
+                editor.restorePosition(position)
+                if let view = editor.textView { view.window?.makeFirstResponder(view) }
+                return
+            }
             if jump.synchronizing {
                 editor.revealSync(jump.location)
                 return
@@ -477,7 +483,7 @@ struct TeXWorkspace: View {
     }
 
     private var sourceControls: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: RemileControl.spacing) {
             Button { editor.textView?.undoManager?.undo() } label: { SymbolIcon(systemName: "arrow.uturn.backward") }
                 .remileHelp("Undo the last source edit (⌘Z)").disabled(editor.textView?.undoManager?.canUndo != true)
             Button { editor.textView?.undoManager?.redo() } label: { SymbolIcon(systemName: "arrow.uturn.forward") }
@@ -496,7 +502,7 @@ struct TeXWorkspace: View {
         ZStack {
             VStack(spacing: 0) {
                 if let pdf = project.pdf {
-                    HStack(spacing: 4) {
+                    HStack(spacing: RemileControl.spacing) {
                         Button {
                             if let location = preview.currentLocation() { project.syncToSource(location) }
                             presentation.pane = "Source"
@@ -505,7 +511,7 @@ struct TeXWorkspace: View {
                         Spacer(minLength: 0)
                         ReaderPageControl(current: preview.page, total: preview.pages, go: preview.go)
                         ReaderZoomControls(zoom: zoom)
-                    }.buttonStyle(RemileToolStyle()).padding(.horizontal, 8).frame(maxWidth: .infinity)
+                    }.buttonStyle(RemileToolStyle()).padding(.horizontal, RemileControl.spacing).frame(maxWidth: .infinity)
                         .frame(height: RemileControl.toolHit).background(interfaceTheme.toolbar)
                     WorkspaceRule()
                     TeXPDFPreview(document: pdf, zoom: zoom, controller: preview, jump: project.pdfJump)
@@ -556,7 +562,7 @@ struct TeXWorkspace: View {
                         .frame(width: 320, height: 480)
                 }
                 if !compact { WorkspaceRule(vertical: true).frame(height: 17) }
-                HStack(spacing: 8) {
+                HStack(spacing: RemileControl.spacing) {
                     projectName(width: min(440, geometry.size.width * 0.42))
                     if overleafConnection == nil {
                         if let problem = project.sourceSaveError {
@@ -594,19 +600,21 @@ struct TeXWorkspace: View {
                     .accessibilityLabel("Review").accessibilityAddTraits(presentation.review ? .isSelected : [])
                     .remileHelp(presentation.review ? "Show PDF" : "Review Overleaf comments and changes")
                 }
-                if !compact {
+                if geometry.size.width >= (overleafConnection == nil ? 650 : 740) {
                     Button(action: toggleReferences) {
                         SymbolIcon(systemName: "books.vertical")
                             .foregroundStyle(presentation.references ? RemileStyle.accent : RemileStyle.ink)
                     }
                     .accessibilityLabel("References").accessibilityAddTraits(presentation.references ? .isSelected : [])
-                    .remileHelp(presentation.references ? "Show PDF" : "Find a reference to cite")
+                    .remileHelp(presentation.references ? "Show PDF (⇧⌘R)" : "Find a reference to cite (⇧⌘R)")
                 }
                 TeXExportButton(project: project, overleafConnection: overleafConnection)
                     .frame(height: RemileControl.toolHit).remileHelp("Export")
                 editorOptions
+                if !compact { WorkspaceRule(vertical: true).frame(height: 17) }
                 buildStatus
                 if let overleafConnection, let overleafLibrary {
+                    OverleafPeopleButton(project: project, presence: project.collaborators, compact: compact)
                     OverleafSyncControl(library: overleafLibrary, project: project, connection: overleafConnection,
                                         compact: geometry.size.width < 1020, connectionFailed: connectionFailed) {
                         if presentation.overleafFileReview.isEmpty {
@@ -631,15 +639,20 @@ struct TeXWorkspace: View {
         }
     }
 
+    private var navigationCommands: [RemileMenuCommand] {
+        [
+            .init(title: "Previous Source Location", enabled: !project.backFiles.isEmpty, shortcut: .init("[")) { project.goBack() },
+            .init(title: "Next Source Location", enabled: !project.forwardFiles.isEmpty, shortcut: .init("]")) { project.goForward() }
+        ]
+    }
+
     private var editorCommands: [RemileMenuCommand] {
-        var commands: [RemileMenuCommand] = [
-            .init(title: "Previous Source Location", enabled: !project.backFiles.isEmpty) { project.goBack() },
-            .init(title: "Next Source Location", enabled: !project.forwardFiles.isEmpty) { project.goForward() },
+        var commands = navigationCommands + [
             .init(title: "Show PDF", startsGroup: true) {
                 returnToPDF()
                 presentation.paneReset = UUID()
             },
-            .init(title: "References", checked: presentation.references, action: toggleReferences)
+            .init(title: "References", checked: presentation.references, shortcut: .init("r", modifiers: [.command, .shift]), action: toggleReferences)
         ]
         if overleafConnection != nil {
             commands.append(.init(title: "Review", checked: presentation.review, action: toggleReview))
@@ -667,8 +680,9 @@ struct TeXWorkspace: View {
     }
 
     private var buildSeverity: TeXDiagnostic.Severity? {
-        project.compiling ? nil : TeXDiagnostics.logSeverity(project.diagnostics,
-            failed: project.compileFailed || project.setupNeeded || project.setupIssue != nil)
+        guard !project.compiling else { return nil }
+        if project.compileFailed || project.setupNeeded || project.setupIssue != nil { return .error }
+        return project.diagnosticPanel.severity
     }
 
     @ViewBuilder private var buildStatus: some View {
@@ -679,7 +693,7 @@ struct TeXWorkspace: View {
                     .foregroundStyle(severity == .error ? RemileStyle.deletion : RemileStyle.warning)
             }
             .accessibilityLabel(label)
-            .remileHelp(severity == .error ? (TeXDiagnostics.primaryError(project.diagnostics)?.message ?? "Show build errors") : "Show build warnings")
+            .remileHelp(severity == .error ? (project.diagnosticPanel.primaryError?.message ?? "Show build errors") : "Show build warnings")
             .remilePopover(isPresented: $project.setupNeeded, arrowEdge: .bottom) {
                 TeXCompileGuidance(project: project, showDiagnostics: {
                     project.setupNeeded = false
@@ -760,7 +774,7 @@ struct TeXWorkspace: View {
         presentation.paneReset = UUID()
     }
     private func projectName(width: CGFloat) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: RemileControl.spacing) {
             OverleafTagMark(tags: projectTags)
             InlineName(value: project.displayName, editing: $presentation.renameProject, rename: { project.renameProject(to: $0) }, truncation: .tail)
         }.font(RemileType.documentTitle).multilineTextAlignment(.leading)
@@ -854,8 +868,8 @@ struct TeXCompileControl: View {
             } else {
                 RemileCommandMenu(title: "Compile options", iconOnly: true, presentation: $showsOptions, commands: [
                     recompile,
-                    .init(title: "Submission check", startsGroup: true) { project.compareSubmission(compareEmbedded: true) },
-                    .init(title: "Anonymous review check") { project.compareSubmission(compareEmbedded: false, anonymousReview: true) }
+                    .init(title: "Submission check", startsGroup: true) { project.compareSubmission() },
+                    .init(title: "Anonymous review check") { project.compareSubmission(mode: .project, anonymousReview: true) }
                 ]) { SymbolIcon(systemName: "ellipsis").foregroundStyle(theme.primaryInk) }
                     .accessibilityIdentifier("latex.compile.options")
                     .remileHelp(showsPanel ? nil : "Compile options")

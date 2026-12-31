@@ -14,6 +14,7 @@ import PDFKit
     @Published private(set) var pages = 0
     private var pageObserver: NSObjectProtocol?
     private var scrollObserver: NSObjectProtocol?
+    private var pageUpdate: Task<Void, Never>?
     private weak var observedClip: NSClipView?
     private var clickMonitor: Any?
     private var pendingClick: NSEvent?
@@ -29,7 +30,7 @@ import PDFKit
         highlight?.cancel()
         self.view = view
         pageObserver = NotificationCenter.default.addObserver(forName: .PDFViewPageChanged, object: view, queue: .main) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.updatePage() }
+            MainActor.assumeIsolated { self?.schedulePageUpdate() }
         }
         updatePage()
         // PDFKit's internal text view owns selection gestures. Observe its event
@@ -40,6 +41,8 @@ import PDFKit
         }
     }
     func detach() {
+        pageUpdate?.cancel()
+        pageUpdate = nil
         if let view { readingPosition = location(at: viewportCenter(in: view)) }
         if let pageObserver { NotificationCenter.default.removeObserver(pageObserver); self.pageObserver = nil }
         observeViewport(nil)
@@ -51,6 +54,15 @@ import PDFKit
         if let scrollObserver { NotificationCenter.default.removeObserver(scrollObserver) }
         if let clickMonitor { NSEvent.removeMonitor(clickMonitor) }
         highlight?.cancel()
+    }
+    // PDFKit can post both page and scroll notifications for the same frame.
+    func schedulePageUpdate() {
+        guard pageUpdate == nil else { return }
+        pageUpdate = Task { @MainActor [weak self] in
+            guard !Task.isCancelled, let self else { return }
+            self.pageUpdate = nil
+            self.updatePage()
+        }
     }
     func updatePage() {
         observeViewport(view?.documentView?.enclosingScrollView?.contentView)
@@ -69,7 +81,7 @@ import PDFKit
         guard let clip else { return }
         clip.postsBoundsChangedNotifications = true
         scrollObserver = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: .main) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.updatePage() }
+            MainActor.assumeIsolated { self?.schedulePageUpdate() }
         }
     }
     func go(_ number: Int) {
@@ -277,7 +289,7 @@ struct TeXPDFPreview: NSViewRepresentable {
                 view.go(to: PDFDestination(page: target, at: point))
             } else { view.go(to: target) }
         }
-        Task { @MainActor in controller.updatePage() }
+        controller.schedulePageUpdate()
     }
     static func dismantleNSView(_ view: PDFView, coordinator: TeXPDFController) {
         coordinator.zoom?.detach(view)

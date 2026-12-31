@@ -30,7 +30,7 @@ Check important answers against the source. An answer is not independent verific
 
 ## Review a suggestion
 
-Select text and use the writing tools for proofreading. LaTeX errors can also request a suggested repair. Read the proposed change before applying it. Applied source edits support Undo.
+Select text and use the writing tools for proofreading. For LaTeX build errors, you can ask ChatGPT for a suggested repair. Review the proposed change before applying it. Applied source edits support Undo.
 
 For questions about a whole draft, open [Manuscript review](manuscript-review.md).
 

@@ -1,5 +1,4 @@
 import Foundation
-import CryptoKit
 import AppKit
 
 /// Sidebar organisation only. Source paths and compiler inputs never change.
@@ -12,7 +11,7 @@ enum TeXCollections {
         var expanded = true
     }
     static func location(_ root: URL) -> URL {
-        let key = SHA256.hash(data: Data(root.standardizedFileURL.path.utf8)).map { String(format: "%02x", $0) }.joined()
+        let key = SourceDigest.sha256(root.standardizedFileURL.path)
         return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("local.remile.app/Collections/" + key + ".json")
     }
     static func read(_ root: URL) -> [Group] {

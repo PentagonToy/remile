@@ -17,6 +17,7 @@ import Foundation
     private let makeChannel: () -> any OverleafLiveChannel
     private let authenticate: (UUID) async throws -> Void
     private let mayStart: () -> Bool
+    var presenceVisible = true
     typealias AttachmentWriter = (OverleafConnection, String, String, String, Data?) async throws -> Void
     private let writeAttachment: AttachmentWriter
     private var publishingFiles = false
@@ -161,6 +162,12 @@ import Foundation
             connectedAt = now
             lastConfirmedAt = now
             reader = Task { [weak self] in
+                if let id = await channel.beginPresence(), let owner = self, owner.epoch == attempt,
+                   let project = owner.project {
+                    project.collaborators.start(id: id, editor: project.sourceEditor) { [weak self] in
+                        await self?.publishCursor(attempt: attempt)
+                    }
+                }
                 for await event in channel.events {
                     guard let self, self.epoch == attempt else { return }
                     do { try await self.receive(event, channel: channel, attempt: attempt) }
@@ -461,9 +468,27 @@ import Foundation
         try await socket.submit(update)
     }
 
+    func publishCursor(attempt: UUID? = nil, force: Bool = false) async {
+        guard attempt == nil || attempt == epoch, connected, presenceVisible, mayStart(), !NetworkAccess.offline,
+              library?.offlineMode == false, library?.hasNetwork == true, let project, let socket,
+              let state = states[project.selected], heldSources[state.key.document] == nil,
+              let position = project.collaborators.position(document: state.key.document, path: project.selected, force: force) else { return }
+        await socket.sharePosition(position)
+    }
+
     private func receive(_ event: OverleafLiveSocket.Event, channel: any OverleafLiveChannel, attempt: UUID) async throws {
         try check(attempt)
         if event.name == "remileDisconnected" { throw event.failure ?? OverleafLiveWire.Failure.disconnected }
+        if event.name == "clientTracking.refresh" {
+            Task { [weak self] in await self?.publishCursor(attempt: attempt, force: true) }
+            return
+        }
+        if event.name.hasPrefix("clientTracking.") || event.name == "remileParticipants" {
+            if let project {
+                project.collaborators.receive(event, paths: paths, buffers: project.buffers) { states[$0]?.base.text }
+            }
+            return
+        }
         if OverleafLiveTree.eventNames.contains(event.name) {
             guard var next = attachmentTree ?? tree else { throw OverleafLiveWire.Failure.changedTree }
             let refreshedFile = try next.apply(event)
@@ -747,6 +772,7 @@ import Foundation
             }
             states = nextStates
             paths = current.filter { $0.value.text }.mapValues(\.path)
+            project.collaborators.remap(paths: paths)
             heldSources = heldSources.filter { paths[$0.key] != nil }
             for path in moved.values {
                 guard let state = states[path] else { continue }
@@ -886,6 +912,7 @@ import Foundation
         guard attempt == epoch else { return }
         let closed = UUID()
         epoch = closed; connected = false; connecting = false
+        project?.collaborators.clear()
         if connectedAt.map({ Date().timeIntervalSince($0) >= 60 }) == true {
             reconnectAttempts = 0
         }

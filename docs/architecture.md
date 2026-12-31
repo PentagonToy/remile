@@ -1,11 +1,13 @@
 # Architecture and decisions
 
-remile. is a native macOS document workspace. The Swift package has one executable target. The directories below are responsibility boundaries, not separate compiled packages.
+remile. is a native macOS workspace. One Swift executable shares the following components.
 
 | Area | Owners | Boundary |
 | --- | --- | --- |
 | Native readers and persistence | `ReadingSession`, PDF/Markdown sessions | Keep unsaved edits and document identity. Save/Discard owns persistence |
 | LaTeX authoring | `TeXProject` and focused compiler/history/outline helpers | Own the active project and buffers. External processes build snapshots |
+| Citation checks and Surf | `TeXUsageReview`, `ReferenceCitationLookup`, `SurfDownloadTray` | Read active build records, batch public metadata and verify PDFs before saving |
+| Extensions | `ExtensionsWorkspace` and the Copilot, Remarkable and Zotero folders | Keep provider code separate. Share folder selection controls and document digests |
 | Overleaf library | `OverleafLibrary`, `OverleafLocalCopies` | Account catalogue, on-demand worktrees and sync-checked disk cleanup |
 | Web account access | `OverleafWebIdentity`, `OverleafWebClient`, `OverleafSignInSession` | Per-profile web session with an allowlist for on-demand project listing and tags, threads, ranges and source anchors |
 | Current source synchronisation | `OverleafGit`, `OverleafGitSync`, `OverleafOnlineWorkspace` | Versioned Git transport, worktree fingerprints, isolated review copies and normal pushes |

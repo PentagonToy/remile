@@ -12,7 +12,7 @@ struct RecentReadingRow: View {
 
     private var kind: HomeDocumentKind { HomeDocumentKind(url: url, overleaf: overleaf) }
 
-    private var subtitle: String {
+    private var subtitle: (text: String, spoken: String) {
         var location = source
         if !overleaf {
             let folder = url.deletingLastPathComponent().lastPathComponent
@@ -25,8 +25,12 @@ struct RecentReadingRow: View {
                 location = folder
             }
         }
-        guard let location, !location.isEmpty else { return kind.rawValue }
-        return kind.rawValue + " · " + location
+        guard let location, !location.isEmpty else { return (kind.rawValue, kind.rawValue) }
+        let description = kind.rawValue + " · " + location
+        switch kind {
+        case .overleaf, .latexProject: return (description, description)
+        default: return (location, description)
+        }
     }
 
     var body: some View {
@@ -39,7 +43,8 @@ struct RecentReadingRow: View {
                 Text(displayName ?? url.lastPathComponent)
                     .font(RemileType.entryTitle).foregroundStyle(theme.ink)
                     .lineLimit(1).truncationMode(.middle).layoutPriority(1)
-                Text(subtitle)
+                let detail = subtitle
+                Text(detail.text).accessibilityLabel(detail.spoken)
                     .font(RemileType.small).foregroundStyle(theme.secondaryInk).lineLimit(1).truncationMode(.middle)
             }
             Spacer(minLength: 4)

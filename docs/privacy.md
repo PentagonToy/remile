@@ -20,6 +20,8 @@ Reference can send a detected DOI or arXiv identifier, or a title you choose to 
 
 ScienceDirect sign-in takes place on the publisher or institution’s website. By default, remile uses a temporary browser profile. If you choose **Remember sign-in on this Mac**, WebKit keeps the session in a separate profile on this Mac. remile does not store your password or read your browser’s cookies. Choose **More actions → Forget sign-in** on the ScienceDirect page to clear the saved profile.
 
+**Find references** queries Crossref and OpenAlex for the selected paper and its references. **Citation check** sends cited DOIs to OpenAlex, keeping the manuscript and bibliography files on your Mac.
+
 Surf can send a DOI to public indexes, including OpenAlex and Internet Archive Scholar, to find a PDF. If you save an [optional OpenAlex API key](workspace-layout.md#find-papers-with-surf), remile stores it in Keychain on this Mac. Surf sends the key to the OpenAlex content service only when requesting a fallback copy.
 
 For Aalto access in Surf, sign-in uses a separate Chrome profile on this Mac. Surf transfers only matching Aalto proxy cookies in memory to its temporary WebKit session. It does not read your regular Safari or Chrome profile, and it does not store your password. The separate Chrome profile remains on this Mac for later access.

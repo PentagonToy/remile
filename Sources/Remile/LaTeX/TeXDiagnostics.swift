@@ -24,8 +24,26 @@ struct TeXDiagnostic: Identifiable, Codable, Sendable {
 }
 
 enum TeXDiagnostics {
+    struct Panel: Sendable {
+        let entries: [TeXDiagnostic]
+        let visible: [TeXDiagnostic]
+        let grouped: [TeXDiagnostic.Severity: [TeXDiagnostic]]
+        let primaryError: TeXDiagnostic?
+        let severity: TeXDiagnostic.Severity?
+
+        init(ordered: [TeXDiagnostic]) {
+            entries = ordered
+            visible = withoutFollowUps(ordered)
+            grouped = Dictionary(grouping: visible, by: \.severity)
+            primaryError = firstError(in: ordered)
+            severity = logSeverity(ordered)
+        }
+    }
+
     static func displayed(_ entries: [TeXDiagnostic]) -> [TeXDiagnostic] {
-        let ordered = prioritised(entries)
+        withoutFollowUps(prioritised(entries))
+    }
+    private static func withoutFollowUps(_ ordered: [TeXDiagnostic]) -> [TeXDiagnostic] {
         guard ordered.contains(where: { $0.severity == .error && !isFollowUp($0) }) else { return ordered }
         return ordered.filter { !isFollowUp($0) }
     }
@@ -91,23 +109,31 @@ enum TeXDiagnostics {
         return warning ? .warning : nil
     }
     static func primaryError(_ entries: [TeXDiagnostic]) -> TeXDiagnostic? {
-        let errors = prioritised(entries).filter { $0.severity == .error }
+        firstError(in: prioritised(entries))
+    }
+    private static func firstError(in ordered: [TeXDiagnostic]) -> TeXDiagnostic? {
+        let errors = ordered.lazy.filter { $0.severity == .error }
         return errors.first { entry in
             !["Emergency stop", "Fatal error occurred", "Latexmk: Errors", "Latexmk: Could not"].contains(where: entry.message.contains)
         } ?? errors.first
     }
+    private static let location = try! NSRegularExpression(pattern: #"^(.+?):(\d+):\s*(.+)$"#)
+    private static let inputLine = try! NSRegularExpression(pattern: #"(?:\b(?:input )?lines?\s+|^l\.)\s*(\d+)"#)
+    private static let groups = try! NSRegularExpression(pattern: #"\((?:"([^"]+\.(?:tex|ltx|sty|cls|bbl|cfg|def|fd))"|([^\s()"]+\.(?:tex|ltx|sty|cls|bbl|cfg|def|fd)))(?=[\s()]|$)|[()]"#, options: .caseInsensitive)
+    private static let continuation = try! NSRegularExpression(pattern: #"^\s*\([\w.@-]+\)\s{2,}(.+)$"#)
+    private static let box = try! NSRegularExpression(pattern: #"^(?:Overfull|Underfull) \\[hv]box .*?(?:at lines? \d+(?:--\d+)?|while \\output is active)"#)
+
+    private static func hasBiberWarning(_ line: String) -> Bool {
+        line.utf8.contains(UInt8(ascii: ">")) && line.contains("> WARN - ")
+    }
+
     /// Parses file-line diagnostics and LaTeX's wrapped warnings; raw output is retained separately.
     static func parse(_ log: String) -> [TeXDiagnostic] {
         let allLines = log.components(separatedBy: .newlines)
         // Earlier passes can contain undefined citations that the final pass resolves.
         let finalPass = allLines.lastIndex { $0.hasPrefix("This is XeTeX") || $0.hasPrefix("This is pdfTeX") || $0.hasPrefix("This is Lua") } ?? 0
-        let biberWarnings = allLines[..<finalPass].filter { $0.contains("> WARN - ") }
-        let lines = Array(allLines[finalPass...]) + biberWarnings
-        let location = try! NSRegularExpression(pattern: #"^(.+?):(\d+):\s*(.+)$"#)
-        let inputLine = try! NSRegularExpression(pattern: #"(?:\b(?:input )?lines?\s+|^l\.)\s*(\d+)"#)
-        let groups = try! NSRegularExpression(pattern: #"\((?:"([^"]+\.(?:tex|ltx|sty|cls|bbl|cfg|def|fd))"|([^\s()"]+\.(?:tex|ltx|sty|cls|bbl|cfg|def|fd)))(?=[\s()]|$)|[()]"#, options: .caseInsensitive)
-        let continuation = try! NSRegularExpression(pattern: #"^\s*\([\w.@-]+\)\s{2,}(.+)$"#)
-        let box = try! NSRegularExpression(pattern: #"^(?:Overfull|Underfull) \\[hv]box .*?(?:at lines? \d+(?:--\d+)?|while \\output is active)"#)
+        let biberWarnings = allLines[..<finalPass].filter(hasBiberWarning)
+        let lines = finalPass == 0 ? allLines : Array(allLines[finalPass...]) + biberWarnings
         var result: [TeXDiagnostic] = [], seen = Set<String>(), files: [String?] = []
         func sourceLine(_ text: String) -> Int? {
             let value = text as NSString
@@ -115,6 +141,7 @@ enum TeXDiagnostics {
             return Int(value.substring(with: match.range(at: 1)))
         }
         func trackFiles(_ line: String, in value: NSString) {
+            guard line.utf8.contains(UInt8(ascii: "(")) || line.utf8.contains(UInt8(ascii: ")")) else { return }
             for match in groups.matches(in: line, range: NSRange(location: 0, length: value.length)) {
                 if value.character(at: match.range.location) == 41 {
                     if !files.isEmpty { files.removeLast() }
@@ -127,16 +154,19 @@ enum TeXDiagnostics {
         for (index, line) in lines.enumerated() {
             var file: String?, number: Int?, text = line.trimmingCharacters(in: .whitespaces), severity: TeXDiagnostic.Severity?
             let ns = line as NSString
-            if let match = location.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) {
+            let hasColon = line.utf8.contains(UInt8(ascii: ":"))
+            let biberWarning = hasBiberWarning(text)
+            if hasColon, let match = location.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) {
                 file = ns.substring(with: match.range(at: 1)); number = Int(ns.substring(with: match.range(at: 2)))
                 text = ns.substring(with: match.range(at: 3)); severity = text.localizedCaseInsensitiveContains("warning") ? .warning : .error
-            } else if text.hasPrefix("! ") || text.hasPrefix("Runaway argument?") || text.contains("LaTeX Error:") || text.contains("Package ") && text.contains(" Error:") { severity = .error }
+            } else if text.hasPrefix("! ") || text.hasPrefix("Runaway argument?")
+                        || (hasColon && text.contains(" Error:") && (text.contains("LaTeX Error:") || text.contains("Package "))) { severity = .error }
             else if text.hasPrefix("Overfull ") || text.hasPrefix("Underfull ") { severity = .info }
-            else if text.contains("Warning:") || text.contains("> WARN - ") { severity = .warning }
+            else if biberWarning || (hasColon && text.contains("Warning:")) { severity = .warning }
             else if text.hasPrefix("Latexmk: Errors") || text.hasPrefix("Latexmk: Could not") || text.hasPrefix("Submission check failed:") { severity = .error }
             guard let severity else { trackFiles(line, in: ns); continue }
-            if file == nil, !text.contains("> WARN - "), !text.hasPrefix("Latexmk:"),
-               !text.hasPrefix("Submission check failed:") { file = files.reversed().compactMap { $0 }.first }
+            if file == nil, !biberWarning, !text.hasPrefix("Latexmk:"),
+               !text.hasPrefix("Submission check failed:") { file = files.lazy.reversed().compactMap { $0 }.first }
             if severity == .warning {
                 for next in lines[(index + 1)..<min(lines.count, index + 5)] {
                     let value = next as NSString

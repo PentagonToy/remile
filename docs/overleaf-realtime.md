@@ -10,6 +10,12 @@ remile opens a cached copy, restores any locally saved edits, then checks Overle
 | **Review changes** | Compare versions. remile keeps recovery copies when it cannot merge safely. |
 | Draft marker in the source margin | Click to read your saved text near the current edit. Scroll for more or select text to copy it. |
 
+## Choose between overlapping edits
+
+When **Review changes** offers **Conflicts**, choose **This Mac** or **Overleaf** for each highlighted section. Independent edits from both sides stay in the combined text. **Compare** lets you choose a whole file instead. This replaces any section choices for that file. Files with a deletion or ambiguous conflict markers require a whole-file choice.
+
+Choose **Preview combined** to read the result. Once you have resolved every file, choose **Apply combined changes** and then **Update this Mac** or **Publish to Overleaf**. Updating this Mac keeps the result locally until the next sync. Automatic draft recovery works separately.
+
 ## When changes sync
 
 remile queues edits after one second of quiet, or after eight seconds of continuous typing. During active collaboration, automatic checks start at least eight seconds apart. A local or remote edit keeps the faster schedule active for 45 seconds. Idle editors check every 30 to 60 seconds.

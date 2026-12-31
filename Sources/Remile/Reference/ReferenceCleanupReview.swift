@@ -44,7 +44,7 @@ struct ReferenceCleanupReview: View {
                 RemileSegmentedControl(title: "Review", selection: $state.tab, options: [0, 1],
                                        label: { $0 == 0 ? "Metadata · \(state.changes.count)" : "Duplicates · \(duplicates.count)" })
                     .disabled(state.loading)
-                    .padding(.horizontal, 20).padding(.vertical, 12)
+                    .padding(.horizontal, RemileDialogSize.margin).padding(.vertical, 12)
                 WorkspaceRule(subdued: true)
             }
             if state.loading {
@@ -73,7 +73,7 @@ struct ReferenceCleanupReview: View {
                                 if group.id != duplicates.last?.id { WorkspaceRule(subdued: true) }
                             }
                         }
-                    }.padding(.horizontal, 20).padding(.vertical, 4).scrollContentGutter()
+                    }.padding(.horizontal, RemileDialogSize.margin).padding(.vertical, 4).scrollContentGutter()
                 }.frame(maxHeight: .infinity)
             }
             RemileActionBar {

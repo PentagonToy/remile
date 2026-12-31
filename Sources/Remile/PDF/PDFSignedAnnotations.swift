@@ -1,5 +1,4 @@
 import PDFKit
-import CryptoKit
 import Security
 
 /// Retain the signed revision verbatim. Only page Annots and newly allocated annotation objects may change.
@@ -333,6 +332,6 @@ final class PDFSignedAnnotations {
             default: return Data(file.bytes[value.range])
             }
         }
-        return SHA256.hash(data: try encode(file.object(ref))).map { String(format: "%02x", $0) }.joined()
+        return SourceDigest.sha256(try encode(file.object(ref)))
     }
 }

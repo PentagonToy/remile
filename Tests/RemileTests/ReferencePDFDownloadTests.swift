@@ -29,6 +29,10 @@ private final class PDFDownloadFixture: URLProtocol {
         } else {
             let prefix = path == "/invalid" ? Data("wrong".utf8) : Data("%PDF-".utf8)
             client?.urlProtocol(self, didLoad: prefix)
+            if path == "/progress" {
+                client?.urlProtocol(self, didLoad: Data(repeating: 65, count: 300_000))
+                Thread.sleep(forTimeInterval: 0.6)
+            }
             for _ in 0..<13 { client?.urlProtocol(self, didLoad: Data(repeating: 65, count: 256_000)) }
         }
         client?.urlProtocolDidFinishLoading(self)
@@ -37,7 +41,7 @@ private final class PDFDownloadFixture: URLProtocol {
 
 final class ReferencePDFDownloadTests: XCTestCase {
     private func download(_ path: String, allowedHosts: Set<String> = ["example.org"],
-                          sensitiveHeaders: Set<String> = []) throws -> (ReferencePDFDownload, URL) {
+                          sensitiveHeaders: Set<String> = [], busyHosts: Set<String> = []) throws -> (ReferencePDFDownload, URL) {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         let file = directory.appendingPathComponent("download")
@@ -46,7 +50,18 @@ final class ReferencePDFDownloadTests: XCTestCase {
         configuration.protocolClasses = [PDFDownloadFixture.self]
         let request = URLRequest(url: URL(string: "https://example.org" + path)!)
         return (try ReferencePDFDownload(request: request, configuration: configuration, file: file,
-                                         allowedHosts: allowedHosts, sensitiveHeaders: sensitiveHeaders), directory)
+                                         allowedHosts: allowedHosts, sensitiveHeaders: sensitiveHeaders, busyHosts: busyHosts), directory)
+    }
+
+    func testAliasRedirectDoesNotRevisitBusyRepository() throws {
+        let (download, directory) = try download("/pdf", allowedHosts: ["example.org", "busy.example.org"],
+                                                 busyHosts: ["busy.example.org"])
+        defer { download.cancel(); try? FileManager.default.removeItem(at: directory) }
+        let source = URL(string: "https://example.org/article")!
+        let task = URLSession.shared.dataTask(with: source)
+        let response = try XCTUnwrap(HTTPURLResponse(url: source, statusCode: 302, httpVersion: nil, headerFields: nil))
+        let next = URLRequest(url: URL(string: "https://busy.example.org/article")!)
+        download.urlSession(.shared, task: task, willPerformHTTPRedirection: response, newRequest: next) { XCTAssertNil($0) }
     }
 
     func testPostRedirectCannotForwardBodyToAnotherHost() throws {
@@ -96,6 +111,19 @@ final class ReferencePDFDownloadTests: XCTestCase {
             do { _ = try await request.run(); XCTFail("Expected rejection for \(path)") }
             catch is ReferenceFailure {}
         }
+    }
+
+    func testDiscoveryTimeoutAllowsOnlyAnActivePDFToFinish() async throws {
+        let (active, folder) = try download("/progress")
+        defer { active.cancel(); try? FileManager.default.removeItem(at: folder) }
+        let result = try await active.run(discoveryDeadline: Date().addingTimeInterval(0.35))
+        XCTAssertEqual(result.data.count, 3_628_005)
+        let (stalled, other) = try download("/held")
+        defer { stalled.cancel(); try? FileManager.default.removeItem(at: other) }
+        do {
+            _ = try await stalled.run(discoveryDeadline: Date().addingTimeInterval(0.1))
+            XCTFail("No response before the deadline")
+        } catch { XCTAssertEqual((error as? URLError)?.code, .timedOut) }
     }
 
     func testHTMLAndCancellationBeforeStart() async throws {

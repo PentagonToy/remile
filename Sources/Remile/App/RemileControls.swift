@@ -61,7 +61,7 @@ struct RemileActionStyle: ButtonStyle {
                     }
                 }
             }
-            .popFrame(raised, radius: theme.controlRadius, depth: enabled ? (emphasis == .primary ? 3 : 2) : 0,
+            .popFrame(raised, radius: theme.controlRadius, depth: enabled ? (emphasis == .primary ? 2 : 1) : 0,
                       pressed: configuration.isPressed)
             .contentShape(shape)
             .modifier(RemilePointerFeedback())
@@ -83,7 +83,7 @@ struct RemileSwitchStyle: ToggleStyle {
         return Button { configuration.isOn.toggle() } label: {
             HStack(spacing: RemileControl.spacing) {
                 if showsLabel {
-                    configuration.label.foregroundStyle(RemileStyle.ink)
+                    configuration.label.foregroundStyle(theme.ink)
                     Spacer(minLength: RemileControl.spacing)
                 }
                 track.fill(trackColor(on: on, retro: retro))
@@ -216,7 +216,7 @@ struct RemileMenuLabel<Label: View>: View {
                     .allowsHitTesting(false)
             }
         }
-        .popFrame(theme == .pop, radius: theme.controlRadius, depth: enabled ? 2 : 0)
+        .popFrame(theme == .pop, radius: theme.controlRadius, depth: enabled ? 1 : 0)
         .contentShape(Rectangle())
         .modifier(RemilePointerFeedback())
         .opacity(enabled ? 1 : 0.4)

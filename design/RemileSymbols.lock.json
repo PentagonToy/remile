@@ -83,8 +83,8 @@
       "variants": "all"
     },
     "reference": {
-      "source": "d58ba4e0a34d27bbf7c63e4430e421fbfc4ca96f17654da4cc2708f5938d4ac0",
-      "asset": "962762eb3568eb261be36ddf3ff4ea2e76a11b7c5d9d3dda39c9e91512340720",
+      "source": "286000551d1b71c448affce59cfbe064218a0b51cef2a88f64b7e4d6912a59ec",
+      "asset": "fd3ea4538934047351e2e147f20f0eb03fc5347ed678192f47ffd6bc1077d781",
       "variants": "all"
     },
     "remarkable-scribble": {
@@ -93,8 +93,8 @@
       "variants": "all"
     },
     "overleaf": {
-      "source": "9d14309464277fd5d4ae25e9ab5673cd06060d33f5dd14c5bfa5da8b3b5d5eae",
-      "asset": "2d95da116ec0ce21bbfd82039a75ce7124231011380dff5cb4aa5efe14c08345",
+      "source": "d28fb97d136dde023f6515e92ceb806981d3aeb096a8a6827578da3c1748d7d1",
+      "asset": "a78710f6e565e2eb737103f7e6986a8552a0207a74ed48ee219f062ff450a01b",
       "variants": "all"
     },
     "extensions": {
@@ -103,8 +103,8 @@
       "variants": "all"
     },
     "shelter": {
-      "source": "20c3c3a9fb87123766fa33a46fa9f03ca05010f4ece8129cdb08f63642778b1f",
-      "asset": "92b83e8c22fed294ea8096507c56f358f08ca733ea666ffb2941bcef3b0aa015",
+      "source": "3707150b8fe1f7d4c957d902166bb3079e50b7fde09394ec29bacf4a5269bc9d",
+      "asset": "891b9f386ae8f1d3e051779a52f86d8d65f8a19211504b3395a0ae8d7f3001c7",
       "variants": "all"
     },
     "file-pdf": {
@@ -153,8 +153,8 @@
       "variants": "all"
     },
     "zotero": {
-      "source": "981cbcc7a9d9761ef9abf55d6ed43d10d194067e5880098a6ca8825a25427204",
-      "asset": "d5b651a0147d42f0db6ec8d477716e725e4fcff2fa1185e8aaa4f79c58d1c12d",
+      "source": "651c3f07ac2cb873b1ac9df9c465831a8cb0dd088aac109c0fa878824f5c8c8e",
+      "asset": "63ba3e77b2c50de2650904b284929122a4e586b3d5ded1307f01aa509c55a2a6",
       "variants": "all"
     },
     "comment": {

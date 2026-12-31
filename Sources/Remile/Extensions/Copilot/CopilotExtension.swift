@@ -19,8 +19,12 @@ struct CopilotCompletionContext {
     init?(latex source: String, cursor: Int, prefix: InlineWordCompletion?, allowsCode: Bool = false) {
         guard allowsCode || prefix != nil, cursor >= 0,
               let point = Range(NSRange(location: cursor, length: 0), in: source)?.lowerBound else { return nil }
-        let lineEnding = source.contains(where: { $0 == "\r\n" }) ? "\r\n" : source.contains("\r") ? "\r" : "\n"
-        self.init(before: String(source[..<point]), after: String(source[point...]),
+        // Positions and edit checks must refer to the same excerpt sent to the server.
+        let before = String(source[..<point].suffix(4_000))
+        let after = String(source[point...].prefix(1_000))
+        let lineEnding = before.contains("\r\n") || after.contains("\r\n") ? "\r\n"
+            : before.contains("\r") || after.contains("\r") ? "\r" : "\n"
+        self.init(before: before, after: after,
                   prefix: prefix, allowsCode: allowsCode, lineEnding: lineEnding)
     }
 
@@ -35,14 +39,23 @@ struct CopilotCompletionContext {
         self.lineEnding = lineEnding
     }
 
-    // The server can suppress prose completions in the middle of a line. Move
-    // following prose to a separate line in the request only. Keep the original
-    // text and UTF-16 offsets for validation, including any closing punctuation.
+    // Keep an existing math closer on the next line in the request only. The
+    // language server can otherwise suppress the suggestion before inference.
+    private var mathCloser: String? {
+        guard allowsCode, let index = Range(NSRange(location: cursor, length: 0), in: source)?.lowerBound,
+              let closer = ["$$", "$", "\\)", "\\]"].first(where: { source[index...].hasPrefix($0) }),
+              TeXMathEditing.isInMath(source as NSString, caret: cursor) else { return nil }
+        return closer
+    }
+
     var requestSource: String {
-        guard !allowsCode, cursor < source.utf16.count,
+        guard cursor < source.utf16.count,
               let index = Range(NSRange(location: cursor, length: 0), in: source)?.lowerBound,
               !source[index].isNewline else { return source }
         let tail = source[index...]
+        if allowsCode {
+            return mathCloser == nil ? source : source[..<index] + "\n" + tail
+        }
         let line = tail.prefix(while: { !$0.isNewline })
         if line.allSatisfy({ ")]”’.,;:!?".contains($0) || $0.isWhitespace }) {
             return String(source[..<index] + tail.dropFirst(line.count))
@@ -83,6 +96,9 @@ struct CopilotCompletionContext {
               let startRow = start["line"], let endRow = end["line"],
               let startColumn = start["character"], let endColumn = end["character"],
               allowsCode || (startRow == row && endRow == row) else { return nil }
+        // A server range beyond the virtual line break has no direct source offset.
+        let closer = mathCloser
+        if closer != nil, endRow != row || endColumn != column { return nil }
         let document = source as NSString
         func offset(_ line: Int, _ column: Int) -> Int? {
             guard line >= 0, column >= 0 else { return nil }
@@ -118,7 +134,16 @@ struct CopilotCompletionContext {
         let addition = insertion[added]
         let before = source[..<left.upperBound], after = source[right.lowerBound...]
         if allowsCode {
-            let code = removingRepeatedClosingBraces(addition, before: before, after: after)
+            var code = removingRepeatedClosingBraces(addition, before: before, after: after)
+            if let closer {
+                if code.hasSuffix(closer), !code.dropLast(closer.count).hasSuffix("\\") {
+                    code.removeLast(closer.count)
+                }
+                guard !code.contains(closer) else { return nil }
+                if closer == "$" || closer == "\\(" {
+                    guard !code.contains("\n") else { return nil }
+                }
+            }
             guard code.utf16.count <= 65_536, !code.allSatisfy(\.isWhitespace),
                   code.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) || $0 == "\n" || $0 == "\t" }),
                   code.unicodeScalars.allSatisfy({ $0.value != 0xfffc }) else { return nil }

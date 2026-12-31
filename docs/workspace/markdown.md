@@ -16,6 +16,8 @@ In **Split**, formatting and Find sit above **Source**. Zoom and preview control
 
 Paste maths from ChatGPT or another editor to convert `\(…\)` to `$…$` and `\[…\]` to `$$…$$`. Code examples and existing dollar delimiters stay as written. Undo removes the paste in one step.
 
+Inside maths, type `\` for local TeX commands. Use the arrow keys to preview a template and Tab or Return to insert it. Try `@/` for a fraction or `@a` for alpha. [Inline writing suggestions](../assistant.md#inline-suggestions) pause in maths, code and link destinations.
+
 The preview supports aligned and multiline equations, matrices, `array` with plain `l`, `c` and `r` columns, and commands such as `\boxed`, `\cfrac`, `\xmapsto` and `\xrightleftharpoons`. When a formula shows its source, hover over it to see the reason.
 
 The arrow beside a web link in Markdown or Search means it opens in your browser.
@@ -26,7 +28,7 @@ Keep local images beside the document or in a subfolder. Remote images use a loc
 
 Press `⌘F` to open Find below the source. Read mode switches to Edit so matches and replacements refer to the actual Markdown text. `⌥⌘F` opens Find and Replace. Use `⌘G` and `⇧⌘G` for the next and previous match. Match case, whole words and regular expressions are available beside the query or in Search options in a narrow pane. Escape closes the bar. Replace All is one undoable edit.
 
-Find and TeX command suggestions run locally. Find releases its result snapshot when closed, and it does not trigger AI suggestions. Inside maths, type a backslash and a letter to see supported TeX commands, or press `⌥Escape` after a backslash. Use the arrow keys to preview a maths template and press Tab or Return to insert it. [Inline writing suggestions](../assistant.md#inline-suggestions) use your chosen provider.
+Find runs locally and does not trigger AI suggestions.
 
 Select a formula and choose **Equation Templates → Save Selection as Template** from the context menu. Markdown and LaTeX share the same templates. Choose a template by name to insert its saved source. Insert a formula saved without delimiters inside `$…$` or `$$…$$` to render it.
 

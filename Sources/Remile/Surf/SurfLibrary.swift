@@ -139,6 +139,11 @@ enum SurfLibrary: String {
             let title = ReferenceKind.classify(paper) == .article ? "Open article" : "Open source"
             return (title, source)
         }
+        if paper.type == "book", var search = URLComponents(string: "https://openlibrary.org/search") {
+            let query = ReferenceBookLookup.isbn(paper.fields["isbn"] ?? "").map { "isbn:" + $0 } ?? paper.displayTitle
+            search.queryItems = [.init(name: "q", value: query)]
+            if !query.isEmpty, let url = search.url { return ("Search Open Library", url) }
+        }
         return nil
     }
 

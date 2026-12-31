@@ -1,7 +1,5 @@
 import SwiftUI
 
-extension Notification.Name { static let remileReplayTour = Notification.Name("remile.replayTour") }
-
 struct TourTarget: PreferenceKey {
     static var defaultValue: [String: Anchor<CGRect>] = [:]
     static func reduce(value: inout [String: Anchor<CGRect>], nextValue: () -> [String: Anchor<CGRect>]) { value.merge(nextValue(), uniquingKeysWith: { _, new in new }) }
@@ -46,10 +44,10 @@ final class WelcomeTourProgress: ObservableObject {
     ]
     static let completedPreference = "welcome.tourCompleted.v1"
     @AppStorage(WelcomeTour.completedPreference) private var completed = false
-    @StateObject private var state: WelcomeTourProgress
-    init(enabled: Bool, progress: WelcomeTourProgress? = nil) {
+    @ObservedObject private var state: WelcomeTourProgress
+    init(enabled: Bool, progress: WelcomeTourProgress) {
         self.enabled = enabled
-        _state = StateObject(wrappedValue: progress ?? WelcomeTourProgress())
+        state = progress
     }
     @RemileMotionDisabled private var reduceMotion
     @Environment(\.workspaceVisualTheme) private var theme
@@ -72,7 +70,6 @@ final class WelcomeTourProgress: ObservableObject {
                 }
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .remileReplayTour)) { _ in state.step = 0; state.replay = true }
     }
     private func card(_ item: Step) -> some View {
         let last = state.step == Self.steps.count - 1

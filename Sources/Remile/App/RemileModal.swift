@@ -123,7 +123,7 @@ struct RemilePrompt<Content: View>: View {
             }
             RemileActionRow { actions }
         }
-        .padding(18).frame(width: size.width(
+        .padding(RemileDialogSize.margin).frame(width: size.width(
             in: min(availableWidth ?? .infinity, viewport?.width ?? .infinity)
         ))
         .font(theme.controlFont).foregroundStyle(theme.ink).tint(theme.accent)
@@ -156,7 +156,7 @@ struct RemileNotice: View {
                     .keyboardShortcut(.defaultAction)
             }
         }
-        .padding(18).remileDialogSize(.confirmation)
+        .padding(RemileDialogSize.margin).remileDialogSize(.confirmation)
         .onExitCommand(perform: close)
     }
 }
@@ -182,7 +182,7 @@ struct RemileSaveDecision: View {
             if !message.isEmpty { RemileDialogMessage(message) }
             RemileActionRow { actions }
         }
-        .padding(18).remileDialogSize(saveTitle == nil ? .confirmation : .decision)
+        .padding(RemileDialogSize.margin).remileDialogSize(saveTitle == nil ? .confirmation : .decision)
         .onExitCommand { choose(.cancel) }
     }
 

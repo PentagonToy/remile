@@ -11,7 +11,7 @@
     {
       "name": "apple.intelligence",
       "sources": [
-        "Sources/Remile/Extensions/CopilotControls.swift"
+        "Sources/Remile/Extensions/Copilot/CopilotControls.swift"
       ]
     },
     {
@@ -146,6 +146,7 @@
       "sources": [
         "Sources/Remile/App/RemileApp.swift",
         "Sources/Remile/LaTeX/TeXSetupGuide.swift",
+        "Sources/Remile/LaTeX/TeXSubmissionCheck.swift",
         "Sources/Remile/LaTeX/TeXWorkspace.swift",
         "Sources/Remile/Overleaf/OverleafViews.swift"
       ]
@@ -208,6 +209,7 @@
         "Sources/Remile/Convert/ConvertWorkspace.swift",
         "Sources/Remile/LaTeX/TeXProjectSidebar.swift",
         "Sources/Remile/Overleaf/OverleafLibraryWorkspace.swift",
+        "Sources/Remile/Overleaf/OverleafPeopleButton.swift",
         "Sources/Remile/Reference/ReferenceHarbour.swift",
         "Sources/Remile/Reference/ReferencePreview.swift",
         "Sources/Remile/Search/LibrarySearchView.swift",
@@ -227,6 +229,7 @@
       "name": "circle",
       "sources": [
         "Sources/Remile/Overleaf/OverleafAttachmentReview.swift",
+        "Sources/Remile/Overleaf/OverleafViews.swift",
         "Sources/Remile/PDF/PDFDrawing.swift"
       ]
     },
@@ -240,18 +243,6 @@
       "name": "circle.lefthalf.filled",
       "sources": [
         "Sources/Remile/LaTeX/TeXWorkspace.swift"
-      ]
-    },
-    {
-      "name": "cloud",
-      "sources": [
-        "Sources/Remile/LaTeX/TeXRepairReview.swift"
-      ]
-    },
-    {
-      "name": "cloud.fill",
-      "sources": [
-        "Sources/Remile/LaTeX/TeXRepairReview.swift"
       ]
     },
     {
@@ -368,6 +359,7 @@
       "sources": [
         "Sources/Remile/LaTeX/TeXLogPanel.swift",
         "Sources/Remile/LaTeX/TeXSetupGuide.swift",
+        "Sources/Remile/LaTeX/TeXSubmissionCheck.swift",
         "Sources/Remile/LaTeX/TeXWorkspace.swift"
       ]
     },
@@ -382,8 +374,8 @@
       "sources": [
         "Sources/Remile/App/RemileControls.swift",
         "Sources/Remile/App/StorageSettings.swift",
-        "Sources/Remile/Extensions/RemarkableFolderPicker.swift",
-        "Sources/Remile/Extensions/ZoteroExtension.swift",
+        "Sources/Remile/Extensions/Remarkable/RemarkableFolderPicker.swift",
+        "Sources/Remile/Extensions/Zotero/ZoteroExtension.swift",
         "Sources/Remile/Home/HomeDashboard.swift",
         "Sources/Remile/Home/WelcomeTour.swift",
         "Sources/Remile/LaTeX/TeXFileTree.swift",
@@ -740,7 +732,7 @@
       "name": "sparkle.magnifyingglass",
       "sources": [
         "Sources/Remile/Assistant/AIControls.swift",
-        "Sources/Remile/Extensions/CopilotControls.swift",
+        "Sources/Remile/Extensions/Copilot/CopilotControls.swift",
         "Sources/Remile/Home/WelcomeTour.swift"
       ]
     },
@@ -748,7 +740,7 @@
       "name": "sparkles",
       "sources": [
         "Sources/Remile/Assistant/AIControls.swift",
-        "Sources/Remile/Extensions/CopilotControls.swift",
+        "Sources/Remile/Extensions/Copilot/CopilotControls.swift",
         "Sources/Remile/LaTeX/TeXDiagnosticAdviceView.swift"
       ]
     },
@@ -871,7 +863,7 @@
       "name": "text.book.closed",
       "sources": [
         "Sources/Remile/App/RemileControls.swift",
-        "Sources/Remile/Extensions/CopilotControls.swift",
+        "Sources/Remile/Extensions/Copilot/CopilotControls.swift",
         "Sources/Remile/Markdown/EditorWritingReview.swift",
         "Sources/Remile/Reference/ReferenceKind.swift"
       ]
@@ -893,7 +885,7 @@
     {
       "name": "text.cursor",
       "sources": [
-        "Sources/Remile/Extensions/CopilotControls.swift"
+        "Sources/Remile/Extensions/Copilot/CopilotControls.swift"
       ]
     },
     {
@@ -934,7 +926,7 @@
     {
       "name": "tray.full",
       "sources": [
-        "Sources/Remile/Extensions/ZoteroExtension.swift",
+        "Sources/Remile/Extensions/Zotero/ZoteroExtension.swift",
         "Sources/Remile/Reference/ReferenceWorkspace.swift"
       ]
     },
@@ -982,7 +974,7 @@
     {
       "name": "z.square",
       "sources": [
-        "Sources/Remile/Extensions/ZoteroExtension.swift"
+        "Sources/Remile/Extensions/Zotero/ZoteroExtension.swift"
       ]
     }
   ]

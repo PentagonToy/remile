@@ -456,7 +456,7 @@ final class TeXProjectInputTests: XCTestCase {
         let file = "main.tex"
         let setup = #"\usepackage{mhchem,xcolor}"# + "\n"
         let definitions = #"\newcommand{\cal}{} \newcommand{\capsdefault}{} \newcommand{\capsshape}{}"# + "\n" +
-            #"\newcommand{\zonal}{} \newcommand{\zvalue}{}"#
+            #"\newcommand{\zonal}{} \newcommand{\zvalue}{} \newcommand{\frcoeff}[1]{}"#
         func labels(_ body: String, prefix: String) async throws -> [String] {
             let source = setup + body + prefix
             let selection = NSRange(location: source.utf16.count, length: 0)
@@ -478,6 +478,9 @@ final class TeXProjectInputTests: XCTestCase {
         XCTAssertEqual(exact.first, #"\cite{}"#)
         let math = try await labels(chemistry + "$x ", prefix: #"\c"#)
         XCTAssertEqual(math.first, #"\cdot"#)
+        let literal = try await labels("$x ", prefix: #"\frc"#)
+        XCTAssertEqual(literal.first, #"\frcoeff{}"#)
+        XCTAssertFalse(literal.contains(#"\frac{}{}"#))
 
         for (body, prefix, expected) in [("", #"\s"#, #"\section{}"#), ("", #"\r"#, #"\ref{}"#),
                                          ("", #"\i"#, #"\includegraphics{}"#), ("$x ", #"\f"#, #"\frac{}{}"#)] {
@@ -1042,6 +1045,17 @@ final class TeXProjectInputTests: XCTestCase {
         XCTAssertEqual(diagnostics[0].displayMessage, "Font shape unavailable size substituted on input line 7.")
         XCTAssertFalse(diagnostics[1].message.contains("ignored"))
         XCTAssertFalse(diagnostics[2].message.contains("[]"))
+        project.diagnostics = diagnostics
+        XCTAssertEqual(project.diagnosticPanel.visible.map(\.id), TeXDiagnostics.displayed(diagnostics).map(\.id))
+        XCTAssertEqual(project.diagnosticPanel.grouped[.warning]?.count, 2)
+        XCTAssertEqual(project.diagnosticPanel.severity, .warning)
+        project.diagnostics = TeXDiagnostics.parse("! Emergency stop.\n./main.tex:3: Undefined control sequence.")
+        XCTAssertEqual(project.diagnosticPanel.visible.count, 1)
+        XCTAssertEqual(project.diagnosticPanel.primaryError?.line, 3)
+        XCTAssertNil(project.diagnosticPanel.grouped[.warning])
+        project.diagnostics = []
+        XCTAssertNil(project.diagnosticPanel.primaryError)
+        XCTAssertNil(project.diagnosticPanel.severity)
         project.reveal(diagnostics[1])
         XCTAssertEqual(project.selected, file)
         XCTAssertEqual(project.sourceJump?.location.line, 11)

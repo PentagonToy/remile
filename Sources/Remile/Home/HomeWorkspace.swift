@@ -7,12 +7,10 @@ struct HomeWorkspace: View {
     var loadOnAppear = true
     var showsNavigation = true
     var tourProgress: WelcomeTourProgress? = nil
-    private var tour: WelcomeTourProgress { tourProgress ?? ownedTour }
     @RemileMotionDisabled private var reduceMotion
     @ObservedObject private var overleaf: OverleafLibrary
     @State private var clearHistory = false
     @State private var surfTraySelection: Set<UUID>?
-    @StateObject private var ownedTour = WelcomeTourProgress()
 
     init(model: HomeModel, loadOnAppear: Bool = true, tourProgress: WelcomeTourProgress? = nil, showsNavigation: Bool = true) {
         self.model = model
@@ -30,14 +28,13 @@ struct HomeWorkspace: View {
         }
         .modifier(WelcomeTour(enabled: showsNavigation && (loadOnAppear || tourProgress != nil) && model.page == .home
                              && !model.settingsPresented && !model.guidePresented && !overleaf.presented && !overleaf.browsing,
-                             progress: tour))
+                             progress: tourProgress ?? model.tour))
         .animation(reduceMotion ? nil : RemileMotion.navigation, value: model.page)
         .background(theme.canvas).tint(RemileStyle.accent)
         .frame(minWidth: showsNavigation ? 560 : nil, minHeight: showsNavigation ? 450 : nil)
         .task { if loadOnAppear { await model.load() } }
         .readerSettings(isPresented: Binding(get: { showsNavigation && model.settingsPresented }, set: { model.settingsPresented = $0 }),
                         initialPage: model.settingsPage ?? .general)
-        .onReceive(NotificationCenter.default.publisher(for: .remileReplayTour)) { _ in if showsNavigation { model.showWorkspace(.home) } }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.refreshRecent() }
         .remileNotice("Unable to complete the task", message: $model.error, when: !model.libraryPresented)
         .remileModal(presented: clearHistory) { size in
@@ -86,8 +83,7 @@ struct HomeWorkspace: View {
                     .modifier(RemileNavigationContent()).transition(RemileMotion.arrival)
             } else {
                 HomeDashboard(model: model, open: open, copyLocalID: copyLocalID,
-                              clearHistory: { clearHistory = true },
-                              startTour: { tour.step = 0; tour.replay = true })
+                              clearHistory: { clearHistory = true })
                     .modifier(RemileNavigationContent()).transition(RemileMotion.arrival)
             }
         }

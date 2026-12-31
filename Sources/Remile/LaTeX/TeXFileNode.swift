@@ -5,23 +5,36 @@ struct TeXFileNode: Identifiable {
     let name: String
     var children: [TeXFileNode]?
     var id: String { path }
+
     static func tree(_ paths: [String], folders: [String] = []) -> [Self] {
-        let directories = Set(folders)
-        func build(_ paths: [String], prefix: String) -> [Self] {
-            let groups = Dictionary(grouping: paths) {
-                $0.dropFirst(prefix.count).split(separator: "/", maxSplits: 1).first.map(String.init) ?? ""
+        // Register each parent once, even when thousands of files share its path.
+        var children: [String: [(path: String, name: String)]] = [:]
+        var seen = Set<String>()
+        func insert(_ path: String) {
+            var current = path
+            while !current.isEmpty, seen.insert(current).inserted {
+                let slash = current.lastIndex(of: "/")
+                let parent = slash.map { String(current[..<$0]) } ?? ""
+                let name = slash.map { String(current[current.index(after: $0)...]) } ?? current
+                children[parent, default: []].append((current, name))
+                current = parent
             }
-            let nodes = groups.map { name, paths in
-                let path = prefix + name
-                let descendants = paths.filter { $0 != path }
-                let isFolder = directories.contains(path) || !descendants.isEmpty
-                return Self(path: path, name: name, children: isFolder ? build(descendants, prefix: path + "/") : nil)
+        }
+        for folder in folders {
+            insert(folder)
+            if children[folder] == nil { children[folder] = [] }
+        }
+        for path in paths { insert(path) }
+        func build(_ parent: String) -> [Self] {
+            var nodes = (children.removeValue(forKey: parent) ?? []).map { path, name in
+                Self(path: path, name: name, children: children[path] == nil ? nil : build(path))
             }
-            return nodes.sorted { left, right in
+            nodes.sort { left, right in
                 let leftIsFolder = left.children != nil, rightIsFolder = right.children != nil
                 return leftIsFolder == rightIsFolder ? left.name.localizedStandardCompare(right.name) == .orderedAscending : leftIsFolder
             }
+            return nodes
         }
-        return build(Array(directories.union(paths)), prefix: "")
+        return build("")
     }
 }

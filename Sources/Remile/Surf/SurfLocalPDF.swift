@@ -9,6 +9,7 @@ actor SurfLocalPDF {
     private var version: ReferenceRepository.Version?
     private var byDOI: [String: [ReferenceAttachment]] = [:]
     private var attachedRecords: [ReferenceRecord] = []
+    private var catalogueDOIs = Set<String>()
 
     init(repository: ReferenceRepository = .init(), index: LibraryIndex = .shared) {
         self.repository = repository
@@ -56,18 +57,49 @@ actor SurfLocalPDF {
                   let snapshot = try? reader.snapshot() else { return nil }
             let active = Set(snapshot.libraries.filter { $0.trashed == nil }.map(\.id))
             var attachments: [String: [ReferenceAttachment]] = [:], records: [ReferenceRecord] = []
+            var dois = Set<String>()
             for record in snapshot.records where record.trashed == nil && active.contains(record.library) {
                 let key = ReferenceDuplicates.normaliseDOI(record.fields["doi"] ?? "")
+                if key.hasPrefix("10.") { dois.insert(key) }
                 if key.hasPrefix("10."), !record.attachments.isEmpty {
                     attachments[key, default: []].append(contentsOf: record.attachments)
                     records.append(record)
                 }
             }
             byDOI = attachments
+            catalogueDOIs = dois
             attachedRecords = records
             version = current
         }
         return current
+    }
+
+    enum Holding: String, Sendable {
+        case pdf = "PDF in library", citation = "Citation only", missing = "New"
+    }
+
+    func holdings(for dois: [String]) -> [String: Holding] {
+        guard let current = refreshCatalogue() else { return [:] }
+        let reader = ReferenceRepository(root: current.root, readOnly: true)
+        var result: [String: Holding] = [:]
+        for doi in dois where catalogueDOIs.contains(doi) {
+            let present = byDOI[doi]?.contains { FileManager.default.fileExists(atPath: reader.attachmentURL($0).path) } == true
+            result[doi] = present ? .pdf : .citation
+        }
+        return result
+    }
+
+    func missingDOIs(_ papers: [ReferenceRecord]) async throws -> [String] {
+        _ = refreshCatalogue()
+        var dois: [String] = []
+        for paper in papers {
+            try Task.checkCancellation()
+            guard let doi = ReferencePaperLookup.batchDOI(paper), byDOI[doi] == nil,
+                  !(await ReferencePDFResolver.index.contains(doi)),
+                  try await index.surfPDFCandidates(for: paper).isEmpty else { continue }
+            dois.append(doi)
+        }
+        return dois
     }
 
     private func referencePDF(_ paper: ReferenceRecord) async throws -> ReferencePDFResolver.Found? {

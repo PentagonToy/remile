@@ -223,7 +223,7 @@ struct PDFWorkspace: View {
                             Text(error).font(RemileType.callout)
                             Spacer()
                             Button { session.dismissEditingError() } label: { SymbolIcon(systemName: "xmark") }
-                                .buttonStyle(RemileCompactToolStyle())
+                                .buttonStyle(RemileToolStyle())
                                 .accessibilityLabel("Dismiss message").remileHelp("Dismiss message")
                         }.padding(.horizontal, 16).padding(.vertical, 6)
                     }
@@ -344,14 +344,14 @@ struct PDFWorkspace: View {
             }
             Spacer().frame(width: 8)
             Button { session.rotateVisiblePages(clockwise: false) } label: { SymbolIcon(systemName: "rotate.left").frame(width: RemileControl.toolHit, height: RemileControl.toolHit).contentShape(Rectangle()) }
-                .buttonStyle(RemileCompactToolStyle())
+                .buttonStyle(RemileToolStyle())
                 .disabled(!session.canArrangePages).remileHelp(session.showsOverview ? "Rotate selected pages left" : "Rotate current page left")
             Button { session.rotateVisiblePages(clockwise: true) } label: { SymbolIcon(systemName: "rotate.right").frame(width: RemileControl.toolHit, height: RemileControl.toolHit).contentShape(Rectangle()) }
-                .buttonStyle(RemileCompactToolStyle())
+                .buttonStyle(RemileToolStyle())
                 .disabled(!session.canArrangePages).remileHelp(session.showsOverview ? "Rotate selected pages right" : "Rotate current page right")
             Spacer(minLength: 12)
         }
-        .buttonStyle(RemileCompactToolStyle())
+        .buttonStyle(RemileToolStyle())
     }
 
     private var drawingCommands: [RemileMenuCommand] {

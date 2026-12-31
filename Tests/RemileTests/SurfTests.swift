@@ -674,9 +674,49 @@ final class SurfTests: XCTestCase {
         ]}
         """.utf8)
         let requested: Set<String> = ["10.1000/open", "10.1000/library", "10.1000/no-link", "10.1000/unknown"]
-        XCTAssertEqual(try ReferencePaperLookup.parseIndexedAccess(response, requested: requested), [
+        XCTAssertEqual(try ReferencePaperLookup.parseAccessBatch(response, requested: requested).access, [
             "10.1000/open": .open, "10.1000/library": .library
         ])
+    }
+
+    func testSurfReusesOnlyCompleteRequestedLocationsOnceAndChecksArchiveEvidence() async throws {
+        let response = Data("""
+        {"results":[
+          {"doi":"https://doi.org/10.1000/paper","open_access":{"is_oa":true},
+           "locations":[{"id":"pmh:oai:arXiv.org:2603.02751","is_oa":true,
+             "pdf_url":"https://arxiv.org/pdf/2603.02751","landing_page_url":"https://arxiv.org/abs/2603.02752"}]},
+          {"doi":"10.1000/other","open_access":{"is_oa":true},"locations":[]},
+          {"doi":"10.1000/incomplete","open_access":{"is_oa":false}}
+        ]}
+        """.utf8)
+        let doi = "10.1000/paper"
+        let batch = try ReferencePaperLookup.parseAccessBatch(response, requested: [doi, "10.1000/incomplete"])
+        XCTAssertEqual(Set(batch.locations.keys), [doi])
+        let index = ReferencePDFResolver.LocationIndex()
+        let now = Date()
+        await index.store(batch.locations, now: now)
+        let first = await index.take(doi, now: now)
+        XCTAssertEqual(first?.map(\.relatedArchiveID), ["2603.02751", nil])
+        let second = await index.take(doi, now: now)
+        XCTAssertNil(second)
+        await index.store(batch.locations, now: now)
+        let expired = await index.take(doi, now: now.addingTimeInterval(181))
+        XCTAssertNil(expired)
+    }
+
+    func testSurfPrefersAVerifiedHostOnlyAmongComparableCopies() async {
+        let index = ReferencePDFResolver.LocationIndex()
+        let doi = "10.1000/paper"
+        let copies: [ReferencePDFResolver.Candidate] = [
+            .init(url: URL(string: "https://first.example.org/a.pdf")!, isPublicPDF: true),
+            .init(url: URL(string: "https://known.example.org/new.pdf")!, isPublicPDF: true),
+            .init(url: URL(string: "https://publisher.example.org/a.pdf")!, version: "Published version", isPublicPDF: true)
+        ]
+        await index.remember("known.example.org", for: doi)
+        let ordered = await index.ordered(copies, for: doi)
+        XCTAssertEqual(ordered.map(\.url), [copies[2].url, copies[1].url, copies[0].url])
+        let other = await index.ordered(copies, for: "10.1000/other")
+        XCTAssertEqual(other.map(\.url), [copies[2].url, copies[0].url, copies[1].url])
     }
 
     @MainActor func testSurfNavigationPreservesSearchQuery() {
@@ -746,7 +786,16 @@ final class SurfTests: XCTestCase {
         XCTAssertEqual(selection, Set(tray.items.map(\.id)))
         XCTAssertTrue(selection.contains(id))
         XCTAssertEqual(tray.items.map(\.paper.id), [paper.id, second.id, third.id])
-        XCTAssertEqual(SurfDownloadTray(defaults: defaults).items.map(\.id), tray.items.map(\.id))
+        let restored = SurfDownloadTray(defaults: defaults)
+        XCTAssertEqual(restored.items.map(\.id), tray.items.map(\.id))
+        XCTAssertEqual(restored.item(for: duplicate)?.id, id)
+        restored.remove(id)
+        XCTAssertNil(restored.item(for: paper))
+        XCTAssertEqual(restored.item(for: third)?.id, tray.items.last?.id)
+        let replacement = restored.add(duplicate)
+        XCTAssertNotEqual(replacement, id)
+        XCTAssertEqual(restored.item(for: paper)?.id, replacement)
+        XCTAssertEqual(restored.add([paper, second, third]), Set(restored.items.map(\.id)))
         for id in selection { tray.remove(id) }
         XCTAssertTrue(SurfDownloadTray(defaults: defaults).items.isEmpty)
     }
@@ -1131,6 +1180,15 @@ final class SurfTests: XCTestCase {
         XCTAssertEqual(institution.url.host(), "library.example.edu")
     }
 
+    func testBookBrowserFallbackUsesISBNWithoutOverridingInstitution() throws {
+        let book = ReferenceRecord(type: "book", fields: ["title": "Turbulent Flows", "isbn": "0-521-59125-2"])
+        let route = try XCTUnwrap(SurfLibrary.none.articleRoute(for: book, customResolver: ""))
+        XCTAssertEqual(route.url.host(), "openlibrary.org")
+        XCTAssertEqual(route.url.query, "q=isbn:9780521591256")
+        let library = SurfLibrary.address.articleRoute(for: book, customResolver: "https://library.example.edu/openurl")
+        XCTAssertEqual(library?.url.host(), "library.example.edu")
+    }
+
     func testSurfPublishedVersionAvoidsThePreprintLocation() throws {
         let paper = ReferenceRecord(fields: ["title": "Sample", "doi": "10.1000/published",
             "url": "https://repository.example.org/preprint.pdf", "eprint": "2407.12345",
@@ -1434,6 +1492,49 @@ final class SurfTests: XCTestCase {
         XCTAssertEqual(records.first?.type, "inproceedings")
         XCTAssertEqual(records.first?.fields["url"], "https://proceedings.example.org/paper.html")
         XCTAssertEqual(records.first?.fields["author"], "First Author and Second Author")
+    }
+
+    func testProceedingsMatchRequiresUniqueTitleYearAndAuthor() {
+        var paper = ReferenceRecord(type: "article", fields: ["title": "Learning from turbulent simulations",
+                                    "year": "2021", "author": "Jones, Anna"])
+        var hit = paper
+        hit.type = "inproceedings"
+        hit.fields["author"] = "Anna Jones"
+        XCTAssertNotNil(ReferencePaperLookup.proceedingsMatch(paper, in: [hit]))
+        XCTAssertNil(ReferencePaperLookup.proceedingsMatch(paper, in: [hit, hit]))
+        paper.fields["year"] = "2024"
+        XCTAssertNil(ReferencePaperLookup.proceedingsMatch(paper, in: [hit]))
+        hit.fields["year"] = "2024"
+        hit.fields["author"] = "Smith, John"
+        XCTAssertNil(ReferencePaperLookup.proceedingsMatch(paper, in: [hit]))
+    }
+
+    func testNVARequiresPublicDownloadRightsMatchingDOIAndSafeAlias() throws {
+        let id = "0123456789ab-" + UUID().uuidString
+        let file = UUID().uuidString
+        let root = "https://api.nva.unit.no/publication/"
+        let publication = try XCTUnwrap(ReferenceNVAOpenAccess.publication("pmh:" + root + id))
+        XCTAssertNil(ReferenceNVAOpenAccess.publication("pmh:" + root + id + "/extra"))
+        let record = """
+        {"identifier":"\(id)","status":"PUBLISHED","entityDescription":{"reference":{"doi":"https://doi.org/10.1000/paper"}},
+         "associatedArtifacts":[{"type":"OpenFile","mimeType":"application/pdf","size":300000,"publisherVersion":"AcceptedVersion",
+         "allowedOperations":["download"],"identifier":"\(file)"}]}
+        """
+        let data = Data(record.utf8)
+        let copy = try ReferenceNVAOpenAccess.file(data, publication: publication, doi: "10.1000/paper")
+        XCTAssertEqual(copy?.version, "Accepted manuscript")
+        XCTAssertEqual(copy?.id, file)
+        XCTAssertNil(try ReferenceNVAOpenAccess.file(data, publication: publication, doi: "10.1000/other"))
+        for token in ["download", "OpenFile", "PUBLISHED"] {
+            let restricted = Data(record.replacingOccurrences(of: token, with: "restricted").utf8)
+            XCTAssertNil(try ReferenceNVAOpenAccess.file(restricted, publication: publication, doi: "10.1000/paper"))
+        }
+        let alias = root + "file/" + id
+        let response = #"{"fileIdentifier":"\#(file)","type":"PresignedUriResponse","alias":"\#(alias)"}"#
+        XCTAssertEqual(try ReferenceNVAOpenAccess.alias(Data(response.utf8), id: file)?.absoluteString, alias)
+        XCTAssertNil(try ReferenceNVAOpenAccess.alias(Data(response.utf8), id: "other"))
+        let external = response.replacingOccurrences(of: "api.nva.unit.no", with: "other.example.org")
+        XCTAssertNil(try ReferenceNVAOpenAccess.alias(Data(external.utf8), id: file))
     }
 
     func testOpenAlexKeepsConferencePaperWithoutDOIWhenPublicLandingExists() throws {
@@ -2375,14 +2476,13 @@ final class SurfTests: XCTestCase {
         let titleOnly = ProcessInfo.processInfo.environment["REMILE_SURF_AUDIT_TITLE_ONLY"] == "1"
         let defaults = UserDefaults.standard
         let original = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
-        if titleOnly {
-            var isolated = original
-            isolated[StoragePaths.referencePreference] = URL(fileURLWithPath: output).deletingLastPathComponent()
-                .appendingPathComponent("absent-library-" + UUID().uuidString).path
-            defaults.setVolatileDomain(isolated, forName: UserDefaults.argumentDomain)
-            XCTAssertEqual(StoragePaths.reference().path, isolated[StoragePaths.referencePreference] as? String)
-        }
-        defer { if titleOnly { defaults.setVolatileDomain(original, forName: UserDefaults.argumentDomain) } }
+        // A missing identifier also triggers title search in a mixed corpus.
+        var isolated = original
+        isolated[StoragePaths.referencePreference] = URL(fileURLWithPath: output).deletingLastPathComponent()
+            .appendingPathComponent("absent-library-" + UUID().uuidString).path
+        defaults.setVolatileDomain(isolated, forName: UserDefaults.argumentDomain)
+        defer { defaults.setVolatileDomain(original, forName: UserDefaults.argumentDomain) }
+        XCTAssertEqual(StoragePaths.reference().path, isolated[StoragePaths.referencePreference] as? String)
         var index: [String: ReferencePaperLookup.IndexedAccess] = [:]
         for offset in stride(from: 0, to: corpus.count, by: 20) {
             let batch = corpus[offset..<min(offset + 20, corpus.count)].map {
@@ -2448,6 +2548,7 @@ final class SurfTests: XCTestCase {
                             host = found.source.host
                             version = found.version
                             pages = PDFDocument(data: found.data)?.pageCount
+                            guard (pages ?? 0) > 0 else { throw ReferenceFailure("The PDF has no readable pages.") }
                             download = "Verified PDF"
                         } catch {
                             detail = error.localizedDescription

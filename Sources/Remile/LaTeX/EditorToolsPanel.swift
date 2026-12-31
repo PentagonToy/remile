@@ -15,6 +15,8 @@ struct EditorToolsPanel: View {
     @State private var pendingUsage: UsageRequest?
     @State private var usageTask: Task<Void, Never>?
     @State private var usageProposal: UsageProposal?
+    @State private var citations: CitationReview?
+    @State private var showMatches = false
 
     init(project: TeXProject, tool: Tool = .focus, availableSize: CGSize,
          sourceUndoManager: @escaping () -> UndoManager? = { nil }, dismiss: @escaping () -> Void) {
@@ -35,7 +37,7 @@ struct EditorToolsPanel: View {
 
     var body: some View {
         let width = RemileDialogSize.management.width(in: availableSize.width)
-        let height = RemileDialogSize.management.height(520, in: availableSize.height)
+        let height = RemileDialogSize.management.height(384, in: availableSize.height)
         VStack(spacing: 0) {
             WorkspaceCommandBar {
                 RemileDialogTitle("Writing tools")
@@ -43,6 +45,7 @@ struct EditorToolsPanel: View {
             }
             if let proposal { review(proposal) }
             else if let usageProposal { reviewUsage(usageProposal) }
+            else if let citations { reviewCitations(citations) }
             else { tools }
             footer.background(theme.toolbar)
         }
@@ -52,6 +55,7 @@ struct EditorToolsPanel: View {
         .onExitCommand {
             if proposal != nil { proposal = nil; message = nil }
             else if usageProposal != nil { usageProposal = nil; message = nil }
+            else if citations != nil { citations = nil }
             else { dismiss() }
         }
         .onChange(of: section) { message = nil }
@@ -76,6 +80,8 @@ struct EditorToolsPanel: View {
                         WorkspaceRule(subdued: true)
                         actionRow(.unusedAcronyms)
                     case .references:
+                        actionRow(.checkCitations)
+                        WorkspaceRule(subdued: true)
                         actionRow(.unusedReferences)
                         WorkspaceRule(subdued: true)
                         actionRow(bibliographyTool)
@@ -85,7 +91,7 @@ struct EditorToolsPanel: View {
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
                     .padding(.trailing, ScrollContentSpacing.gutter)
             }.scrollBounceBehavior(.basedOnSize)
-        }.padding(.horizontal, 24).padding(.top, 18)
+        }.padding([.horizontal, .top], RemileDialogSize.margin)
     }
 
     private var categories: some View {
@@ -139,18 +145,22 @@ struct EditorToolsPanel: View {
         if tool == .focus {
             Toggle("Focus paragraph", isOn: $focus).toggleStyle(RemileSwitchStyle(showsLabel: false))
         } else {
-            Button("Review…") {
+            Button {
                 switch tool {
                 case .notes: prepareNotes()
                 case .bibliography: prepareBibliography()
                 case .restore: prepareRestore()
+                case .checkCitations: prepareUsage(.references, checkCitations: true)
                 case .unusedReferences: prepareUsage(.references)
                 case .unusedAcronyms: prepareUsage(.acronyms)
                 case .focus: break
                 }
-            }.buttonStyle(RemileActionStyle())
-                .accessibilityLabel("Review \(tool.label)")
-                .disabled(project.overleafEditingLocked || project.compiling || pendingBibliography != nil || pendingUsage != nil || usageTask != nil)
+            } label: {
+                actionLabel(tool == .checkCitations ? "Check…" : "Review…")
+            }
+            .buttonStyle(RemileActionStyle())
+            .accessibilityLabel(tool == .checkCitations ? "Check citations" : "Review \(tool.label)")
+            .disabled(project.overleafEditingLocked || project.compiling || pendingBibliography != nil || pendingUsage != nil || usageTask != nil)
         }
     }
 
@@ -170,17 +180,23 @@ struct EditorToolsPanel: View {
     private var submissionDescription: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Submission check").font(theme.controlFont.weight(.semibold))
-            Text("Check citations and prepare a copy without changing your project.")
+            Text("Check the original, then try fixes on a copy before exporting or applying them.")
                 .font(RemileType.caption).foregroundStyle(theme.secondaryInk)
                 .fixedSize(horizontal: false, vertical: true)
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private func actionLabel(_ title: String) -> some View {
+        Text(title).frame(minWidth: 60)
+    }
+
     private var submissionAction: some View {
-        Button("Check…") {
+        Button {
             dismiss()
-            project.compareSubmission(compareEmbedded: true)
-        }.buttonStyle(RemileActionStyle()).disabled(project.compiling || project.overleafEditingLocked)
+            project.compareSubmission()
+        } label: {
+            actionLabel("Check…")
+        }.buttonStyle(RemileActionStyle()).disabled(project.compiling)
     }
 
     private func review(_ proposal: Proposal) -> some View {
@@ -206,7 +222,7 @@ struct EditorToolsPanel: View {
                  ? "Undo restores the edit. Save writes your project."
                  : "Run Submission check before saving.")
                 .font(RemileType.caption).foregroundStyle(RemileStyle.secondaryInk)
-        }.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }.padding(RemileDialogSize.margin).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private func sourcePreview(_ title: String, _ source: String) -> some View {
@@ -228,19 +244,79 @@ struct EditorToolsPanel: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
+    private struct CitationReview {
+        let items: [TeXCitationCheck.Finding]
+        let sources: [String: TeXUsageReview.CitationSource]
+        let snapshot: BibliographyRequest
+    }
+
+    private func sourceLink(_ location: TeXSync.SourceLocation, snapshot: BibliographyRequest) -> some View {
+        Button {
+            guard snapshot.matches(project) else { message = "The source changed. Check again."; return }
+            guard project.isComposingSource?() != true else { return }
+            dismiss()
+            project.visit(.init(location: location))
+        } label: {
+            Text(verbatim: "\(location.file):\(location.line + 1)")
+                .font(RemileType.caption).underline().lineLimit(1).truncationMode(.middle)
+        }
+        .buttonStyle(.plain)
+        .remileHelp("Show \(location.file) at line \(location.line + 1)")
+    }
+
+    private func reviewCitations(_ review: CitationReview) -> some View {
+        let items = review.items
+        let warnings = items.prefix(while: \.warning)
+        let matches = items.dropFirst(warnings.count)
+        return VStack(alignment: .leading, spacing: RemileControl.rowSpacing) {
+            Text("OpenAlex · \(items.count) cited · \(warnings.count) to review").font(theme.panelHeadingFont)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: RemileControl.spacing) {
+                    ForEach(warnings) { item in citationRow(item, review: review) }
+                    if !matches.isEmpty {
+                        DisclosureGroup("Matching references (\(matches.count))", isExpanded: $showMatches) {
+                            ForEach(matches) { item in citationRow(item, review: review) }
+                        }
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).scrollContentGutter()
+            }
+        }.padding(RemileDialogSize.margin)
+    }
+
+    private func citationRow(_ item: TeXCitationCheck.Finding, review: CitationReview) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Group {
+                Text(verbatim: item.id).font(theme.controlFont.weight(.semibold))
+                Text(item.summary).foregroundStyle(item.warning ? RemileStyle.warning : theme.secondaryInk)
+                if !item.evidence.isEmpty { Text(verbatim: item.evidence) }
+                if !item.doi.isEmpty { Text(verbatim: item.doi).font(RemileType.caption).foregroundStyle(theme.secondaryInk) }
+            }.textSelection(.enabled)
+            if let source = review.sources[item.id] {
+                HStack(spacing: RemileControl.rowSpacing) {
+                    sourceLink(source.entry, snapshot: review.snapshot)
+                    sourceLink(source.citation, snapshot: review.snapshot)
+                }
+            }
+            WorkspaceRule()
+        }.padding(.vertical, 4)
+    }
+
     private func reviewUsage(_ proposal: UsageProposal) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(proposal.title).font(theme.panelHeadingFont)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
+                    ForEach(proposal.cleanup.spacingFiles, id: \.self) { path in
+                        Text("Keep one blank line between entries · \(path)")
+                        WorkspaceRule()
+                    }
                     ForEach(proposal.cleanup.removals) { item in
                         VStack(alignment: .leading, spacing: 4) {
                             Text(verbatim: item.key).font(.system(.callout, design: .monospaced).weight(.semibold))
                             if !item.detail.isEmpty {
                                 Text(verbatim: item.detail).font(RemileType.control)
                             }
-                            Text(verbatim: "\(item.file):\(item.line)")
-                                .font(RemileType.caption).foregroundStyle(RemileStyle.secondaryInk)
+                            sourceLink(.init(file: item.file, line: item.line - 1), snapshot: proposal.request.snapshot)
                         }
                         .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                         WorkspaceRule()
@@ -251,9 +327,9 @@ struct EditorToolsPanel: View {
                 Text("\(proposal.cleanup.uncertain) uncertain entries will be kept.")
                     .font(RemileType.caption).foregroundStyle(RemileStyle.secondaryInk)
             }
-            Text("Undo restores removed entries.")
+            Text("Undo restores all changes.")
                 .font(RemileType.caption).foregroundStyle(theme.secondaryInk)
-        }.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }.padding(RemileDialogSize.margin).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private var footer: some View {
@@ -278,10 +354,12 @@ struct EditorToolsPanel: View {
                     .buttonStyle(RemileActionStyle())
                 Button("Apply to editor") { apply(proposal) }
                     .buttonStyle(RemileActionStyle(emphasis: .primary)).keyboardShortcut(.defaultAction)
+            } else if citations != nil {
+                Button("Back") { citations = nil }.keyboardShortcut(.cancelAction).buttonStyle(RemileActionStyle())
             } else if let usageProposal {
                 Button("Back") { self.usageProposal = nil; message = nil }.keyboardShortcut(.cancelAction)
                     .buttonStyle(RemileActionStyle())
-                Button("Remove \(usageProposal.cleanup.removed)") { applyUsage(usageProposal) }
+                Button(usageProposal.cleanup.spacingFiles.isEmpty ? "Remove \(usageProposal.cleanup.removed)" : "Apply changes") { applyUsage(usageProposal) }
                     .buttonStyle(RemileActionStyle(emphasis: .primary))
                     .accessibilityLabel(usageProposal.title)
             } else {
@@ -339,10 +417,10 @@ struct EditorToolsPanel: View {
         } catch { message = error.localizedDescription }
     }
 
-    private func prepareUsage(_ kind: TeXUsageReview.Kind) {
+    private func prepareUsage(_ kind: TeXUsageReview.Kind, checkCitations: Bool = false) {
         guard pendingUsage == nil, usageTask == nil, !project.compiling, !project.overleafEditingLocked else { return }
         let snapshot = BibliographyRequest(root: project.root, main: project.main, buffers: project.buffers)
-        pendingUsage = UsageRequest(kind: kind, snapshot: snapshot)
+        pendingUsage = UsageRequest(kind: kind, snapshot: snapshot, checkCitations: checkCitations)
         message = nil
         project.compile(scratch: true, usageReview: true)
         if !project.compiling { finishUsage() }
@@ -360,15 +438,33 @@ struct EditorToolsPanel: View {
         let kind = request.kind
         usageTask = Task { @MainActor in
             defer { usageTask = nil }
-            let worker = Task.detached(priority: .userInitiated) { try TeXUsageReview.cleanup(kind, in: build) }
             do {
+                if request.checkCitations {
+                    let (records, sources) = try await Task.detached(priority: .userInitiated) { try TeXUsageReview.citedRecords(build) }.value
+                    try Task.checkCancellation()
+                    guard !records.isEmpty else { message = "No cited bibliography entries found."; return }
+                    guard request.snapshot.matches(project), project.fileRevision == revision else {
+                        message = "The source changed. Check again."
+                        return
+                    }
+                    let results = try await TeXCitationCheck.check(records)
+                    try Task.checkCancellation()
+                    guard request.snapshot.matches(project), project.fileRevision == revision, !project.compiling else {
+                        message = "The source changed. Check again."
+                        return
+                    }
+                    showMatches = false
+                    citations = CitationReview(items: results, sources: sources, snapshot: request.snapshot)
+                    return
+                }
+                let worker = Task.detached(priority: .userInitiated) { try TeXUsageReview.cleanup(kind, in: build) }
                 let cleanup = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
                 try Task.checkCancellation()
                 guard request.snapshot.matches(project), project.fileRevision == revision, !project.compiling else {
                     message = "The source changed. Run the tool again."
                     return
                 }
-                guard cleanup.removed > 0 else {
+                guard !cleanup.files.isEmpty else {
                     message = cleanup.note ?? (cleanup.uncertain > 0
                         ? "No entries could be removed with confidence."
                         : "No unused entries found.")
@@ -420,6 +516,7 @@ extension EditorToolsPanel {
     enum Tool: String, Identifiable {
         case focus = "Focus paragraph"
         case notes = "Remove author notes"
+        case checkCitations = "Citation check"
         case bibliography = "Embed references"
         case restore = "Restore references"
         case unusedReferences = "Remove unused references"
@@ -429,7 +526,7 @@ extension EditorToolsPanel {
         fileprivate var section: Section {
             switch self {
             case .focus, .notes, .unusedAcronyms: .write
-            case .bibliography, .restore, .unusedReferences: .references
+            case .checkCitations, .bibliography, .restore, .unusedReferences: .references
             }
         }
         var label: String {
@@ -444,9 +541,10 @@ extension EditorToolsPanel {
             switch self {
             case .focus: "Dim the text around the paragraph you are editing."
             case .notes: "Remove % notes from the current file. Keep TeX directives."
-            case .bibliography: "Embed the compiled bibliography in your source."
+            case .checkCitations: "Verify cited DOIs and retractions with OpenAlex."
+            case .bibliography: "Insert the bibliography into your source."
             case .restore: "Reconnect the original .bib files."
-            case .unusedReferences: "Remove uncited bibliography entries."
+            case .unusedReferences: "Remove uncited entries and tidy spacing."
             case .unusedAcronyms: "Remove unused acronym definitions."
             }
         }
@@ -455,6 +553,7 @@ extension EditorToolsPanel {
     private struct UsageRequest {
         let kind: TeXUsageReview.Kind
         let snapshot: BibliographyRequest
+        let checkCitations: Bool
     }
 
     private struct UsageProposal {
@@ -463,6 +562,7 @@ extension EditorToolsPanel {
         let fileRevision: Int
 
         var title: String {
+            if cleanup.removed == 0 { return "Tidy bibliography spacing" }
             let noun = request.kind == .references ? "reference" : "acronym"
             return "Remove \(cleanup.removed) unused \(noun)\(cleanup.removed == 1 ? "" : "s")"
         }

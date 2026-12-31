@@ -4,6 +4,23 @@ import XCTest
 @testable import Remile
 
 final class CopilotCompletionTests: XCTestCase {
+    func testMathCloserMovesOnlyInRequestAndCannotBeOverwritten() throws {
+        for (start, end) in [("$", "$"), ("\\(", "\\)"), ("\\[", "\\]"), ("$$", "$$")] {
+            let before = "🌊 " + start + "F = ", after = end + " remains."
+            let context = try XCTUnwrap(CopilotCompletionContext(latex: before + after, cursor: before.utf16.count, prefix: nil, allowsCode: true))
+            XCTAssertEqual(context.requestSource, before + "\n" + after)
+            XCTAssertEqual(context.source, before + after)
+            let point = ["line": 0, "character": before.utf16.count]
+            func item(_ addition: String, end: [String: Int]) -> [String: Any] {
+                ["insertText": addition, "range": ["start": point, "end": end]]
+            }
+            XCTAssertEqual(context.suffix(from: item("ma", end: point))?.text, "ma")
+            XCTAssertEqual(context.suffix(from: item("ma" + end, end: point))?.text, "ma")
+            XCTAssertNil(context.suffix(from: item("ma" + end + " and prose", end: point)))
+            XCTAssertNil(context.suffix(from: item("ma", end: ["line": 1, "character": 0])))
+        }
+    }
+
     @MainActor func testWriterTabAcceptsCopilotFromOneLetterInBodyAndTextObjects() async throws {
         _ = NSApplication.shared
         let defaults = UserDefaults.standard

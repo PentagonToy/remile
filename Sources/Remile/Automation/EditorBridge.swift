@@ -423,7 +423,7 @@ enum EditorBridge {
         case "submission-compare":
             if request.kind != "status" {
                 guard !project.compiling else { return ["ok": false, "error": "Compilation is already running."] }
-                project.compareSubmission(anonymousReview: request.anonymousReview == true)
+                project.compareSubmission(mode: .comparison, anonymousReview: request.anonymousReview == true)
             }
             return ["ok": true, "running": project.submission.running, "sourceChanged": !project.submission.isCurrent(for: project),
                     "sourceHashes": project.submission.buffers.mapValues(digest), "results": project.submission.json,

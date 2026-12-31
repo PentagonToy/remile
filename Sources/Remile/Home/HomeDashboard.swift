@@ -9,7 +9,6 @@ struct HomeDashboard: View {
     let open: (URL) -> Void
     let copyLocalID: (URL, LocalDocumentIDs.Kind) -> Void
     let clearHistory: () -> Void
-    let startTour: () -> Void
     @State private var recentQuery = ""
     @State private var filtersRecent = false
     @FocusState private var recentFilterFocused: Bool
@@ -17,7 +16,6 @@ struct HomeDashboard: View {
     @State private var recentIssue: RecentOpenIssue?
     @State private var recentToLocate: URL?
     @AppStorage("editor.sidebarArtwork") private var showArtwork = true
-    @AppStorage(WelcomeTour.completedPreference) private var tourCompleted = false
     private static let sectionHeaderHeight: CGFloat = 38
     private func sectionHeading(_ title: String) -> some View {
         Text(title)
@@ -28,13 +26,12 @@ struct HomeDashboard: View {
     }
 
     init(model: HomeModel, open: @escaping (URL) -> Void, copyLocalID: @escaping (URL, LocalDocumentIDs.Kind) -> Void,
-         clearHistory: @escaping () -> Void, startTour: @escaping () -> Void) {
+         clearHistory: @escaping () -> Void) {
         self.model = model
         _overleaf = ObservedObject(wrappedValue: model.overleaf)
         self.open = open
         self.copyLocalID = copyLocalID
         self.clearHistory = clearHistory
-        self.startTour = startTour
     }
 
     var body: some View {
@@ -59,10 +56,7 @@ struct HomeDashboard: View {
                             HStack(alignment: .top, spacing: 20) {
                                 recent(recentDocuments, compact: shallow && contentWidth >= 810)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                VStack(alignment: .leading, spacing: 16) {
-                                    actions(columns: false)
-                                    tourButton(scroll)
-                                }.frame(width: 210)
+                                actions(columns: false).frame(width: 210)
                             }.fixedSize(horizontal: false, vertical: true)
                         } else if recentDocuments.isEmpty {
                             actions(columns: geometry.size.width >= 460)
@@ -71,7 +65,6 @@ struct HomeDashboard: View {
                             recent(recentDocuments)
                             actions(columns: geometry.size.width >= 460)
                         }
-                        if !wide { tourButton(scroll) }
                     }
                     .frame(width: contentWidth, alignment: .leading)
                     .padding(.horizontal, gutter)
@@ -79,7 +72,7 @@ struct HomeDashboard: View {
                     .frame(maxWidth: .infinity, alignment: .center)
                 }
                 .scrollBounceBehavior(.basedOnSize).smoothScrolling()
-                .onReceive(NotificationCenter.default.publisher(for: .remileReplayTour)) { _ in
+                .onReceive(model.tour.$replay.filter { $0 }) { _ in
                     scroll.scrollTo("home-top", anchor: .top)
                 }
             }
@@ -123,16 +116,6 @@ struct HomeDashboard: View {
         if let file = model.chooseDocument(near: url) { open(file) }
     }
 
-    @ViewBuilder private func tourButton(_ scroll: ScrollViewProxy) -> some View {
-        if !tourCompleted {
-            Button("Take the tour") {
-                scroll.scrollTo("home-top", anchor: .top)
-                startTour()
-            }
-            .buttonStyle(RemileActionStyle(emphasis: theme == .pop ? .standard : .quiet))
-        }
-    }
-
     private func homeActions(compact: Bool, recent: URL?) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             if let recent {
@@ -173,16 +156,16 @@ struct HomeDashboard: View {
     private func continueLabel(name: String, kind: HomeDocumentKind) -> some View {
         HStack(spacing: RemileControl.spacing) {
             HomeDocumentIcon(kind: kind)
-            Text("Continue").fixedSize()
-            Text(name).font(theme.controlFont.weight(.semibold))
+            Text("Continue").font(theme.controlFont.weight(.regular)).fixedSize()
+            Text(name).font(RemileType.entryTitle)
                 .lineLimit(1).truncationMode(.middle)
-                .frame(maxWidth: 170, alignment: .leading)
+                .frame(maxWidth: 200, alignment: .leading)
         }
     }
 
     private var searchLibraryButton: some View {
         Button { model.showWorkspace(.search) } label: {
-            entryActionLabel("Search library", symbol: "magnifyingglass")
+            entryActionLabel("Search", symbol: "magnifyingglass")
         }.buttonStyle(RemileActionStyle(emphasis: .quiet))
     }
 

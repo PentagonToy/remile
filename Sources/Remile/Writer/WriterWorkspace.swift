@@ -56,7 +56,7 @@ struct WriterWorkspace: View {
                 if let error = model.error {
                     Text(error).foregroundStyle(RemileStyle.warning).fixedSize(horizontal: false, vertical: true)
                     Button { model.error = nil } label: { SymbolIcon(systemName: "xmark") }
-                        .buttonStyle(RemileCompactToolStyle())
+                        .buttonStyle(RemileToolStyle())
                         .accessibilityLabel("Dismiss message").remileHelp("Dismiss message")
                     Spacer(minLength: 0)
                 } else if model.loading || model.rendering {
@@ -158,7 +158,7 @@ struct WriterWorkspace: View {
             WriterInspectorHeading(title: selectionTitle)
             if model.selectedObject != nil {
                 Button(role: .destructive) { model.deleteShape() } label: { SymbolIcon(systemName: "trash") }
-                    .buttonStyle(RemileCompactToolStyle())
+                    .buttonStyle(RemileToolStyle())
                     .foregroundStyle(RemileStyle.deletion)
                     .accessibilityLabel("Delete object").remileHelp("Delete object")
             }
@@ -297,7 +297,7 @@ struct WriterWorkspace: View {
                 .background(active ? RemileStyle.accent.opacity(0.20) : Color.clear, in: RoundedRectangle(cornerRadius: theme.controlRadius))
                 .foregroundStyle(active ? RemileStyle.accent : RemileStyle.ink)
                 .contentShape(Rectangle())
-        }.buttonStyle(RemileCompactToolStyle()).accessibilityLabel(title).accessibilityAddTraits(active ? .isSelected : []).remileHelp(title)
+        }.buttonStyle(RemileToolStyle()).accessibilityLabel(title).accessibilityAddTraits(active ? .isSelected : []).remileHelp(title)
     }
     private func alignButton(_ value: NSTextAlignment, icon: String, title: String) -> some View {
         traitButton(title, icon: icon, active: model.alignment == value.rawValue) { model.alignment = value.rawValue; model.format() }
@@ -357,7 +357,7 @@ struct WriterWorkspace: View {
                         in: RoundedRectangle(cornerRadius: theme.controlRadius))
             .foregroundStyle(active ? RemileStyle.accent : RemileStyle.ink)
             .contentShape(Rectangle())
-        }.buttonStyle(RemileCompactToolStyle()).accessibilityLabel("Insert \(title.lowercased())")
+        }.buttonStyle(RemileToolStyle()).accessibilityLabel("Insert \(title.lowercased())")
             .accessibilityAddTraits(active ? .isSelected : []).remileHelp("Insert \(title.lowercased())")
     }
 
@@ -383,7 +383,7 @@ struct WriterWorkspace: View {
             Button { model.setZoom(model.zoom + 0.1) } label: { SymbolIcon(systemName: "plus") }
                 .disabled(model.zoom >= 2).accessibilityLabel("Zoom in").remileHelp("Zoom in")
             Button("Fit") { model.fitPage() }.fixedSize().remileHelp("Fit page to available space")
-        }.buttonStyle(RemileCompactToolStyle()).font(theme.controlFont)
+        }.buttonStyle(RemileToolStyle()).font(theme.controlFont)
     }
     private var zoomPicker: some View {
         let choice = ZoomChoice.scale(model.zoom)

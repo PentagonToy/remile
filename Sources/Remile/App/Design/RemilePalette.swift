@@ -27,8 +27,8 @@ enum RemilePalette {
     static let popAccent = Pair(0x423897, 0xB9C9FF)
     static let popOnAccent = Pair(0xFFFFFF, 0x202445)
     static let popGold = Pair(0xFFDB64, 0xFFDB73)
-    static let popCyan = Pair(0x9DE4E7, 0x82CDD4)
-    static let popRose = Pair(0xF7B1D0, 0xE89DC0)
+    static let popCyan = Pair(0xB8E5E5, 0x9ACDD1)
+    static let popRose = Pair(0xF2C5D8, 0xDFAEC4)
     static let popOnColor = Pair(0x241D2E, 0x241D2E)
     static let popEdge = Pair(0x252033, 0x909ABF)
     static let popShadow = Pair(0x1E1A30, 0x101223)
@@ -58,4 +58,7 @@ enum RemilePalette {
     static let storageReference = Pair(0x92600B, 0xFFD66C)
     static let storageMetadata = Pair(0x344C9B, 0x7187C6)
     static let storageApp = Pair(0x9D3F63, 0xE39EB9)
+
+    static let retroPeople = [source, storageApp, success, accent, Pair(0x654589, 0xCDB4EA), Pair(0x00646E, 0x84D4DB)]
+    static let popPeople = [popHeadline, popCodeReference, popAccent, popCodeComment, warning, Pair(0x00646E, 0x84D4DB)]
 }

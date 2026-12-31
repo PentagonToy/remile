@@ -4,7 +4,7 @@ struct OverleafThreadArchive: Codable {
     let schemaVersion: Int
     let project: String
     let projectID: String
-    let threads: [Thread]
+    var threads: [Thread]
     func response(format: PDFCommentExport.Format, output: String?) throws -> [String: Any] {
         let bytes = try data(json: format == .json)
         if let output {

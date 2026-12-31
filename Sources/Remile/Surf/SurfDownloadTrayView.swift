@@ -590,8 +590,7 @@ struct SurfDownloadTrayView: View {
     private func rowTitle(_ item: SurfDownloadTray.Item) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(item.paper.displayTitle).font(.body.weight(.medium)).fixedSize(horizontal: false, vertical: true)
-            let detail = item.issue ?? (tray.openedInBrowser.contains(item.id) && item.acceptsPDF
-                ? "Save the PDF in your browser, then import it here." : description(item.status))
+            let detail = item.issue ?? rowDetail(item)
             if !detail.isEmpty {
                 Group {
                     if item.status == .checking {
@@ -613,6 +612,12 @@ struct SurfDownloadTrayView: View {
                 .fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+
+    private func rowDetail(_ item: SurfDownloadTray.Item) -> String {
+        guard tray.openedInBrowser.contains(item.id), item.acceptsPDF else { return description(item.status) }
+        return tray.isCollecting(item.id) ? "Save the PDF in your browser. Surf will import it."
+            : "Save the PDF in your browser, then import it here."
     }
 
     private func browserHandoff(_ item: SurfDownloadTray.Item, title: String, url: URL, alignment: HorizontalAlignment) -> some View {

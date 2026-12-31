@@ -43,6 +43,7 @@ struct SurfWorkspace: View {
     @State private var localPaperLabels: [UUID: String] = [:]
     @State private var checkedPaper: UUID?
     @State private var selected: ReferencePaperLookup.Paper?
+    @State private var bibliography: ReferenceRecord?
     @State private var importError: String?
     @State private var localPDFImport: LocalPDFImport?
     @State private var preview: ReferencePDFResolver.Found?
@@ -99,6 +100,11 @@ struct SurfWorkspace: View {
         }
         .task(id: localPDFImport?.id) {
             if let localPDFImport { await importPDF(localPDFImport) }
+        }
+        .remileSheet(item: $bibliography) { paper in
+            SurfReferencesView(parent: paper) { records in
+                openTray(selecting: tray.add(records))
+            }
         }
         .readerSettings(isPresented: $showingSettings, initialPage: .surf)
     }
@@ -445,7 +451,10 @@ struct SurfWorkspace: View {
                 .filter { !$0.isEmpty }.joined(separator: " · "))
                 .font(RemileType.caption).foregroundStyle(theme.secondaryInk)
             if !doi.isEmpty {
-                Text("DOI " + doi).font(RemileType.caption).foregroundStyle(theme.secondaryInk).textSelection(.enabled)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: RemileControl.spacing) { identifierLinks(doi, paper: paper) }
+                    VStack(alignment: .leading, spacing: 4) { identifierLinks(doi, paper: paper) }
+                }
             }
             if let isbn = ReferenceBookLookup.isbn(paper.fields["isbn"] ?? "") {
                 Text("ISBN " + isbn).font(RemileType.caption).foregroundStyle(theme.secondaryInk).textSelection(.enabled)
@@ -462,6 +471,14 @@ struct SurfWorkspace: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading).padding(18)
+    }
+
+    @ViewBuilder private func identifierLinks(_ doi: String, paper: ReferenceRecord) -> some View {
+        Text("DOI " + doi).font(RemileType.caption).foregroundStyle(theme.secondaryInk).textSelection(.enabled)
+        if ReferenceCitationLookup.validDOI(doi) != nil {
+            Button("Find references…") { bibliography = paper }
+                .buttonStyle(RemileActionStyle(emphasis: .quiet)).disabled(network.offline)
+        }
     }
 
     private var preprintMark: some View {
@@ -581,13 +598,17 @@ struct SurfWorkspace: View {
 
     private func collectBrowserPDFs(_ ids: Set<UUID>, chooseNewFolder: Bool) {
         if !chooseNewFolder, let location = SurfFolder.resolve(browserDownloadBookmark) {
-            tray.startCollectingBrowserPDFs(in: location, matching: ids)
+            Task { await tray.startCollectingBrowserPDFs(in: location, matching: ids) }
             return
         }
         let panel = NSOpenPanel()
         panel.title = "Choose Browser Downloads Folder"
         panel.message = "Surf will match new PDFs in this folder to the selected papers."
         panel.prompt = "Start Auto-import"
+        let autoImport = NSButton(checkboxWithTitle: "Auto-import when I open papers in my browser", target: nil, action: nil)
+        autoImport.state = browserDownloadBookmark.isEmpty || UserDefaults.standard.bool(forKey: "surf.autoImportOnOpen") ? .on : .off
+        autoImport.sizeToFit()
+        panel.accessoryView = autoImport
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = false
@@ -595,7 +616,8 @@ struct SurfWorkspace: View {
             ?? FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
         guard panel.runModal() == .OK, let location = panel.url else { return }
         browserDownloadBookmark = (try? SurfFolder.bookmark(location)) ?? Data()
-        tray.startCollectingBrowserPDFs(in: location, matching: ids)
+        UserDefaults.standard.set(autoImport.state == .on && !browserDownloadBookmark.isEmpty, forKey: "surf.autoImportOnOpen")
+        Task { await tray.startCollectingBrowserPDFs(in: location, matching: ids) }
     }
 
     private func downloadedPDF() -> URL? { downloadedPDFs(multiple: false).first }

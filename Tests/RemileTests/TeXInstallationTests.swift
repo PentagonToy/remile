@@ -3,6 +3,29 @@ import XCTest
 @testable import Remile
 
 final class TeXInstallationTests: XCTestCase {
+    func testAutomaticEngineAndToolChecksRespectSourceAndSubmissionMode() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let bin = try installation("test", under: root)
+        var config = TeXConfiguration(directory: bin.path, engine: .automatic)
+        let plain = ["main.tex": "Résumé 한글 \\input{body}"]
+        XCTAssertEqual(config.resolvedEngine(buffers: plain, submissionCheck: false), .pdf)
+        XCTAssertTrue(config.missingTools(buffers: plain).isEmpty)
+        for marker in ["\\usepackage{fontspec}", "\\setmainfont{Serif}"] {
+            var buffers = plain
+            buffers["body.tex"] = "한글 " + marker
+            XCTAssertEqual(config.resolvedEngine(buffers: buffers, submissionCheck: false), .xe)
+            XCTAssertEqual(config.missingTools(buffers: buffers), ["xelatex"])
+            XCTAssertTrue(config.missingTools(buffers: buffers, submissionCheck: true).isEmpty)
+        }
+        try FileManager.default.copyItem(at: bin.appendingPathComponent("pdflatex"), to: bin.appendingPathComponent("xelatex"))
+        XCTAssertTrue(config.missingTools(buffers: plain).isEmpty)
+        try FileManager.default.removeItem(at: bin.appendingPathComponent("latexmk"))
+        XCTAssertEqual(config.missingTools(buffers: plain), ["latexmk"])
+        config.engine = .lua
+        XCTAssertEqual(config.missingTools(buffers: plain), ["latexmk", "lualatex"])
+    }
+
     func testAlternativeRequiresTheEngineAndEveryMissingFile() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

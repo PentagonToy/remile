@@ -107,9 +107,11 @@ enum OverleafGit {
         var versionsDiffer = true
         var localExists = true
         var remoteExists = true
+        var conflictPlan: OverleafConflictPlan?
         var id: String { path }
     }
     enum ReviewVersion: Sendable { case local, overleaf }
+    typealias HunkChoices = [String: [Int: ReviewVersion]]
     static func sameTree(_ first: String, _ second: String, at root: URL) throws -> Bool {
         let trees = try run(["show", "-s", "--format=%T", first, second], at: root).text.split(separator: "\n")
         return trees.count == 2 && trees[0] == trees[1]
@@ -422,9 +424,13 @@ enum OverleafGit {
                 let data = (try? Data(contentsOf: url)) ?? Data()
                 let text = data.count < 600_000 && !data.contains(0) ? String(data: data, encoding: .utf8) ?? "Binary file" : "Binary file"
                 let local = try content(localHead, path), incoming = try content(remote, path)
-                return Change(path: path, local: local.text, remote: incoming.text, result: text,
+                var change = Change(path: path, local: local.text, remote: incoming.text, result: text,
                               conflict: conflicts.contains(path), versionsDiffer: differentVersions.contains(path),
                               localExists: local.exists, remoteExists: incoming.exists)
+                if change.conflict, local.exists, incoming.exists, OverleafSourceFiles.source(path) {
+                    change.conflictPlan = OverleafConflictPlan(merged: text, local: local.text, remote: incoming.text, head: remote)
+                }
+                return change
             }
             if includeContents, try fingerprint(root) != before {
                 throw Failure("The local files changed while checking. Check again to review the latest version.")
@@ -477,10 +483,20 @@ enum OverleafGit {
         }
     }
 
-    static func finish(_ review: Review, choices: [String: Bool], publish: Bool) throws {
+    static func finish(_ review: Review, choices: [String: Bool], hunks: HunkChoices = [:], publish: Bool) throws {
         guard try fingerprint(review.root) == review.fingerprint else { throw Failure("The local files changed. Check again before applying this review.") }
+        var resolved = [URL: Data]()
         for change in review.changes where change.conflict {
-            guard let local = choices[change.path] else { throw Failure("Choose a version for every conflicting file.") }
+            if choices[change.path] != nil, hunks[change.path] == nil { continue }
+            guard choices[change.path] == nil, let picks = hunks[change.path],
+                  let text = change.conflictPlan?.resolved(picks) else { throw Failure("Resolve every conflict before applying changes.") }
+            let url = try TeXFileSystem.url(change.path, root: review.stage)
+            guard try Data(contentsOf: url) == Data(change.result.utf8) else { throw Failure("The comparison changed. Check again.") }
+            resolved[url] = Data(text.utf8)
+        }
+        for (url, data) in resolved { try data.write(to: url, options: .atomic) }
+        for change in review.changes where change.conflict {
+            guard let local = choices[change.path] else { continue }
             let side = local ? "--ours" : "--theirs"
             // A deleted side has no stage entry. Selecting it means deleting this file.
             let result = try run(["checkout", side, "--", change.path], at: review.stage, allowFailure: true)
@@ -494,14 +510,15 @@ enum OverleafGit {
         _ = try run(["add", "-A"], at: review.stage)
         let mergePending = FileManager.default.fileExists(atPath: review.stage.appendingPathComponent(".git/MERGE_HEAD").path)
         if mergePending { _ = try run(["-c", "commit.gpgsign=false", "commit", "-m", "Merge reviewed Overleaf changes"], at: review.stage) }
-        _ = try run(["fetch", "--no-tags", review.transport, "refs/heads/" + review.connection.branch], at: review.root, credential: review.connection.profileID)
+        let fileTransport = review.transport.hasPrefix("/") ? ["-c", "protocol.file.allow=always"] : []
+        _ = try run(fileTransport + ["fetch", "--no-tags", review.transport, "refs/heads/" + review.connection.branch], at: review.root, credential: review.connection.profileID)
         let current = try run(["rev-parse", "FETCH_HEAD"], at: review.root).text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard current == review.remoteHead, try fingerprint(review.root) == review.fingerprint else { throw Failure("The project changed. Check again. Your local edits are safe.") }
         if publish {
             let tree = try run(["write-tree"], at: review.stage).text.trimmingCharacters(in: .whitespacesAndNewlines)
             let commit = try run(["commit-tree", tree, "-p", review.remoteHead, "-m", "Update reviewed manuscript"], at: review.stage).text.trimmingCharacters(in: .whitespacesAndNewlines)
             _ = try run(["update-ref", "HEAD", commit], at: review.stage)
-            _ = try run(["push", review.transport, "HEAD:refs/heads/" + review.connection.branch], at: review.stage, credential: review.connection.profileID)
+            _ = try run(fileTransport + ["push", review.transport, "HEAD:refs/heads/" + review.connection.branch], at: review.stage, credential: review.connection.profileID)
         }
         // Fetch the accepted tree before dropping the private review copy.
         _ = try run(["-c", "protocol.file.allow=always", "fetch", review.stage.path, "HEAD"], at: review.root)

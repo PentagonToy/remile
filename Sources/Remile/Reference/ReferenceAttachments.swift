@@ -38,7 +38,7 @@ struct ReferenceAttachments: View {
                                 .accessibilityLabel("Select " + file.name)
                             if file.id != attachments.last?.id { WorkspaceRule(subdued: true) }
                         }
-                    }.padding(.horizontal, 20).scrollContentGutter()
+                    }.padding(.horizontal, RemileDialogSize.margin).scrollContentGutter()
                 }.scrollBounceBehavior(.basedOnSize)
             }
             RemileActionBar {

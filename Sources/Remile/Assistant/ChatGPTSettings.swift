@@ -8,7 +8,6 @@ struct ChatGPTSettings: View {
     @ObservedObject private var usage = AIUsage.shared
     @ObservedObject private var network = NetworkAccessState.shared
     @ObservedObject private var copilot = CopilotExtension.shared
-    @ObservedObject private var gemma = GemmaRepair.shared
     @RemileDismiss private var dismiss
     @AppStorage("assistant.provider") private var provider = "Apple Intelligence"
     @AppStorage(AIConfiguration.fallbackPreference) private var fallback = true
@@ -48,12 +47,12 @@ struct ChatGPTSettings: View {
     @ViewBuilder private var settings: some View {
         if showsHeading {
             VStack(spacing: 0) {
-                HStack {
-                    Text("AI").font(RemileType.heading).accessibilityAddTraits(.isHeader)
+                WorkspaceCommandBar {
+                    RemileDialogTitle("AI")
                     Spacer()
                     Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
-                }.padding(.horizontal, 22).padding(.vertical, 12)
-                content
+                }
+                content.padding(.top, RemileControl.spacing)
             }
             .font(RemileType.control).buttonStyle(RemileActionStyle()).smoothScrolling()
             .remileDialogSize(.management, height: 560).background(RemileStyle.background).presentationBackground(RemileStyle.background)
@@ -74,28 +73,14 @@ struct ChatGPTSettings: View {
                 }
                 WorkspaceRule(subdued: true)
                 copilotConnection
-                WorkspaceRule(subdued: true)
-                WorkersAIConnectionSettings()
             }
             PreferenceSection("AI assistance") {
                 askControls
-                WorkspaceRule(subdued: true)
                 evidenceControls
-                WorkspaceRule(subdued: true)
                 completionControls
-                WorkspaceRule(subdued: true)
-                LabeledContent("LaTeX repair") {
-                    RemileMenuPicker(title: "LaTeX repair", value: repair.rawValue, selection: $repair,
-                                     options: TeXRepairProvider.allCases, label: { $0.rawValue })
-                }
-                if repair == .gemma {
-                    if let message = gemma.quotaMessage {
-                        SettingsHint(message)
-                    } else if !gemma.saved {
-                        SettingsHint("Connect Cloudflare Workers AI above to request a fix.")
-                    }
-                } else if repair == .chatGPT && !connection.connected {
-                    SettingsHint("Connect ChatGPT above to request a fix.")
+                Toggle("Use ChatGPT for LaTeX fixes", isOn: $repair.usesChatGPT)
+                if repair == .chatGPT && !connection.connected {
+                    SettingsHint("Connect ChatGPT to request a fix.")
                 }
             }
             AIUsageSettings(usage: usage)

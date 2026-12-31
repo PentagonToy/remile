@@ -28,6 +28,7 @@ struct ReferencePreview: View {
         let attachment: UUID
         let digest: String
         let page: Int
+        let ink: CGRect?
 
         func matches(_ other: Request?) -> Bool {
             attachment == other?.attachment && digest == other?.digest
@@ -47,8 +48,10 @@ struct ReferencePreview: View {
     var body: some View {
         let attachment = attachment
         let request = attachment.map {
-            Request(attachment: $0.id, digest: $0.sha256,
-                    page: state.requestedPage ?? model.previewPages[$0.id] ?? 0)
+            let page = state.requestedPage ?? model.previewPages[$0.id] ?? 0
+            let link = record.remarkable
+            let ink = link?.attachmentID == $0.id && link?.sha256 == $0.sha256 ? link?.ink?.bounds[page] : nil
+            return Request(attachment: $0.id, digest: $0.sha256, page: page, ink: ink)
         }
         let preview = state.preview.flatMap { $0.request.matches(request) ? $0.page : nil }
         return VStack(spacing: 0) {
@@ -107,6 +110,12 @@ struct ReferencePreview: View {
                             .contextMenu { attachmentActions(attachment, page: index) }
                         pageButton(1, index: index, count: preview.count, attachment: attachment.id)
                     }.frame(maxWidth: .infinity).frame(height: 165)
+                    if let line = preview.nearbyLine, request?.ink == preview.ink, preview.index == request?.page {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Near handwriting").font(RemileType.caption).foregroundStyle(theme.secondaryInk)
+                            Text(verbatim: line).font(RemileType.callout).lineLimit(4).textSelection(.enabled)
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }
                     HStack(spacing: 8) {
                         Button {
                             model.openAttachment(attachment, from: record, page: preview.index, openPDF: openPDF)
@@ -288,7 +297,7 @@ struct ReferencePreview: View {
         if state.preview?.request.matches(request) == false { state.preview = nil }
         let url = model.repository.attachmentURL(attachment)
         do {
-            let page = try await state.renderer.render(url: url, digest: request.digest, page: request.page)
+            let page = try await state.renderer.render(url: url, digest: request.digest, page: request.page, ink: request.ink)
             try Task.checkCancellation()
             state.preview = Preview(request: request, page: page)
         } catch is CancellationError { }
@@ -310,20 +319,24 @@ actor ReferenceThumbnailRenderer {
         let image: CGImage
         let index: Int
         let count: Int
+        var ink: CGRect? = nil
+        var nearbyLine: String? = nil
     }
 
     private var source: URL?
     private var digest: String?
     private var document: PDFDocument?
+    private var recentPages: [Page] = []
 
     func clear() {
         guard !Task.isCancelled else { return }
         document = nil
+        recentPages.removeAll()
         source = nil
         digest = nil
     }
 
-    func render(url: URL, digest: String, page: Int) throws -> Page {
+    func render(url: URL, digest: String, page: Int, ink: CGRect? = nil) throws -> Page {
         try Task.checkCancellation()
         if url != source || digest != self.digest || document == nil {
             clear()
@@ -342,10 +355,16 @@ actor ReferenceThumbnailRenderer {
         let count = document.pageCount
         let index = min(max(0, page), count - 1)
         try Task.checkCancellation()
+        if let cached = recentPages.first(where: { $0.index == index && $0.ink == ink }) { return cached }
         let thumbnail = document.page(at: index)?.thumbnail(of: CGSize(width: 150, height: 160), for: .cropBox)
         guard let image = thumbnail?.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
             throw ReferenceFailure("This PDF page is unavailable.")
         }
-        return Page(image: image, index: index, count: count)
+        try Task.checkCancellation()
+        let line = ink.flatMap { bounds in document.page(at: index).flatMap { RemarkableInk.nearbyLine(on: $0, ink: bounds) } }
+        let rendered = Page(image: image, index: index, count: count, ink: ink, nearbyLine: line)
+        if recentPages.count == 2 { recentPages.removeFirst() }
+        recentPages.append(rendered)
+        return rendered
     }
 }

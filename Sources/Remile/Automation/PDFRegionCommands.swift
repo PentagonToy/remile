@@ -1,6 +1,5 @@
 import AppKit
 import PDFKit
-import CryptoKit
 
 /// CLI and reader menus share page inspection, recognition and rendering.
 @MainActor
@@ -10,7 +9,7 @@ enum PDFRegionCommands {
         let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         guard size > 0, size <= 512 * 1024 * 1024 else { throw PDFContentRegions.Failure("Choose a PDF smaller than 512 MB.") }
         let data = try Data(contentsOf: url)
-        let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let hash = SourceDigest.sha256(data)
         if let expectedHash, expectedHash != hash { throw PDFContentRegions.Failure("The PDF changed. Inspect it again before exporting.") }
         guard let document = PDFDocument(data: data), number > 0, number <= document.pageCount, let page = document.page(at: number - 1) else { throw PDFContentRegions.Failure("Choose an existing PDF page.") }
         let snapshot = try PDFContentRegions.Snapshot(page)

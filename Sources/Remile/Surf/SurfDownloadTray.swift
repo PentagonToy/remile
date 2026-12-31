@@ -3,7 +3,7 @@ import Combine
 
 @MainActor
 final class SurfDownloadTray: ObservableObject {
-    static let shared = SurfDownloadTray()
+    static let shared = SurfDownloadTray(prefetch: { try await SurfLocalPDF.shared.missingDOIs($0) })
     static let aaltoCheckingMessage = "Checking through Aalto."
 
     enum Status: Equatable, Sendable {
@@ -24,6 +24,7 @@ final class SurfDownloadTray: ObservableObject {
     }
 
     @Published private(set) var items: [Item]
+    private var positions: [String: Int] = [:]
     @Published private(set) var checking = false
     @Published private(set) var saving = false
     @Published private(set) var importing = false
@@ -33,22 +34,28 @@ final class SurfDownloadTray: ObservableObject {
     @Published private(set) var preparingCollection = false
     private var browserDownloadTask: Task<Void, Never>?
     private var browserDownloadSession: UUID?
+    private var collectionTargets = Set<UUID>()
     private var activeChecks: [UUID: UUID] = [:]
     private var publicCheckTasks: [UUID: Task<ReferencePDFResolver.Found, Error>] = [:]
 
     @Published private(set) var openedInBrowser: Set<UUID> = []
 
     private let defaults: UserDefaults
+    typealias MissingDOIs = @Sendable ([ReferenceRecord]) async throws -> [String]
+    private let prefetch: MissingDOIs?
     private let resolvePDF: @Sendable (ReferenceRecord) async throws -> ReferencePDFResolver.Found
     private let storageKey = "surf.downloadTray"
     private let cache = FileManager.default.temporaryDirectory
         .appendingPathComponent("remile-surf-tray-" + UUID().uuidString, isDirectory: true)
 
-    init(defaults: UserDefaults = .standard,
-         resolvePDF: @escaping @Sendable (ReferenceRecord) async throws -> ReferencePDFResolver.Found = {
-             try await SurfDownloadTray.resolve($0)
-         }) {
+    convenience init(defaults: UserDefaults = .standard, prefetch: MissingDOIs? = nil) {
+        self.init(defaults: defaults, prefetch: prefetch, resolvePDF: { try await SurfDownloadTray.resolve($0) })
+    }
+
+    init(defaults: UserDefaults = .standard, prefetch: MissingDOIs? = nil,
+         resolvePDF: @escaping @Sendable (ReferenceRecord) async throws -> ReferencePDFResolver.Found) {
         self.defaults = defaults
+        self.prefetch = prefetch
         self.resolvePDF = resolvePDF
         let stored = defaults.data(forKey: storageKey).flatMap {
             try? JSONDecoder().decode([StoredItem].self, from: $0)
@@ -60,40 +67,49 @@ final class SurfDownloadTray: ObservableObject {
         if items.count != stored.count { persist() }
     }
 
+    private func position(for key: String) -> Int? {
+        if positions.isEmpty, !items.isEmpty {
+            positions = Dictionary(items.enumerated().lazy.map { (Self.identity($0.element.paper), $0.offset) },
+                                   uniquingKeysWith: { first, _ in first })
+        }
+        return positions[key]
+    }
+
     func item(for paper: ReferenceRecord) -> Item? {
-        let key = Self.identity(paper)
-        return items.first { Self.identity($0.paper) == key }
+        guard !items.isEmpty else { return nil }
+        return position(for: Self.identity(paper)).map { items[$0] }
     }
 
     @discardableResult
     func add(_ paper: ReferenceRecord) -> UUID {
-        if let item = item(for: paper) { return item.id }
+        let key = Self.identity(paper)
+        if let index = position(for: key) { return items[index].id }
         let item = Item(id: UUID(), paper: paper, status: .queued)
         downloadSummary = nil
         items.append(item)
+        positions[key] = items.count - 1
         persist()
         return item.id
     }
 
     func add(_ papers: [ReferenceRecord]) -> Set<UUID> {
-        var existing = Dictionary(items.map { (Self.identity($0.paper), $0) }, uniquingKeysWith: { first, _ in first })
+        var pending: [String: Int] = [:]
         var added: [Item] = []
         var selection = Set<UUID>()
         for paper in papers {
             let key = Self.identity(paper)
-            let item: Item
-            if let current = existing[key] {
-                item = current
-            } else {
-                item = Item(id: UUID(), paper: paper, status: .queued)
-                existing[key] = item
-                added.append(item)
-            }
+            if let index = position(for: key) { selection.insert(items[index].id); continue }
+            if let index = pending[key] { selection.insert(added[index].id); continue }
+            let item = Item(id: UUID(), paper: paper, status: .queued)
+            pending[key] = added.count
+            added.append(item)
             selection.insert(item.id)
         }
         if !added.isEmpty {
             downloadSummary = nil
+            let start = items.count
             items.append(contentsOf: added)
+            for (key, index) in pending { positions[key] = start + index }
             persist()
         }
         return selection
@@ -103,8 +119,14 @@ final class SurfDownloadTray: ObservableObject {
         guard !saving, let item = items.first(where: { $0.id == id }) else { return }
         cancelPublicCheck(id)
         if case .ready(let file, _, _) = item.status { try? FileManager.default.removeItem(at: file) }
+        removeStoredItem(id)
+    }
+
+    private func removeStoredItem(_ id: UUID) {
         items.removeAll { $0.id == id }
+        positions.removeAll()
         openedInBrowser.remove(id)
+        finishCollecting(id)
         persist()
     }
 
@@ -115,8 +137,9 @@ final class SurfDownloadTray: ObservableObject {
 
     static func resolvePublic(_ paper: ReferenceRecord, contactEmail: String? = nil,
                               openAlexKey: @Sendable () -> String? = { SurfOpenAlexKey.load() }) async throws -> ReferencePDFResolver.Found {
-        try await ReferencePDFResolver.resolve(paper, preferOpenAccessIndex: true, preserveTransientFailure: true,
-            fallbackLocations: { doi, deadline in
+        try await ReferencePDFResolver.resolve(paper, preferOpenAccessIndex: true,
+            metadata: { try await ReferencePaperLookup.surfPDFMetadata($0, deadline: $1) },
+            preserveTransientFailure: true, fallbackLocations: { doi, deadline in
                 try await ReferencePDFResolver.additionalOpenLocations(doi, deadline: deadline, contactEmail: contactEmail)
             }, useArchiveFallback: true, openAlexKey: openAlexKey)
     }
@@ -128,12 +151,21 @@ final class SurfDownloadTray: ObservableObject {
         checking = true
         Task {
             await withTaskGroup(of: Void.self) { workers in
-                var remaining = queued.makeIterator()
-                for _ in 0..<min(queued.count, DocumentWorkerPool.limit) {
-                    if let item = remaining.next() { workers.addTask { await self.checkPDF(item) } }
-                }
-                for await _ in workers {
-                    if let item = remaining.next() { workers.addTask { await self.checkPDF(item) } }
+                // Start the first downloads immediately. Look ahead only one batch at a time.
+                let first = min(queued.count, DocumentWorkerPool.limit)
+                for item in queued.prefix(first) { workers.addTask { await self.checkPDF(item) } }
+                for start in stride(from: first, to: queued.count, by: 20) {
+                    let batch = queued[start..<min(start + 20, queued.count)]
+                    if let prefetch, batch.count > 1, !NetworkAccess.offline {
+                        let papers = batch.filter { self.item(for: $0.paper)?.status == .queued }.map(\.paper)
+                        if let dois = try? await prefetch(papers), dois.count > 1 {
+                            _ = try? await ReferencePaperLookup.indexedAccess(dois: dois, deadline: Date().addingTimeInterval(3))
+                        }
+                    }
+                    for item in batch {
+                        _ = await workers.next()
+                        workers.addTask { await self.checkPDF(item) }
+                    }
                 }
             }
             checking = false
@@ -142,7 +174,7 @@ final class SurfDownloadTray: ObservableObject {
     }
 
     private func checkPDF(_ item: Item) async {
-        guard items.contains(where: { $0.id == item.id && $0.status == .queued }) else { return }
+        guard let current = self.item(for: item.paper), current.id == item.id, current.status == .queued else { return }
         let token = UUID()
         activeChecks[item.id] = token
         let task = Task { try await resolvePDF(item.paper) }
@@ -282,12 +314,34 @@ final class SurfDownloadTray: ObservableObject {
         for (id, url) in links where ReferencePaperLookup.publicURL(url) {
             itemsByURL[url, default: []].append(id)
         }
+        let requested = Set(itemsByURL.values.joined())
+        let targets = Set(items.filter { requested.contains($0.id) && $0.acceptsPDF }.map(\.id))
+        guard !targets.isEmpty, !Task.isCancelled, !NetworkAccess.offline else { return }
+        let added = targets.subtracting(collectionTargets)
+        // Take the snapshot before launching the browser, even for an immediate download.
+        let autoImport = defaults.bool(forKey: "surf.autoImportOnOpen")
+        if autoImport, collectingFolder != nil {
+            collectionTargets.formUnion(added)
+        } else if autoImport,
+                  let bookmark = defaults.data(forKey: "surf.browserDownloadFolder"),
+                  let folder = SurfFolder.resolve(bookmark) {
+            await startCollectingBrowserPDFs(in: folder, matching: targets)
+        }
+        let session = browserDownloadSession
+        var opened = Set<UUID>()
+        defer {
+            if session == browserDownloadSession {
+                for id in added.subtracting(opened) { finishCollecting(id) }
+            }
+        }
         for (_, url) in links {
             guard !Task.isCancelled, !NetworkAccess.offline else { return }
             guard let ids = itemsByURL.removeValue(forKey: url) else { continue }
             let active = ids.filter { id in items.contains { $0.id == id && $0.acceptsPDF } }
             guard !active.isEmpty, await open(url) else { continue }
-            openedInBrowser.formUnion(active.filter { id in items.contains { $0.id == id && $0.acceptsPDF } })
+            let pending = active.filter { id in items.contains { $0.id == id && $0.acceptsPDF } }
+            opened.formUnion(pending)
+            openedInBrowser.formUnion(pending)
         }
     }
 
@@ -319,53 +373,72 @@ final class SurfDownloadTray: ObservableObject {
         }
     }
 
-    func startCollectingBrowserPDFs(in folder: URL, matching ids: Set<UUID>) {
-        guard browserDownloadSession == nil,
-              items.contains(where: { ids.contains($0.id) && !$0.isReady }) else { return }
+    func startCollectingBrowserPDFs(in folder: URL, matching ids: Set<UUID>) async {
+        guard browserDownloadSession == nil else { return }
+        collectionTargets = Set(items.filter { ids.contains($0.id) && !$0.isReady }.map(\.id))
+        guard !collectionTargets.isEmpty else { return }
         let session = UUID()
         browserDownloadSession = session
         preparingCollection = true
         importSummary = nil
-        browserDownloadTask = Task { await watchBrowserDownloads(folder, ids: ids, session: session) }
+        let accessible = folder.startAccessingSecurityScopedResource()
+        do {
+            let seen = try await Task.detached(priority: .utility) {
+                Set(try SurfBrowserDownloads.pdfs(in: folder))
+            }.value
+            guard browserDownloadSession == session, !Task.isCancelled else { throw CancellationError() }
+            let changes = try DirectoryChanges(folder)
+            collectingFolder = folder
+            preparingCollection = false
+            browserDownloadTask = Task {
+                defer {
+                    changes.cancel()
+                    if accessible { folder.stopAccessingSecurityScopedResource() }
+                    if browserDownloadSession == session { stopCollectingBrowserPDFs() }
+                }
+                await watchBrowserDownloads(folder, changes: changes, existing: seen, session: session)
+            }
+        } catch {
+            if accessible { folder.stopAccessingSecurityScopedResource() }
+            if browserDownloadSession == session {
+                stopCollectingBrowserPDFs()
+                if !(error is CancellationError) { importSummary = "Could not read the download folder." }
+            }
+        }
+    }
+
+    private func finishCollecting(_ id: UUID) {
+        if collectionTargets.remove(id) != nil && collectionTargets.isEmpty { stopCollectingBrowserPDFs() }
     }
 
     func stopCollectingBrowserPDFs() {
         browserDownloadSession = nil
+        collectionTargets.removeAll()
         collectingFolder = nil
         preparingCollection = false
         browserDownloadTask?.cancel()
         browserDownloadTask = nil
     }
 
-    private func watchBrowserDownloads(_ folder: URL, ids: Set<UUID>, session: UUID) async {
-        defer { if browserDownloadSession == session { stopCollectingBrowserPDFs() } }
-        let accessible = folder.startAccessingSecurityScopedResource()
-        defer { if accessible { folder.stopAccessingSecurityScopedResource() } }
-        var seen: Set<URL>
-        do {
-            seen = try await Task.detached(priority: .utility) {
-                Set(try SurfBrowserDownloads.pdfs(in: folder))
-            }.value
-        } catch {
-            if browserDownloadSession == session { importSummary = "Could not read the download folder." }
-            return
-        }
+    func isCollecting(_ id: UUID) -> Bool {
+        collectingFolder != nil && collectionTargets.contains(id)
+    }
+
+    private func watchBrowserDownloads(_ folder: URL, changes: DirectoryChanges, existing: Set<URL>, session: UUID) async {
+        var seen = existing
         var count = 0
         do {
-            try Task.checkCancellation()
-            let changes = try DirectoryChanges(folder)
-            defer { changes.cancel() }
-            collectingFolder = folder
-            preparingCollection = false
             for await _ in changes.events {
+                try Task.checkCancellation()
+                let files = try await Task.detached(priority: .utility) { [seen] in
+                    try SurfBrowserDownloads.pdfs(in: folder, excluding: seen)
+                }.value
+                guard !files.isEmpty else { continue }
                 // A browser can finish writing after creating the final filename.
                 for _ in 0..<20 {
                     try Task.checkCancellation()
-                    let targets = items.filter { ids.contains($0.id) && !$0.isReady }
+                    let targets = items.filter { collectionTargets.contains($0.id) && !$0.isReady }
                     guard !targets.isEmpty else { return }
-                    let files = try await Task.detached(priority: .utility) {
-                        try SurfBrowserDownloads.pdfs(in: folder)
-                    }.value
                     let papers = targets.map(\.paper)
                     var waiting = false
                     for url in files where !seen.contains(url) {
@@ -384,14 +457,14 @@ final class SurfDownloadTray: ObservableObject {
                             if item.status == .checking { waiting = true; continue }
                             if await stageImportedPDF(found, for: item) {
                                 count += 1
-                                if browserDownloadSession == session {
+                                if browserDownloadSession == session || browserDownloadSession == nil {
                                     importSummary = count == 1 ? "Collected 1 PDF." : "Collected \(count) PDFs."
                                 }
                             }
                         }
                         seen.insert(url)
                     }
-                    guard items.contains(where: { ids.contains($0.id) && !$0.isReady }) else { return }
+                    guard items.contains(where: { collectionTargets.contains($0.id) && !$0.isReady }) else { return }
                     if !waiting { break }
                     try await Task.sleep(for: .seconds(1))
                 }
@@ -428,10 +501,8 @@ final class SurfDownloadTray: ObservableObject {
                     _ = try await Task.detached {
                         try SurfFolder.save(stagedPDF: file, title: item.paper.displayTitle, in: folder)
                     }.value
-                    items.removeAll { $0.id == item.id }
-                    openedInBrowser.remove(item.id)
+                    removeStoredItem(item.id)
                     try? FileManager.default.removeItem(at: file)
-                    persist()
                     savedCount += 1
                 } catch {
                     update(item.id, item.status, issue: error.localizedDescription)
@@ -483,6 +554,7 @@ final class SurfDownloadTray: ObservableObject {
         item.status = status
         item.issue = issue
         items[index] = item
+        if item.isReady { finishCollecting(id) }
     }
 
     private func persist() {

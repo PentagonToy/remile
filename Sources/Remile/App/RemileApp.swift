@@ -215,6 +215,7 @@ private struct HomeCommands: Commands {
     var body: some Commands {
         CommandGroup(replacing: .help) {
             Button("remile. User Guide") { model.guidePresented = true }
+            Button("Take the tour") { model.takeTour() }
         }
         CommandGroup(replacing: .newItem) {
             Button("New Window") { RemileWindows.shared.createWindow?() }.keyboardShortcut("n", modifiers: [.command, .shift])

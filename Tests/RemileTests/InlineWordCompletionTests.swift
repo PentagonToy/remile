@@ -3,6 +3,111 @@ import XCTest
 @testable import Remile
 
 final class InlineWordCompletionTests: XCTestCase {
+    @MainActor func testPausedTypingReplacesObsoleteRequestAndRejectsLateReply() async throws {
+        _ = NSApplication.shared
+        let defaults = UserDefaults.standard
+        let original = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        var fixture = original
+        fixture[EditorAssistance.inlinePreference] = true
+        fixture[CopilotExtension.activationPreference] = false
+        defaults.setVolatileDomain(fixture, forName: UserDefaults.argumentDomain)
+        defer { defaults.setVolatileDomain(original, forName: UserDefaults.argumentDomain) }
+        var delayed: CheckedContinuation<String?, Never>?
+        var prefixes: [String] = []
+        let assistance = EditorAssistance(appleCompletion: { completion, _, _ in
+            prefixes.append(completion.prefix)
+            if prefixes.count == 1 { return await withCheckedContinuation { delayed = $0 } }
+            return "bulence"
+        })
+        let frame = NSRect(x: 0, y: 0, width: 650, height: 300)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let view = NSTextView(frame: frame)
+        window.contentView = view
+        defer { assistance.cancel(); delayed?.resume(returning: nil); window.close() }
+        XCTAssertTrue(window.makeFirstResponder(view))
+        view.string = "Model t"
+        view.setSelectedRange(NSRange(location: 7, length: 0))
+        assistance.schedule(view, file: nil, latex: false)
+        for _ in 0..<150 where delayed == nil { try await Task.sleep(for: .milliseconds(5)) }
+        let first = try XCTUnwrap(delayed)
+        view.insertText("ur", replacementRange: view.selectedRange())
+        assistance.schedule(view, file: nil, latex: false)
+        for _ in 0..<150 where prefixes.count < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(prefixes, ["t", "tur"])
+        delayed = nil
+        first.resume(returning: "emperature")
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertTrue(assistance.accept(view))
+        XCTAssertEqual(view.string, "Model turbulence")
+    }
+
+    func testMarkdownCompletionRegionTracksEditsAndShelterSyntax() {
+        var scanner = MathCompletion.Scanner()
+        func region(_ text: String) -> MathCompletion.Region {
+            scanner.region(in: text as NSString, caret: text.utf16.count)
+        }
+        let fence = "한글 🌊\n~~~tex\n"
+        XCTAssertEqual(region(fence + "$" + #"\fr"#), .literal)
+        XCTAssertEqual(region(fence + "$x$\n~~~\n$" + #"\fr"#), .maths)
+        scanner.invalidate(from: 0)
+        XCTAssertEqual(region("Heading\nWe analyse the flow"), .prose)
+        for source in ["Code " + "`" + "foo", "[text](https://site", "[[wiki link", "    code", "~~~\nabc"] {
+            scanner.invalidate(from: 0)
+            XCTAssertEqual(region(source), .literal)
+        }
+        scanner.invalidate(from: 0)
+        XCTAssertEqual(region("[[note]] then prose"), .prose)
+        XCTAssertEqual(region("The cost is $10"), .prose)
+    }
+
+    func testLaTeXRequestBoundsAndCoordinates() throws {
+        let leading = String(repeating: "% chapter\n", count: 3000) + "🌊 x = "
+        let trailing = "\n" + String(repeating: "text ", count: 500)
+        let context = try XCTUnwrap(CopilotCompletionContext(latex: leading + trailing,
+            cursor: leading.utf16.count, prefix: nil, allowsCode: true))
+        XCTAssertLessThanOrEqual(context.requestSource.count, 5000)
+        XCTAssertEqual(context.column, 7)
+        XCTAssertEqual(context.row, leading.suffix(4000).filter { $0 == "\n" }.count)
+        XCTAssertEqual(context.requestSource, String(leading.suffix(4000)) + String(trailing.prefix(1000)))
+    }
+
+    @MainActor func testRepeatedTermDoesNotWaitForAI() async throws {
+        _ = NSApplication.shared
+        let defaults = UserDefaults.standard
+        let original = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        var fixture = original
+        fixture[EditorAssistance.inlinePreference] = true
+        fixture[CopilotExtension.activationPreference] = false
+        defaults.setVolatileDomain(fixture, forName: UserDefaults.argumentDomain)
+        defer { defaults.setVolatileDomain(original, forName: UserDefaults.argumentDomain) }
+        var requests = 0
+        let assistance = EditorAssistance(appleCompletion: { _, _, _ in
+            requests += 1
+            try? await Task.sleep(for: .milliseconds(500))
+            return nil
+        })
+        let frame = NSRect(x: 0, y: 0, width: 720, height: 300)
+        let view = NSTextView(frame: frame)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { assistance.cancel(); window.close() }
+        window.contentView = view
+        XCTAssertTrue(window.makeFirstResponder(view))
+        view.string = "We measured transient turbulence. We analyse turbulent flow. We measured transient tur"
+        view.setSelectedRange(NSRange(location: view.string.utf16.count, length: 0))
+        let start = ContinuousClock.now
+        assistance.schedule(view, file: nil, latex: false)
+        while !view.subviews.contains(where: { ($0 as? NSTextField)?.stringValue == "bulence" }) {
+            guard start.duration(to: .now) < .seconds(2) else { return XCTFail("Missing local preview") }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        print("Completion latency, repeated term: \(start.duration(to: .now))")
+        XCTAssertEqual(requests, 0)
+        XCTAssertTrue(assistance.accept(view))
+        XCTAssertTrue(view.string.hasSuffix("transient turbulence"))
+    }
+
     func testAcronymsKeepTheWritersNotation() {
         let bare = "We evaluated the solution in each DNS cell.\nThe closure runs in each"
         let macro = #"We evaluated the solution in each \ac{DNS} cell."# + "\nThe closure runs in each"
@@ -491,7 +596,21 @@ final class InlineWordCompletionTests: XCTestCase {
         XCTAssertEqual(view.string, leading + #"\frac{a}{b}"# + "$ remains.")
     }
 
+    @MainActor func testAppleWordReplyAcceptsOnlyPlausibleSuffixes() {
+        XCTAssertEqual(EditorAssistance.appleWordReply("gradient", prefix: "grad"), "gradient")
+        XCTAssertEqual(EditorAssistance.appleWordReply("NONE", prefix: "grad"), "NONE")
+        XCTAssertEqual(EditorAssistance.appleWordReply("not a word", prefix: "grad"), "not a word")
+        XCTAssertEqual(EditorAssistance.appleWordReply("processors", prefix: "pre"), "processors")
+        XCTAssertEqual(EditorAssistance.appleWordReply("xyzq", prefix: "grad"), "xyzq")
+        XCTAssertEqual(EditorAssistance.appleWordReply("DNS", prefix: "D"), "DNS")
+    }
+
     @MainActor func testAppleMathResponseRemovesEchoedContext() {
+        XCTAssertEqual(EditorAssistance.normaliseAppleMathResponse("$ma$", before: "Force $F = ", after: "$."), "ma")
+        XCTAssertEqual(EditorAssistance.normaliseAppleMathResponse("\\[ \\pi r^2 \\]", before: "Area $A = ", after: "$."), "\\pi r^2")
+        XCTAssertEqual(EditorAssistance.normaliseAppleMathResponse("\\[\nF = ma\n\\]", before: "\\[\nF = ", after: "\n\\]"), "ma")
+        XCTAssertEqual(EditorAssistance.normaliseAppleMathResponse("$a + b = c$.", before: "For $c$, $a+b=", after: "$."), "c")
+        XCTAssertNil(EditorAssistance.normaliseAppleMathResponse("$x$ and $y$", before: "$", after: "$"))
         let before = "\\begin{align}\n  F &= "
         let after = "\n\\end{align}\nNext paragraph."
         XCTAssertEqual(EditorAssistance.normaliseAppleMathResponse(before + #"\mathbf{r} \times \mathbf{F}"# + "\n\\end{align}",
@@ -1160,6 +1279,15 @@ final class InlineWordCompletionTests: XCTestCase {
             }
         }
         XCTAssertGreaterThanOrEqual(phrases, 2)
+        let passage = String(repeating: "The filtered reaction rate varies across the turbulent flame and depends on the local flow conditions. ", count: 25)
+        let following = String(repeating: "The next section compares the results with the reference data. ", count: 8)
+        for prefix in ["tur", "mod", "reac", "tur"] {
+            let before = String((passage + "We examine the " + prefix).suffix(2400))
+            let completion = try XCTUnwrap(InlineWordCompletion(before: before, allowNextWord: true, finishesWordOnly: true))
+            let start = ContinuousClock.now
+            let result = await EditorAssistance.appleSuffix(completion, before: before, after: String(following.prefix(480)))
+            print("Completion latency, long paragraph \(prefix): \(start.duration(to: .now)), suffix=\(result ?? "NONE")")
+        }
         let joined = "The train is app"
         let partial = try XCTUnwrap(InlineWordCompletion(before: joined, allowNextWord: true, finishesWordOnly: true))
         let insertion = await EditorAssistance.appleSuffix(partial, before: joined, after: "the station from the west.")

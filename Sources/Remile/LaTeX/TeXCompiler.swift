@@ -11,22 +11,38 @@ struct TeXConfiguration: Sendable {
     static func validatedTimeLimit(_ value: Int?) -> Int { value.flatMap { (1...1800).contains($0) ? $0 : nil } ?? 180 }
     var timeLimitSeconds: TimeInterval { TimeInterval(Self.validatedTimeLimit(timeLimit)) }
     static var current: Self { Self(directory: UserDefaults.standard.string(forKey: "latex.binDirectory") ?? "/Library/TeX/texbin", engine: Engine(rawValue: UserDefaults.standard.string(forKey: "latex.engine") ?? "") ?? .automatic, bibliography: UserDefaults.standard.object(forKey: "latex.bibliography") as? Bool ?? true, timeLimit: validatedTimeLimit(UserDefaults.standard.object(forKey: "latex.compileTimeLimit") as? Int)) }
+    private static let fontMarkers = ["fontspec", "\\setmainfont"].map { ($0, Data($0.utf8)) }
     func resolvedEngine(buffers: [String: String], submissionCheck: Bool) -> Engine {
         if submissionCheck { return .pdf }
         if engine != .automatic { return engine }
-        return buffers.values.contains { $0.contains("fontspec") || $0.contains("\\setmainfont") } ? .xe : .pdf
+        for source in buffers.values {
+            // Skip Unicode matching unless the source contains an ASCII marker.
+            let bytes = Data(source.utf8)
+            for (marker, pattern) in Self.fontMarkers where bytes.range(of: pattern) != nil {
+                if source.contains(marker) { return .xe }
+            }
+        }
+        return .pdf
     }
     func missingTools(buffers: [String: String], submissionCheck: Bool = false) -> [String] {
-        let resolved = resolvedEngine(buffers: buffers, submissionCheck: submissionCheck)
+        if !submissionCheck, engine == .automatic, installed("pdflatex"), installed("xelatex") {
+            return installed("latexmk") ? [] : ["latexmk"]
+        }
+        return missingTools(for: resolvedEngine(buffers: buffers, submissionCheck: submissionCheck), submissionCheck: submissionCheck)
+    }
+    fileprivate func missingTools(for resolved: Engine, submissionCheck: Bool) -> [String] {
         let names = (submissionCheck ? [] : ["latexmk"]) + [Self.program(for: resolved)]
-        return names.filter { !FileManager.default.isExecutableFile(atPath: URL(fileURLWithPath: directory).appendingPathComponent($0).path) }
+        return names.filter { !installed($0) }
+    }
+    private func installed(_ name: String) -> Bool {
+        FileManager.default.isExecutableFile(atPath: URL(fileURLWithPath: directory).appendingPathComponent(name).path)
     }
     static func program(for engine: Engine) -> String {
         engine == .xe ? "xelatex" : engine == .lua ? "lualatex" : "pdflatex"
     }
     // MacTeX installs Ghostscript in /usr/local/bin, including on Apple Silicon.
     var executablePath: String { directory + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" }
-    var available: Bool { FileManager.default.isExecutableFile(atPath: URL(fileURLWithPath: directory).appendingPathComponent("latexmk").path) }
+    var available: Bool { installed("latexmk") }
 }
 
 struct TeXInstallation: Sendable {
@@ -64,12 +80,59 @@ final class TeXCompileJob: @unchecked Sendable {
     }
     struct Result {
         let pdf: Data?; let log: String; let output: URL; let success: Bool
+        var preview: Preview? = nil
         var submissionIssue: SubmissionIssue? = nil
         var usedSuppliedBibliography = false
         var labelFindings: [TeXDiagnostic] = []
         var compiledSources: Set<String> = []
         var firstPassLog: String? = nil
         var firstPassPDFText: String? = nil
+    }
+    struct Preview: Sendable {
+        let root: URL
+        let main: String
+        let engine: TeXConfiguration.Engine
+        let directory: String
+        let bibliography: Bool
+        let assets: [String: TeXSourceSnapshot.Asset]
+        let buffers: [String: String]
+        let output: URL
+
+        func changes(since old: Preview) -> [String]? {
+            guard root == old.root, main == old.main, engine == old.engine, directory == old.directory,
+                  bibliography == old.bibliography, assets == old.assets, buffers.keys == old.buffers.keys else { return nil }
+            let changes = buffers.keys.filter { !SourceDigest.same(buffers[$0], old.buffers[$0]) }
+            guard changes.allSatisfy({ $0.lowercased().hasSuffix(".tex") && (buffers[$0]?.utf8.count ?? 0) <= 4_000_000 }) else { return nil }
+            return changes
+        }
+
+        // Keep the last successful PDF and SyncTeX pair immutable until the new
+        // build succeeds. APFS clones share unchanged graphics and converted EPS.
+        func seed(from old: Preview, changes: [String]) throws {
+            let manager = FileManager.default
+            let source = output.appendingPathComponent("Source")
+            let build = output.appendingPathComponent("Build")
+            let previous = old.output.appendingPathComponent("Build")
+            let name = (main as NSString).lastPathComponent as NSString
+            let database = name.deletingPathExtension + ".fdb_latexmk"
+            let rules = try String(contentsOf: previous.appendingPathComponent(database), encoding: .utf8)
+            guard clonefile(old.output.appendingPathComponent("Source").path, source.path, 0) == 0 else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            for path in changes {
+                try buffers[path]?.write(to: TeXFileSystem.url(path, root: source), atomically: true, encoding: .utf8)
+            }
+            try manager.createDirectory(at: build, withIntermediateDirectories: true)
+            for file in try manager.contentsOfDirectory(at: previous, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey]) {
+                guard ["aux", "bbl", "blg", "bcf", "toc", "lof", "lot", "out", "nav", "snm"].contains(file.pathExtension) else { continue }
+                let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                guard values.isRegularFile == true, values.isSymbolicLink != true else { continue }
+                try manager.copyItem(at: file, to: build.appendingPathComponent(file.lastPathComponent))
+            }
+            // latexmk records absolute output paths. Never let a new run target the old preview.
+            try rules.replacingOccurrences(of: old.output.path + "/", with: output.path + "/")
+                .write(to: build.appendingPathComponent(database), atomically: true, encoding: .utf8)
+        }
     }
     private let lock = NSLock()
     private var process: Process?
@@ -80,8 +143,9 @@ final class TeXCompileJob: @unchecked Sendable {
     func checkCancellation() throws {
         if lock.withLock({ cancelled }) { throw CancellationError() }
     }
-    func run(root: URL, main: String, buffers: [String: String], configuration: TeXConfiguration, output: URL, scratch: Bool = false, submissionCheck: Bool = false, checkProject: Bool = false, usageReview: Bool = false, collectCompiledSources: Bool = false, captureFirstPassText: Bool = false, prepared: () -> Void = {}) throws -> Result {
-        if !checkProject, !configuration.missingTools(buffers: buffers, submissionCheck: submissionCheck).isEmpty {
+    func run(root: URL, main: String, buffers: [String: String], configuration: TeXConfiguration, output: URL, scratch: Bool = false, submissionCheck: Bool = false, checkProject: Bool = false, usageReview: Bool = false, collectCompiledSources: Bool = false, captureFirstPassText: Bool = false, incremental: Bool = false, previous: Preview? = nil, prepared: () -> Void = {}) throws -> Result {
+        let engine = configuration.resolvedEngine(buffers: buffers, submissionCheck: submissionCheck)
+        if !checkProject, !configuration.missingTools(for: engine, submissionCheck: submissionCheck).isEmpty {
             throw CocoaError(.executableNotLoadable)
         }
         let manager = FileManager.default
@@ -93,11 +157,41 @@ final class TeXCompileJob: @unchecked Sendable {
         if submissionCheck { snapshotMode = .embeddedCheck }
         else if checkProject { snapshotMode = .projectCheck }
         else { snapshotMode = usageReview ? .usageReview : .regular }
-        try TeXSourceSnapshot.write(root: root, buffers: buffers, to: source, mode: snapshotMode)
+        var preview: Preview?
+        var seeded = false
+        if incremental, snapshotMode == .regular {
+            guard !manager.fileExists(atPath: source.path), !manager.fileExists(atPath: build.path),
+                  !output.resolvingSymlinksInPath().path.hasPrefix(root.resolvingSymlinksInPath().path + "/") else {
+                throw CocoaError(.fileWriteFileExists)
+            }
+            let current = Preview(root: root, main: main, engine: engine, directory: configuration.directory,
+                                  bibliography: configuration.bibliography, assets: try TeXSourceSnapshot.assets(root: root, buffers: buffers),
+                                  buffers: buffers, output: output)
+            preview = current
+            if !scratch, let previous, let changes = current.changes(since: previous) {
+                try checkCancellation()
+                let stem = ((main as NSString).lastPathComponent as NSString).deletingPathExtension
+                let prior = previous.output.appendingPathComponent("Build").appendingPathComponent(stem + ".pdf")
+                if changes.isEmpty, manager.fileExists(atPath: previous.output.appendingPathComponent("Source").path),
+                   manager.fileExists(atPath: prior.deletingPathExtension().appendingPathExtension("synctex.gz").path),
+                   let data = try? Data(contentsOf: prior),
+                   let log = try? String(contentsOf: previous.output.appendingPathComponent("compiler.log"), encoding: .utf8) {
+                    return Result(pdf: data, log: "Reused the last preview.\n" + log.suffix(150000), output: prior, success: true, preview: previous)
+                }
+                do {
+                    try current.seed(from: previous, changes: changes)
+                    seeded = true
+                } catch {
+                    for folder in [source, build] where manager.fileExists(atPath: folder.path) {
+                        try manager.removeItem(at: folder)
+                    }
+                }
+            }
+        }
+        if !seeded { try TeXSourceSnapshot.write(root: root, buffers: buffers, to: source, mode: snapshotMode) }
         try manager.createDirectory(at: build, withIntermediateDirectories: true)
         prepared()
         let executable = URL(fileURLWithPath: configuration.directory).appendingPathComponent("latexmk")
-        let engine = configuration.resolvedEngine(buffers: buffers, submissionCheck: submissionCheck)
         let flag = engine == .xe ? "-xelatex" : engine == .lua ? "-lualatex" : "-pdf"
         let name = ((main as NSString).lastPathComponent as NSString).deletingPathExtension
         let pdfURL = build.appendingPathComponent(name + ".pdf")
@@ -269,7 +363,7 @@ final class TeXCompileJob: @unchecked Sendable {
             }
         }
         let text = String(decoding: try Data(contentsOf: logURL), as: UTF8.self)
-        return Result(pdf: pdf, log: String(text.suffix(150000)), output: pdfURL, success: status == 0 && pdf != nil)
+        return Result(pdf: pdf, log: String(text.suffix(150000)), output: pdfURL, success: status == 0 && pdf != nil, preview: preview)
     }
     private static func duplicateLabelKeys(in log: String) -> Set<String> {
         let pattern = #"(?m)^LaTeX Warning: Label [\x60']([^\r\n]+?)' multiply defined[.]?[ \t]*$"#

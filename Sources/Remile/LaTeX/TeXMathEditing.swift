@@ -35,6 +35,73 @@ enum TeXMathEditing {
     )
     private static let maximumFormula = 4_096
 
+    static func fraction(_ source: String, selection: NSRange, checkpoint: Checkpoints.Ticket? = nil) -> MarkdownEditing.Change? {
+        let text = source as NSString
+        guard selection.length > 0, selection.length <= maximumFormula,
+              selection.location <= text.length - selection.length,
+              let start = scan(text, caret: selection.location, preview: false, checkpoint: checkpoint),
+              scan(text, caret: NSMaxRange(selection), preview: false, checkpoint: checkpoint)?.start == start.start else { return nil }
+        let numerator = text.substring(with: selection)
+        guard !numerator.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !numerator.contains(where: \.isNewline), !numerator.contains(#"\begin"#), !numerator.contains(#"\end"#) else { return nil }
+        var depth = 0
+        for offset in selection.location..<NSMaxRange(selection) where !escaped(text, at: offset) {
+            switch text.character(at: offset) {
+            case 123: depth += 1
+            case 125: depth -= 1
+            case 37, 38: return nil
+            case 92 where offset + 1 < text.length && text.character(at: offset + 1) == 92: return nil
+            default: break
+            }
+            if depth < 0 { return nil }
+        }
+        guard depth == 0 else { return nil }
+        return .init(range: selection, text: "\\frac{\(numerator)}{}", selection: NSRange(location: NSMaxRange(selection) + 8, length: 0))
+    }
+
+    private static let cells = try! NSRegularExpression(
+        pattern: #"%[^\r\n]*|\\(begin|end)\{([a-zA-Z*]+)\}|\\\\(?:\[[^\]]*\])?|\\.|[{}&]"#
+    )
+    private static let matrices: Set<String> = ["matrix", "pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix", "smallmatrix", "cases"]
+
+    static func matrixDestination(_ source: String, selection: NSRange, backwards: Bool, checkpoint: Checkpoints.Ticket? = nil) -> Int? {
+        let text = source as NSString, caret = selection.location
+        guard selection.length == 0, let math = scan(text, caret: caret, preview: false, checkpoint: checkpoint),
+              caret - math.start < maximumFormula else { return nil }
+        let lower = max(0, math.start - 24)
+        let region = NSRange(location: lower, length: min(text.length, math.start + maximumFormula) - lower)
+        var starts = [Int](), stack = [String](), depth = 0
+        for match in cells.matches(in: source, range: region) {
+            let end = NSMaxRange(match.range)
+            if end < math.start { continue }
+            let token = text.substring(with: match.range)
+            if match.range(at: 1).location != NSNotFound {
+                let name = text.substring(with: match.range(at: 2))
+                if token.hasPrefix("\\begin") {
+                    if stack.isEmpty && !matrices.contains(name) { continue }
+                    stack.append(name)
+                    if stack.count == 1 { starts = [end] }
+                } else if let last = stack.last {
+                    guard last == name else { return nil }
+                    stack.removeLast()
+                    if stack.isEmpty, let first = starts.first, first <= caret, caret <= match.range.location {
+                        guard depth == 0, let index = starts.lastIndex(where: { $0 <= caret }) else { return nil }
+                        let target = index + (backwards ? -1 : 1)
+                        guard starts.indices.contains(target) else { return nil }
+                        var offset = starts[target]
+                        while offset < match.range.location, [9, 10, 13, 32].contains(text.character(at: offset)) { offset += 1 }
+                        return offset
+                    }
+                }
+            } else if stack.count == 1 {
+                if token == "{" { depth += 1 }
+                if token == "}" { depth -= 1 }
+                if depth == 0, token == "&" || token.hasPrefix(#"\\"#) { starts.append(end) }
+            }
+        }
+        return nil
+    }
+
     static func scriptChange(_ source: String, selection: NSRange, marker: String, checkpoint: Checkpoints.Ticket? = nil) -> MarkdownEditing.Change? {
         let text = source as NSString
         let caret = selection.location
@@ -230,7 +297,11 @@ enum TeXMathEditing {
         scan(text, caret: caret, preview: false, checkpoint: nil, prose: .includingGroups) != nil
     }
 
-    private enum ProseScope { case outsideGroups, includingGroups }
+    static func allowsCommand(in text: NSString, caret: Int, checkpoint: Checkpoints.Ticket?) -> Bool {
+        scan(text, caret: caret, preview: false, checkpoint: checkpoint, prose: .commands) != nil
+    }
+
+    private enum ProseScope { case outsideGroups, includingGroups, commands }
 
     private static func scan(_ text: NSString, caret: Int, preview: Bool, checkpoint: Checkpoints.Ticket?, prose: ProseScope? = nil) -> Formula? {
         guard caret >= 0, caret <= text.length else { return nil }
@@ -342,7 +413,8 @@ enum TeXMathEditing {
         }
         if !Task.isCancelled { checkpoint?.record(added, preview: preview) }
         if prose != nil {
-            guard !Task.isCancelled, !excluded, literalEnd == nil, delimiter == nil, braceDepth == 0 else { return nil }
+            guard !Task.isCancelled, !excluded, literalEnd == nil,
+                  prose == .commands || (delimiter == nil && braceDepth == 0) else { return nil }
             return Formula(start: caret, source: "", display: false)
         }
         guard !Task.isCancelled, !excluded, literalEnd == nil, textGroupDepth == 0,

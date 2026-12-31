@@ -290,6 +290,7 @@ struct OverleafComparison: View {
     let reload: (URL) -> Void
     @State private var path: String?
     @State private var versions: [String: OverleafGit.ReviewVersion] = [:]
+    @State private var hunks: OverleafGit.HunkChoices = [:]
     @State private var mode = Mode.compare
     @State private var showsFiles = true
     @State private var rows: OverleafComparisonRows?
@@ -297,10 +298,15 @@ struct OverleafComparison: View {
     @Environment(\.colorScheme) private var scheme
     @RemileMotionDisabled private var reduceMotion
 
-    private enum Mode: String, CaseIterable { case compare = "Compare", combined = "Combined" }
+    private enum Mode: String, CaseIterable { case compare = "Compare", conflicts = "Conflicts", combined = "Combined" }
 
     private var selected: OverleafGit.Change? { review.changes.first { $0.path == path } ?? review.changes.first }
-    private var unresolved: Bool { review.changes.contains { $0.conflict && versions[$0.path] == nil } }
+    private func needsChoice(_ file: OverleafGit.Change) -> Bool {
+        guard file.conflict, versions[file.path] == nil else { return false }
+        guard let plan = file.conflictPlan else { return true }
+        return hunks[file.path]?.count != plan.hunks.count
+    }
+    private var unresolved: Bool { review.changes.contains(where: needsChoice) }
     private var applyingDisabled: Bool { library.busy || library.offlineMode }
 
     var body: some View {
@@ -320,7 +326,12 @@ struct OverleafComparison: View {
         .frame(minWidth: 760, idealWidth: 1200, maxWidth: .infinity, minHeight: 480, idealHeight: 760, maxHeight: .infinity)
         .background(RemileStyle.background).background(ComparisonWindowSizing())
         .interactiveDismissDisabled(library.busy)
-        .onChange(of: review.id) { versions.removeAll() }
+        .onChange(of: review.id, initial: true) {
+            versions.removeAll()
+            hunks.removeAll()
+            path = review.changes.first?.path
+            mode = review.changes.first?.conflictPlan == nil ? .compare : .conflicts
+        }
     }
 
     private var header: some View {
@@ -355,6 +366,10 @@ struct OverleafComparison: View {
             }
             .fixedSize()
             .disabled(unresolved || applyingDisabled)
+        } else if mode == .conflicts {
+            Button("Preview combined") { mode = .combined }
+                .buttonStyle(RemileActionStyle(emphasis: .primary))
+                .disabled(needsChoice(file) || library.busy)
         } else if let version = versions[file.path], file.versionsDiffer {
             let title = version == .local
                 ? (file.localExists ? "Publish This Mac version to Overleaf" : "Remove file from Overleaf")
@@ -382,11 +397,15 @@ struct OverleafComparison: View {
             ScrollView {
                 VStack(spacing: 4) {
                     ForEach(review.changes) { change in
-                        Button { path = change.path } label: {
+                        Button {
+                            path = change.path
+                            if change.conflictPlan != nil && needsChoice(change) { mode = .conflicts }
+                            else if mode == .conflicts || (mode == .combined && needsChoice(change)) { mode = .compare }
+                        } label: {
                             HStack {
                                 Text(change.path).lineLimit(2)
                                 Spacer()
-                                if change.conflict && versions[change.path] == nil {
+                                if needsChoice(change) {
                                     SymbolIcon(systemName: "exclamationmark.circle").foregroundStyle(RemileStyle.warning)
                                         .accessibilityLabel("Choose a version for this file")
                                 }
@@ -424,27 +443,35 @@ struct OverleafComparison: View {
                 if mode == .compare, let rows, rows.changeStarts.count > 1 {
                     changeNavigation(count: rows.changeStarts.count)
                 }
-                RemileSegmentedControl(title: "Preview", selection: $mode, options: Mode.allCases, label: { $0.rawValue })
-                    .frame(width: 174)
+                RemileSegmentedControl(title: "Preview", selection: $mode,
+                                       options: file.conflictPlan == nil ? [.compare, .combined] : Mode.allCases,
+                                       label: { $0.rawValue })
+                    .frame(width: file.conflictPlan == nil ? 174 : 270)
             }
-            if mode == .compare {
-                if file.conflict && versions[file.path] == nil {
-                    Text("Both versions edit this file. Choose the version to keep.")
+            if mode == .conflicts, let plan = file.conflictPlan {
+                OverleafConflictChoices(plan: plan, wholeFile: versions[file.path], choices: Binding(
+                    get: { hunks[file.path] ?? [:] },
+                    set: { versions[file.path] = nil; hunks[file.path] = $0 }
+                )).id(file.path).disabled(library.busy)
+            } else if mode == .compare {
+                if file.conflict, versions[file.path] == nil {
+                    Text(file.conflictPlan == nil ? "Choose the version to keep." : "Choosing a whole file replaces your choices in Conflicts.")
                         .font(RemileType.caption).foregroundStyle(RemileStyle.warning)
                 }
                 ComparisonColumns(localExists: file.localExists, remoteExists: file.remoteExists, version: versions[file.path],
-                                  choose: file.versionsDiffer && !library.busy ? { versions[file.path] = $0 } : nil,
+                                  choose: file.versionsDiffer && !library.busy ? { hunks[file.path] = nil; versions[file.path] = $0 } : nil,
                                   comparison: rows, changeIndex: changeIndex)
                     .id(review.id.uuidString + "/" + file.path)
             } else {
                 if unresolved {
-                    Text("Choose a version for each conflicting file before applying combined changes.")
+                    Text("Resolve all conflicts before applying changes.")
                         .font(RemileType.caption).foregroundStyle(RemileStyle.warning)
                 }
-                if file.conflict && versions[file.path] == nil {
+                if needsChoice(file) {
                     Spacer()
                 } else {
-                    let contents = file.conflict ? (versions[file.path] == .local ? file.local : file.remote) : file.result
+                    let contents = file.conflictPlan?.resolved(hunks[file.path] ?? [:])
+                        ?? (file.conflict ? (versions[file.path] == .local ? file.local : file.remote) : file.result)
                     let start = OverleafComparisonExcerpt.firstLine(local: file.local, remote: file.remote)
                     sourceColumn("Combined", excerpt: .init(contents, startingAt: start), theme: theme)
                 }
@@ -477,7 +504,65 @@ struct OverleafComparison: View {
 
     private func finishCombined(publish: Bool) {
         let choices = versions.mapValues { $0 == .local }
-        Task { await library.finish(choices: choices, publish: publish, reload: reload) }
+        Task { await library.finish(choices: choices, hunks: hunks, publish: publish, reload: reload) }
+    }
+}
+
+struct OverleafConflictChoices: View {
+    @Environment(\.workspaceVisualTheme) private var theme
+    let plan: OverleafConflictPlan
+    var wholeFile: OverleafGit.ReviewVersion?
+    @Binding var choices: [Int: OverleafGit.ReviewVersion]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: RemileControl.rowSpacing) {
+            if let wholeFile {
+                Text("Using the entire \(wholeFile == .local ? "This Mac" : "Overleaf") version. Pick a section to start combining edits.")
+                    .font(RemileType.caption).foregroundStyle(theme.secondaryInk)
+            } else {
+                Text("\(choices.count) of \(plan.hunks.count) resolved · Other edits kept")
+                    .font(RemileType.caption).foregroundStyle(theme.secondaryInk)
+            }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: RemileControl.rowSpacing) {
+                    ForEach(plan.hunks) { hunk in
+                        WorkspaceRule()
+                        HStack(spacing: RemileControl.rowSpacing) {
+                            Text("Conflict \(hunk.id + 1)").font(RemileType.callout.weight(.semibold))
+                            Text(verbatim: hunk.context).font(.system(.caption, design: .monospaced))
+                                .lineLimit(1).truncationMode(.middle).foregroundStyle(theme.secondaryInk)
+                        }
+                        HStack(alignment: .top, spacing: RemileControl.rowSpacing) {
+                            side("This Mac", hunk.local, hunk.id, .local)
+                            side("Overleaf", hunk.remote, hunk.id, .overleaf)
+                        }
+                    }
+                }.scrollContentGutter()
+            }
+        }
+    }
+
+    private func side(_ title: String, _ text: String, _ id: Int, _ version: OverleafGit.ReviewVersion) -> some View {
+        let selected = choices[id] == version
+        return Button { choices[id] = version } label: {
+            VStack(alignment: .leading, spacing: RemileControl.spacing) {
+                HStack(spacing: RemileControl.spacing) {
+                    SymbolIcon(systemName: selected ? "checkmark.circle" : "circle")
+                    Text(title).font(RemileType.callout.weight(.semibold))
+                }.foregroundStyle(selected ? theme.accent : theme.secondaryInk)
+                Text(verbatim: text.isEmpty ? "Remove lines" : String(text.dropLast()))
+                    .font(.system(.body, design: .monospaced)).multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(RemileControl.rowSpacing)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(selected ? theme.accent.opacity(0.09) : theme.pane,
+                        in: RoundedRectangle(cornerRadius: theme.controlRadius))
+            .overlay(RoundedRectangle(cornerRadius: theme.controlRadius).strokeBorder(selected ? theme.accent : Color.clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 

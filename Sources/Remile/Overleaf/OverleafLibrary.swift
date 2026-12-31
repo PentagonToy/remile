@@ -841,7 +841,7 @@ import Network
         }
     }
 
-    func finish(choices: [String: Bool], publish: Bool, reload: @escaping (URL) -> Void) async {
+    func finish(choices: [String: Bool], hunks: OverleafGit.HunkChoices = [:], publish: Bool, reload: @escaping (URL) -> Void) async {
         guard let review, !busy, !liveOwned.contains(review.connection.id), !offlineMode else { return }
         guard allowsGit(review.connection) else { error = Self.premiumHint; return }
         busy = true; syncRevision += 1; error = nil
@@ -849,7 +849,7 @@ import Network
             let writer = try writerLease(review.connection); defer { withExtendedLifetime(writer) {} }
             let recovery = directory.appendingPathComponent("GitSyncRecovery")
             try await Task.detached {
-                try OverleafGit.finish(review, choices: choices, publish: publish)
+                try OverleafGit.finish(review, choices: choices, hunks: hunks, publish: publish)
                 try OverleafSyncRecovery.finishReviewed(review.connection, root: review.root, recovery: recovery)
             }.value
             let root = review.root; dismissReview(); reload(root)

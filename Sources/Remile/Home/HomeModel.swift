@@ -48,6 +48,13 @@ final class HomeModel: ObservableObject {
         openLibraryDocument(url, from: destination, returning: true)
     }
 
+    func takeTour() {
+        showWorkspace(.home)
+        guard page == .home, !showsEditor, !showsLibraryDocument else { return }
+        tour.step = 0
+        tour.replay = true
+    }
+
     func showWorkspace(_ destination: Page) {
         guard pdfSearchEditing.confirmLeaving() else { return }
         if destination != .extensions { focusedExtension = nil }
@@ -225,6 +232,7 @@ final class HomeModel: ObservableObject {
     }
     @Published var libraryPresented = false
     @Published var guidePresented = false
+    let tour = WelcomeTourProgress()
     @Published var settingsPage: ReaderSettings.Page?
     var reconnectCopilotCompletion = false
     var settingsPresented: Bool {

@@ -472,7 +472,6 @@ struct ReadingShell: View {
     @State private var showsConnectionNotice = false
     @State private var displayedWorkspace = false
     @State private var texWindowTitle: (id: UUID, title: String)?
-    @StateObject private var tour = WelcomeTourProgress()
 
     init(home: HomeModel, reader: ReadingSession) {
         self.home = home
@@ -515,7 +514,7 @@ struct ReadingShell: View {
                         .modifier(WorkspaceVisibility(visible: home.showsLibraryDocument))
                 }
                 if !home.showsEditor && !home.showsLibraryDocument, displayedWorkspace || !home.opening {
-                    HomeWorkspace(model: home, loadOnAppear: false, tourProgress: tour, showsNavigation: false)
+                    HomeWorkspace(model: home, loadOnAppear: false, showsNavigation: false)
                         .modifier(RemileNavigationContent()).transition(.opacity)
                         .onAppear { displayedWorkspace = true }
                 }
@@ -621,14 +620,13 @@ struct ReadingShell: View {
         .onReceive(NotificationCenter.default.publisher(for: StoragePaths.changed)) { _ in
             Task { await overleaf.syncSharedCatalogue() }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .remileReplayTour)) { _ in home.showWorkspace(.home) }
         .modifier(WelcomeTour(enabled: !home.showsEditor && !home.showsLibraryDocument && home.page == .home
                              && !home.opening && !home.settingsPresented && !home.guidePresented && !overleaf.presented && !overleaf.browsing,
-                             progress: tour))
+                             progress: home.tour))
         .readerSettings(isPresented: $home.settingsPresented, initialPage: home.settingsPage ?? .general,
                         reconnectCopilotCompletion: home.reconnectCopilotCompletion)
         .onOpenURL { RemileWindows.shared.openExternalDocument($0) }
-        .remileSheet(isPresented: $home.guidePresented) { UserGuide() }
+        .remileSheet(isPresented: $home.guidePresented) { UserGuide(takeTour: home.takeTour) }
         .remileSheet(isPresented: $home.convertPresented) { ConvertWorkspace(model: home.conversion) }
         .remileSheet(isPresented: $home.compressPresented) { CompressWorkspace(model: home.compression) }
         .remileSheet(isPresented: $home.combinePresented) { CombineWorkspace(model: home.combination, open: home.open) }
@@ -681,7 +679,9 @@ struct WindowCloseGuard: NSViewRepresentable {
     func updateNSView(_ view: AttachmentView, context: Context) {
         view.attached = { [coordinator = context.coordinator] window in
             coordinator.attach(window)
-            let visibility: NSWindow.TitleVisibility = showsTitle ? .visible : .hidden
+            // Keep the project in the Window menu. The toolbar already shows its editable name.
+            let inlineTitle = home.showsEditor && home.texProject != nil
+            let visibility: NSWindow.TitleVisibility = showsTitle && !inlineTitle ? .visible : .hidden
             if window.titleVisibility != visibility { window.titleVisibility = visibility }
         }
         DispatchQueue.main.async {

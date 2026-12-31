@@ -29,6 +29,8 @@ Right-click a reference and choose **Open PDF** to read an attachment. To find a
 
 Connect reMarkable notes to a paper from the reMarkable context menu. Confirmed DOI or arXiv matches can link automatically. Similar metadata requires review. The paper keeps its metadata, key and original PDF, with linked notes following later source updates.
 
+In the reMarkable entry, **Near handwriting** shows a nearby line below the page preview when a single ink area clearly matches it. If the background changes or the location is ambiguous, use the page preview.
+
 Identical PDFs share storage automatically. Confirmed DOI or arXiv matches also connect available PDFs to metadata-only records. Each reference keeps its own fields and citation key. Removing an attachment keeps it detached from automatic sharing.
 
 Opening a shared PDF gives that reference an independent editing path. APFS keeps unchanged bytes shared. Other storage uses an independent copy for editing.

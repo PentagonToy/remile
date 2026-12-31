@@ -1,5 +1,4 @@
 import Foundation
-import CryptoKit
 
 enum TeXHistory {
     struct Revision: Codable, Identifiable {
@@ -15,7 +14,7 @@ enum TeXHistory {
         return Array(revisions.prefix(50)).filter { item in bytes += item.source.utf8.count; return bytes <= 16_000_000 }
     }
     static func directory(_ root: URL) -> URL {
-        let key = SHA256.hash(data: Data(root.standardizedFileURL.path.utf8)).map { String(format: "%02x", $0) }.joined()
+        let key = SourceDigest.sha256(root.standardizedFileURL.path)
         return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("local.remile.app/EditorHistory/" + key)
     }
     static func read(_ root: URL) -> [Revision] {
@@ -72,7 +71,7 @@ struct TeXOutlineItem: Identifiable, Equatable, Sendable {
         return result
     }
     private static func heading(in text: String, line: Int, file: String) -> Self? {
-        guard text.contains("\\") else { return nil }
+        guard text.first(where: { !$0.isWhitespace }) == "\\" else { return nil }
         let ns = text as NSString
         guard let match = headingPattern.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) else { return nil }
         let title = ns.substring(with: match.range(at: 2)).replacingOccurrences(of: #"\\[a-zA-Z]+|[{}]"#, with: "", options: .regularExpression)
@@ -124,7 +123,7 @@ struct TeXOutlineItem: Identifiable, Equatable, Sendable {
 
     private enum Event: Sendable {
         case heading(TeXOutlineItem)
-        case include(String)
+        case include(String, Int)
     }
 
     private static func scan(_ source: String, file: String, includes: Bool, visit: (Event) -> Bool) -> Bool {
@@ -137,8 +136,10 @@ struct TeXOutlineItem: Identifiable, Equatable, Sendable {
             sourceText.getLineStart(nil, end: &lineEnd, contentsEnd: &contentEnd, for: NSRange(location: offset, length: 0))
             let raw = sourceText.substring(with: NSRange(location: offset, length: contentEnd - offset))
             defer { offset = lineEnd; line += 1 }
+            guard raw.utf8.contains(UInt8(ascii: "\\")) else { continue }
             if let heading = heading(in: raw, line: line, file: file), !visit(.heading(heading)) { return false }
-            guard includes, raw.contains(#"\input"#) || raw.contains(#"\include"#) || raw.contains(#"\subfile"#) else { continue }
+            guard includes, raw.range(of: #"\in"#, options: .literal) != nil
+                || raw.range(of: #"\subfile"#, options: .literal) != nil else { continue }
             let uncommented = raw.contains("%")
                 ? commentPattern.stringByReplacingMatches(in: raw, range: NSRange(raw.startIndex..., in: raw), withTemplate: "") : raw
             let text = uncommented as NSString
@@ -146,7 +147,7 @@ struct TeXOutlineItem: Identifiable, Equatable, Sendable {
                 var path = text.substring(with: match.range(at: 1)).trimmingCharacters(in: .whitespaces)
                 guard !path.hasPrefix("/"), !path.contains("..") else { continue }
                 if (path as NSString).pathExtension.isEmpty { path += ".tex" }
-                if !visit(.include(path)) { return false }
+                if !visit(.include(path, offset + NSMaxRange(match.range))) { return false }
             }
         }
         return true
@@ -160,21 +161,25 @@ struct TeXOutlineItem: Identifiable, Equatable, Sendable {
             for path in paths { files.removeValue(forKey: path) }
         }
 
-        mutating func outline(_ sources: [String: String], main: String, includes: Bool = true) -> [TeXOutlineItem] {
+        mutating func outline(_ sources: [String: String], main: String, includes: Bool = true,
+                              segment: ((String, Int) -> Void)? = nil) -> [TeXOutlineItem] {
             var cache = files, cachedEvents = cache.values.reduce(0) { $0 + $1.count }
             var result: [TeXOutlineItem] = [], visited = Set<String>(), bytes = 0
             func visit(_ file: String, depth: Int) {
                 guard !Task.isCancelled, result.count < 2000, depth < 32, visited.count < 2000,
                       !visited.contains(file), let source = sources[file], bytes + source.utf8.count <= 16_000_000 else { return }
                 visited.insert(file); bytes += source.utf8.count
+                segment?(file, 0)
                 func apply(_ event: Event) -> Bool {
                     guard !Task.isCancelled, result.count < 2000 else { return false }
                     switch event {
                     case .heading(let item): result.append(item)
-                    case .include(let path):
+                    case .include(let path, let resume):
                         guard includes else { return true }
                         let relative = ((file as NSString).deletingLastPathComponent as NSString).appendingPathComponent(path)
+                        let count = visited.count
                         visit(sources[path] != nil ? path : relative, depth: depth + 1)
+                        if visited.count != count { segment?(file, resume) }
                     }
                     return result.count < 2000
                 }

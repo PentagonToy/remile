@@ -50,11 +50,11 @@ struct LibraryIndexedDocument: Identifiable, Sendable {
     var failed: Bool { error != nil }
     var id: String { path }
     var name: String { URL(fileURLWithPath: path).lastPathComponent }
-    var status: String { failed ? "Not indexed" : emptyPages == 1 ? "1 page without text" : emptyPages > 1 ? "\(emptyPages) pages without text" : "Indexed" }
+    var status: String { failed ? "Not indexed" : emptyPages == 1 ? "1 page may need OCR" : emptyPages > 1 ? "\(emptyPages) pages may need OCR" : "Indexed" }
 }
 
 enum LibraryCoverage: String, CaseIterable, Sendable {
-    case attention = "Needs attention", failed = "Not indexed", textless = "Pages without text", all = "All files"
+    case attention = "Needs attention", failed = "Not indexed", textless = "May need OCR", all = "All files"
 
     var condition: String {
         switch self {
@@ -146,7 +146,7 @@ struct LibraryOCRSummary: Sendable {
     var failed = 0
 
     var message: String {
-        var counts = [updated == 1 ? "1 PDF updated" : "\(updated.formatted()) PDFs updated"]
+        var counts = [updated == 1 ? "1 PDF indexed" : "\(updated.formatted()) PDFs indexed"]
         if skipped > 0 { counts.append("\(skipped.formatted()) skipped") }
         if failed > 0 { counts.append("\(failed.formatted()) failed") }
         return counts.joined(separator: " · ")
@@ -583,7 +583,7 @@ actor LibraryIndex {
                 while let result = try await group.next() {
                     try Task.checkCancellation()
                     if let entry = result.indexed {
-                        if try storeIndexDocument(entry.document, at: entry.url, folder: folder.id, force: false) {
+                        if try storeIndexDocument(entry.document, at: entry.url, folder: folder.id, force: true) {
                             summary.updated += 1
                         } else { summary.failed += 1 }
                     } else if result.failed { summary.failed += 1 }
@@ -606,8 +606,8 @@ actor LibraryIndex {
     private static func recogniseFile(_ url: URL) async throws -> OCRFile {
         let name = url.lastPathComponent
         do {
-            guard try await recogniseAndSave(url) else { return OCRFile(name: name) }
-            let indexed = await Self.prepareIndexFile(URL(fileURLWithPath: url.path))
+            guard let mixed = try await recogniseAndSave(url) else { return OCRFile(name: name) }
+            let indexed = await Self.prepareIndexFile(URL(fileURLWithPath: url.path), mixed: mixed)
             return OCRFile(name: name, indexed: indexed)
         } catch is CancellationError {
             throw CancellationError()
@@ -620,7 +620,7 @@ actor LibraryIndex {
         }
     }
 
-    private static func recogniseAndSave(_ url: URL) async throws -> Bool {
+    private static func recogniseAndSave(_ url: URL) async throws -> [Int: String]? {
         let source = try await DocumentWorkerPool.shared.run {
             try StorageFileAccess.requireWritable(url)
             let version = try PDFFileAccess.Version(url)
@@ -630,15 +630,15 @@ actor LibraryIndex {
             }
             return snapshot
         }
-        let recognised = try await PDFPageOCR.searchable(data: source.data)
-        guard let output = recognised.data else { return false }
+        let recognised = try await PDFPageOCR.searchable(data: source.data, includeMixedForIndex: true)
+        guard recognised.data != nil || !recognised.indexText.isEmpty else { return nil }
         try await DocumentWorkerPool.shared.run {
             try Task.checkCancellation()
             guard url.resolvingSymlinksInPath() == url.standardizedFileURL,
                   try PDFFileAccess.Version(url) == source.version else { throw PDFPageOCR.Failure.changed }
-            try PDFFileAccess.replace(url, with: output) { $0 == source.data }
+            if let output = recognised.data { try PDFFileAccess.replace(url, with: output) { $0 == source.data } }
         }
-        return true
+        return recognised.indexText
     }
 
     private func indexFiles(_ files: [URL], folder: String, force: Bool,
@@ -652,14 +652,14 @@ actor LibraryIndex {
             var pending = files.makeIterator()
             for _ in 0..<min(indexWorkers, files.count) {
                 guard let file = pending.next() else { break }
-                group.addTaskUnlessCancelled { await Self.prepareIndexFile(file) }
+                _ = group.addTaskUnlessCancelled { await Self.prepareIndexFile(file) }
             }
             while let entry = try await group.next() {
                 try Task.checkCancellation()
                 try storeIndexDocument(entry.document, at: entry.url, folder: folder, force: force)
                 // Refill after storing so decoded PDFs stay within the worker budget.
                 if let file = pending.next() {
-                    group.addTaskUnlessCancelled { await Self.prepareIndexFile(file) }
+                    _ = group.addTaskUnlessCancelled { await Self.prepareIndexFile(file) }
                 }
                 completed += 1
                 if clock.now >= nextProgress || completed == files.count {
@@ -676,9 +676,9 @@ actor LibraryIndex {
         let document: Result<IndexDocument, Error>
     }
 
-    private static func prepareIndexFile(_ file: URL) async -> PreparedFile {
+    private static func prepareIndexFile(_ file: URL, mixed: [Int: String] = [:]) async -> PreparedFile {
         do {
-            let document = try await DocumentWorkerPool.shared.run { try Self.readIndexDocument(file) }
+            let document = try await DocumentWorkerPool.shared.run { try Self.readIndexDocument(file, mixed: mixed) }
             return PreparedFile(url: file, document: .success(document))
         } catch { return PreparedFile(url: file, document: .failure(error)) }
     }
@@ -699,11 +699,11 @@ actor LibraryIndex {
 
     private static func revision(_ url: URL) throws -> String {
         let values = try url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey, .fileResourceIdentifierKey])
-        let format = url.pathExtension.lowercased() == "pdf" ? "search-v5" : "search-v4"
+        let format = url.pathExtension.lowercased() == "pdf" ? "search-v6" : "search-v4"
         return "\(format):\(values.contentModificationDate?.timeIntervalSince1970 ?? 0):\(values.fileSize ?? 0):\(String(describing: values.fileResourceIdentifier))"
     }
 
-    private static func readIndexDocument(_ url: URL) throws -> IndexDocument {
+    private static func readIndexDocument(_ url: URL, mixed: [Int: String] = [:]) throws -> IndexDocument {
         try Task.checkCancellation()
         let stamp = try Self.revision(url)
         let isPDF = url.pathExtension.lowercased() == "pdf"
@@ -723,8 +723,12 @@ actor LibraryIndex {
             for number in (article?.page ?? 0)..<count {
                 try Task.checkCancellation()
                 autoreleasepool {
-                    let body = pdf.page(at: number)?.string ?? ""
-                    if body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { empty += 1; return }
+                    guard let page = pdf.page(at: number) else { empty += 1; return }
+                    var body = page.string ?? ""
+                    let text = body.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if text.isEmpty { empty += 1; return }
+                    if let additional = mixed[number] { body += "\n" + additional }
+                    else if PDFPageOCR.needsBodyText(page, text: text) { empty += 1 }
                     let heading = article?.page == number ? (article?.title ?? "") : ""
                     pages.append(.init(number: number + 1, heading: heading, body: body))
                 }

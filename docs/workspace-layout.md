@@ -20,19 +20,21 @@ Home puts recent documents, creation and document tools in one place. Filter rec
 
 Keep your sources in [Reference](reference.md), ready when you need a citation.
 
-Use the **Workspace** menu to switch from the keyboard. To change the shortcuts below, open **Settings → Shortcuts**. Select a shortcut, press the new key combination and choose **Save**. Choose **Restore Default Shortcuts** to reset all seven.
+Use the **Workspace** menu to switch from the keyboard. To change a shortcut, open **Settings → Shortcuts**, select it, press the new key combination and choose **Save**. Choose **Restore Default Shortcuts** to reset them all.
 
 | Destination | Shortcut |
 | --- | --- |
 | Home | ⇧⌘H |
 | Search Library | ⇧⌘F |
+| Surf | ⌥⌘S |
 | Reference Workspace | ⌥⌘R |
 | Overleaf | ⌥⌘O |
+| Shelter | ⌥⌘L |
 | Extensions | ⌥⌘X |
 | Resume Editor | ⌥⌘E |
 | Resume Library Document | ⌥⌘P |
 
-Open **User guide** from Home or Help for workspace links. In **Take the tour**, the outline and card follow the control described at each step.
+Open **User guide** from Home or Help for workspace links. In **Help → Take the tour**, the outline and card follow the control described at each step.
 
 Not sure about an icon? [Find its meaning in the button guide](buttons.md).
 
@@ -40,11 +42,19 @@ Not sure about an icon? [Find its meaning in the button guide](buttons.md).
 
 Search by title, DOI, ISBN or link, then add a result to **Tray**. Select ready papers, choose a destination folder and download them. Surf checks local copies, public sources and, for articles with a DOI, Internet Archive Scholar.
 
+Choose **Find references…** on a paper with a DOI to see up to 500 cited works. Search by title, author, year or DOI. **Missing PDFs** shows new DOIs and citations without attachments. Turn it off to see papers without a DOI.
+
+**Select missing PDFs** and **Deselect visible** affect only the filtered list. **Add to tray** includes all selected papers, even those hidden by a filter.
+
 Open **Settings → Surf → Library access** or choose **Library access…** in Surf or Tray. Select an institution to save it, or choose **Use library address**, enter the HTTPS address your library provides and choose **Save library**. Aalto access uses a separate Chrome session and may ask you to sign in again.
 
 Under **Settings → Surf → OpenAlex**, enter an optional API key and choose **Save to Keychain**. Surf tries OpenAlex downloads when other sources fail, even without an institution. Previews, Tray and CLI downloads can use your [OpenAlex allowance](https://help.openalex.org/access/fulltext/) and may incur charges. Choose **Remove key…** and confirm to turn this off.
 
-If Surf cannot prepare a PDF, use the offered browser or library action to open the paper. Access depends on the publisher and your institution's subscription. After downloading the PDF in your browser, return to the tray and use **Import PDFs → Choose PDFs…**. Surf checks the file against the selected paper before making it ready to save.
+If Surf cannot prepare a PDF, open the paper in your browser or through your library. Access depends on the publisher and your institution's subscription. For a one-off import, save the PDF and choose **Import PDFs → Choose PDFs…** in Tray.
+
+To collect downloads automatically, select the papers in Tray and choose **Import PDFs → Choose folder and start…**. Pick your browser’s downloads folder. Leave **Auto-import when I open papers in my browser** ticked to start matching on future browser visits from Tray. Clear it to collect only for this session.
+
+Surf checks new PDFs against the selected papers and leaves the originals in place. Collection ends when all matches are ready or you choose **Stop auto-import**. Use **Choose folder and start…** again to change the setting.
 
 ## Make room
 

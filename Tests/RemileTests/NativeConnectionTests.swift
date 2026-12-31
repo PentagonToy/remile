@@ -1,10 +1,30 @@
 import Foundation
 import Security
+import SwiftUI
 import XCTest
 
 @testable import Remile
 
 @MainActor final class NativeConnectionTests: XCTestCase {
+    func testLaTeXRepairDefaultsToManualForRetiredProvider() throws {
+        let suite = "remile.test.repair." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func provider() -> TeXRepairProvider {
+            AppStorage(wrappedValue: TeXRepairProvider.manual, TeXRepairProvider.preference, store: defaults).wrappedValue
+        }
+        defaults.set("Gemma 4", forKey: TeXRepairProvider.preference)
+        XCTAssertEqual(provider(), .manual)
+        defaults.set("ChatGPT", forKey: TeXRepairProvider.preference)
+        XCTAssertEqual(provider(), .chatGPT)
+        var selection = provider()
+        XCTAssertTrue(selection.usesChatGPT)
+        selection.usesChatGPT = false
+        XCTAssertEqual(selection.rawValue, "Manual")
+        selection.usesChatGPT = true
+        XCTAssertEqual(selection.rawValue, "ChatGPT")
+    }
+
     func testTerraIsTheDefaultAndAnAvailablePreferenceTakesPriority() {
         let luna = ChatGPTConnection.Model(id: "gpt-6-luna", name: "GPT-6 Luna")
         let terra = ChatGPTConnection.Model(id: "gpt-6.1-terra", name: "GPT-6.1 Terra")

@@ -110,6 +110,28 @@ final class ReferencePDFTitleTests: XCTestCase {
         XCTAssertFalse(ReferencePDFTransfer.Busy(host: "repository.example.org", statusCode: 503, hasRetryAfter: true).allowsQuickRetry)
     }
 
+    func testSurfChecksOneIndependentPDFDuringPublisherRetry() async throws {
+        let bytes = try XCTUnwrap(makePDF(infoTitle: articleTitle).dataRepresentation())
+        let publisher = URL(string: "https://publisher.example.org/article.pdf")!
+        let alternate = URL(string: "https://repository.example.org/open.pdf")!
+        let paper = ReferenceRecord(type: "article", fields: ["title": articleTitle, "doi": "10.1000/retry"])
+        actor Visits {
+            var urls: [URL] = []
+            func visit(_ url: URL) { urls.append(url) }
+        }
+        let visits = Visits()
+        let found = try await ReferencePDFResolver.resolve(paper, preferOpenAccessIndex: true, load: { url, _ in
+            await visits.visit(url)
+            if url == publisher { throw ReferencePDFTransfer.Busy(host: "publisher.example.org", statusCode: 503) }
+            return .init(data: bytes, url: url, html: false)
+        }, locations: { _, _ in
+            [.init(url: publisher, version: "Published version", isPublicPDF: true), .init(url: alternate, isPublicPDF: true)]
+        }, fallbackLocations: { _, _ in [] })
+        XCTAssertEqual(found.source, alternate)
+        let order = await visits.urls
+        XCTAssertEqual(order, [publisher, alternate, publisher])
+    }
+
     func testSurfArchiveFallbackFindsMatchingPDFAfterPublisher() async throws {
         let pdf = try makePDF(infoTitle: articleTitle, printedTitle: articleTitle)
         let bytes = try XCTUnwrap(pdf.dataRepresentation())
@@ -1303,6 +1325,11 @@ final class ReferencePDFTitleTests: XCTestCase {
         try await index.add(documents)
         try await index.refresh { _ in }
         let lookup = SurfLocalPDF(repository: repository, index: index)
+        let cached = ReferenceRecord(fields: ["doi": "10.1000/test-cached"])
+        await ReferencePDFResolver.index.store(["10.1000/test-cached": []])
+        let missingIDs = try await lookup.missingDOIs([paper, cached])
+        XCTAssertTrue(missingIDs.isEmpty)
+        _ = await ReferencePDFResolver.index.take("10.1000/test-cached")
         let indexed = try await lookup.find(paper)
         XCTAssertEqual(indexed?.origin, .search)
         XCTAssertEqual(indexed?.source.resolvingSymlinksInPath(), source.resolvingSymlinksInPath())
@@ -1311,6 +1338,8 @@ final class ReferencePDFTitleTests: XCTestCase {
         let attached = try XCTUnwrap(imported.attachments.first)
         let localHits = await lookup.search(articleTitle)
         XCTAssertEqual(localHits.map(\.id), [imported.id])
+        let holdings = await lookup.holdings(for: [ReferenceDuplicates.normaliseDOI(doi)])
+        XCTAssertEqual(holdings[ReferenceDuplicates.normaliseDOI(doi)], .pdf)
         let managed = try await lookup.find(paper)
         XCTAssertEqual(managed?.origin, .reference)
         XCTAssertEqual(managed?.source, repository.attachmentURL(attached))
@@ -1473,6 +1502,58 @@ final class ReferencePDFTitleTests: XCTestCase {
     }
 
     @MainActor
+    func testSurfWatchesBeforeBrowserHandoffAndStopsAfterLastMatch() async throws {
+        let suite = "surf-handoff-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        defaults.set(try SurfFolder.bookmark(folder), forKey: "surf.browserDownloadFolder")
+        let tray = SurfDownloadTray(defaults: defaults)
+        let titles = ["A numerical study of turbulent mixing in jets", "Heat transfer in premixed hydrogen flames"]
+        let ids = titles.map { tray.add(ReferenceRecord(type: "article", fields: ["title": $0])) }
+        let files = try titles.map {
+            try XCTUnwrap(makePDF(infoTitle: $0, printedTitle: $0, body: ["Abstract: A research paper."]).dataRepresentation())
+        }
+        defer {
+            tray.stopCollectingBrowserPDFs()
+            for id in ids { tray.remove(id) }
+        }
+        let article = try XCTUnwrap(URL(string: "https://example.org/article"))
+        await tray.openBrowserLinks([(ids[0], article)]) { _ in
+            XCTAssertNil(tray.collectingFolder)
+            return true
+        }
+        defaults.set(true, forKey: "surf.autoImportOnOpen")
+        await tray.openBrowserLinks([(ids[1], article)]) { _ in false }
+        XCTAssertNil(tray.collectingFolder)
+        await tray.openBrowserLinks([(ids[0], article)]) { _ in true }
+        XCTAssertTrue(tray.isCollecting(ids[0]))
+        XCTAssertFalse(tray.isCollecting(ids[1]))
+        defaults.set(false, forKey: "surf.autoImportOnOpen")
+        await tray.openBrowserLinks([(ids[1], article)]) { _ in true }
+        XCTAssertFalse(tray.isCollecting(ids[1]))
+        defaults.set(true, forKey: "surf.autoImportOnOpen")
+        await tray.openBrowserLinks([(ids[1], article)]) { _ in
+            XCTAssertTrue(tray.isCollecting(ids[1]))
+            for (index, data) in files.enumerated() {
+                do { try data.write(to: folder.appendingPathComponent("paper-\(index).pdf"), options: .atomic) }
+                catch { XCTFail("Could not save browser fixture") }
+            }
+            return true
+        }
+        let deadline = Date().addingTimeInterval(6)
+        while tray.collectingFolder != nil && Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(tray.items.filter(\.isReady).map(\.id), ids)
+        XCTAssertFalse(tray.isCollecting(ids[0]))
+        XCTAssertFalse(tray.isCollecting(ids[1]))
+        XCTAssertEqual(tray.importSummary, "Collected 2 PDFs.")
+        XCTAssertNil(tray.collectingFolder)
+        XCTAssertTrue(tray.openedInBrowser.isEmpty)
+    }
+
+    @MainActor
     func testSurfCollectsCompletedBrowserDownloadsDuringTheSession() async throws {
         let suite = "surf-auto-import-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -1497,7 +1578,7 @@ final class ReferencePDFTitleTests: XCTestCase {
             tray.remove(new)
         }
 
-        tray.startCollectingBrowserPDFs(in: folder, matching: [old, new])
+        await tray.startCollectingBrowserPDFs(in: folder, matching: [old, new])
         let deadline = Date().addingTimeInterval(6)
         while tray.preparingCollection && Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertEqual(tray.collectingFolder, folder)

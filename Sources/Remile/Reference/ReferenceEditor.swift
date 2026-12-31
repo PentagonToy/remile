@@ -26,13 +26,13 @@ struct ReferenceEditor: View {
             }
             RemileSegmentedControl(title: "Entry", selection: Binding(get: { state.citationMode }, set: selectMode),
                                    options: [false, true], label: { $0 ? "BibTeX" : "Details" })
-                .padding(.horizontal, 20).padding(.vertical, 12)
+                .padding(.horizontal, RemileDialogSize.margin).padding(.vertical, 12)
             WorkspaceRule(subdued: true)
             if state.citationMode {
                 VStack(alignment: .leading, spacing: 8) {
                     TextEditor(text: $state.citation).font(.system(size: 13, design: .monospaced)).frame(maxHeight: .infinity).scrollContentBackground(.hidden).padding(8).background(RemileStyle.surface, in: RoundedRectangle(cornerRadius: visualTheme.cardRadius))
                     Text("Edit one BibTeX entry.").font(RemileType.caption).foregroundStyle(.secondary)
-                }.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity)
+                }.padding(RemileDialogSize.margin).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView { Form {
                     TextField("Title", text: field("title"))
@@ -65,7 +65,7 @@ struct ReferenceEditor: View {
                                          options: ReferenceKind.allCases, label: \.label)
                     }
                     if ReferenceKind.classify(state.draft) == .other { TextField("BibTeX type", text: $state.draft.type) }
-                }.modifier(PreferenceFieldStyle()) }.padding(20).frame(maxHeight: .infinity)
+                }.modifier(PreferenceFieldStyle()) }.padding(RemileDialogSize.margin).frame(maxHeight: .infinity)
             }
             RemileActionBar {
                 VStack(alignment: .leading, spacing: 4) {

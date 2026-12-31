@@ -1,5 +1,4 @@
 import Foundation
-import CryptoKit
 import Darwin
 
 extension ReferenceRepository {
@@ -230,7 +229,7 @@ extension ReferenceRepository {
         let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
         guard values.isRegularFile == true, values.isSymbolicLink != true, values.fileSize == file.bytes, file.bytes <= 200_000_000 else { return nil }
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
-        let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let hash = SourceDigest.sha256(data)
         return hash == file.sha256 ? data : nil
     }
 }

@@ -64,6 +64,48 @@ struct OverleafReviewSnapshot {
     var needsConnection = false
     let observedAt = Date()
 
+    mutating func orderForReading(sources: [String: String]) {
+        guard !anchors.isEmpty || !changes.isEmpty else { return }
+        var segments = [String: [(start: Int, rank: Int)]]()
+        if let main {
+            var index = TeXOutlineItem.Index()
+            var rank = 0
+            // Resume the parent after each included file. Use the same text as each server anchor.
+            _ = index.outline(sources.merging(reviewSources) { _, snapshot in snapshot }, main: main) { file, offset in
+                segments[file, default: []].append((offset, rank))
+                rank += 1
+            }
+        }
+        func key(_ anchor: Anchor?) -> (Int, String, Int) {
+            guard let anchor else { return (.max, "", 0) }
+            let rank = anchor.localPathKnown ? segments[anchor.file]?.last { $0.start <= anchor.offset }?.rank : nil
+            return (rank ?? Int.max - 1, anchor.file, anchor.offset)
+        }
+        let locations = anchors.mapValues { key($0) }
+        let last = key(nil)
+        archive.threads.sort { (locations[$0.id] ?? last) < (locations[$1.id] ?? last) }
+        changes.sort { key($0.anchor) < key($1.anchor) }
+    }
+
+    var reviewers: [String] {
+        var names = Set(changes.compactMap(\.author))
+        for thread in archive.threads { names.formUnion(thread.messages.map(\.author)) }
+        names.remove("")
+        return names.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    func filtered(by reviewer: String, keeping draft: String? = nil) -> Self {
+        guard !reviewer.isEmpty else { return self }
+        var result = self
+        result.archive.threads.removeAll { thread in
+            thread.id != draft && !thread.messages.contains { $0.author == reviewer }
+        }
+        let ids = Set(result.archive.threads.map(\.id))
+        result.anchors = anchors.filter { ids.contains($0.key) }
+        result.changes.removeAll { $0.author != reviewer }
+        return result
+    }
+
     static func documentRanges(_ data: Data) throws -> [(id: String, ranges: [String: Any])] {
         let value = try JSONSerialization.jsonObject(with: data)
         guard let rows = value as? [[String: Any]] ?? (value as? [String: Any])?["docs"] as? [[String: Any]], rows.count <= 2000 else { throw OverleafGit.Failure("The server returned an unfamiliar review format.") }

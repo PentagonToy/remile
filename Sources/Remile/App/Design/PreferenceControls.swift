@@ -7,8 +7,8 @@ struct PreferencePage<Content: View>: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: RemileControl.spacing * 2, content: content)
-                .padding(.horizontal, RemileControl.rowSpacing * 2)
-                .padding(.bottom, RemileControl.rowSpacing * 2)
+                .padding(.horizontal, RemileControl.spacing * 2)
+                .padding(.bottom, RemileControl.spacing * 2)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .scrollBounceBehavior(.basedOnSize)
@@ -22,9 +22,9 @@ struct PreferencePage<Content: View>: View {
 private struct PreferenceValueStyle: LabeledContentStyle {
     func makeBody(configuration: Configuration) -> some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: RemileControl.spacing) {
+            HStack(alignment: .center, spacing: 0) {
                 configuration.label.fixedSize(horizontal: true, vertical: false)
-                Spacer(minLength: RemileControl.spacing)
+                Spacer(minLength: RemileControl.rowSpacing)
                 configuration.content.fixedSize(horizontal: true, vertical: false)
             }.frame(maxWidth: .infinity, alignment: .leading)
             VStack(alignment: .leading, spacing: RemileControl.spacing) {
@@ -32,7 +32,7 @@ private struct PreferenceValueStyle: LabeledContentStyle {
                 configuration.content.frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .frame(minHeight: RemileControl.iconSlot)
+        .frame(minHeight: RemileControl.height)
     }
 }
 
@@ -54,7 +54,7 @@ struct PreferenceSection<Content: View>: View {
                 Text(title)
                     .font(theme.panelHeadingFont)
                     .accessibilityAddTraits(.isHeader)
-                    .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                    .frame(maxWidth: .infinity, minHeight: RemileControl.toolHit, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, inset)
                     .background(theme == .pop ? theme.toolbar : theme.canvas)
@@ -64,7 +64,7 @@ struct PreferenceSection<Content: View>: View {
             VStack(alignment: .leading, spacing: RemileControl.rowSpacing, content: content)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, inset)
-                .padding(.vertical, RemileControl.rowSpacing)
+                .padding(.vertical, RemileControl.spacing)
                 .background(theme == .pop ? theme.field : theme.canvas)
         }
         .popFrame(theme == .pop, radius: theme.cardRadius)

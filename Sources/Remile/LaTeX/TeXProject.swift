@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
     let identity = UUID()
     lazy var liveWorkspace = OverleafOnlineWorkspace()
     lazy var sourceEditor = MarkdownEditorController()
+    let collaborators = OverleafPresence()
     var keepsOverleafDrafts = false
     var lastPreviewLocation: TeXSync.PDFLocation?
     var currentPreviewLocation: (() -> TeXSync.PDFLocation?)?
@@ -118,7 +119,7 @@ import UniformTypeIdentifiers
             restoreEditMarks(for: selected)
             refreshSharedEditMarks(for: selected)
             captureHistory(file: oldValue)
-            if !navigating { backFiles.append(oldValue); forwardFiles = [] }
+            if !navigating { rememberSource(oldValue) }
         }
     }
     private var pendingOpenedSource: String?
@@ -182,6 +183,7 @@ import UniformTypeIdentifiers
             bufferHashes.removeValue(forKey: file)
             pendingHistory.insert(file)
             if let after = buffers[file], let before = previous(file) {
+                collaborators.edited(file, before: before, after: after)
                 if var tracker = provenance[file] {
                     tracker.transition(before: before, after: after, preserveUnchanged: importingSource)
                     provenance[file] = tracker
@@ -221,8 +223,12 @@ import UniformTypeIdentifiers
     private var outlineIndex = TeXOutlineItem.Index()
     @Published var revisions: [TeXHistory.Revision] = []
     @Published var showsHistory = false
-    @Published private(set) var backFiles: [String] = []
-    @Published private(set) var forwardFiles: [String] = []
+    struct SourceVisit {
+        let file: String
+        let position: MarkdownEditorController.DocumentPosition?
+    }
+    @Published private(set) var backFiles: [SourceVisit] = []
+    @Published private(set) var forwardFiles: [SourceVisit] = []
     var renamedRoot: ((URL, URL) -> Void)?
     private var navigating = false
     private var historyTask: Task<Void, Never>?
@@ -238,7 +244,11 @@ import UniformTypeIdentifiers
     @Published var pdf: PDFDocument?
     private var hasCompletedPreview = false
     @Published var showsLog = false
-    @Published var diagnostics: [TeXDiagnostic] = []
+    @Published private(set) var diagnosticPanel = TeXDiagnostics.Panel(ordered: [])
+    var diagnostics: [TeXDiagnostic] {
+        get { diagnosticPanel.entries }
+        set { diagnosticPanel = .init(ordered: TeXDiagnostics.prioritised(newValue)) }
+    }
     @Published var pdfJump: PDFJump?
     @Published var sourceJump: SourceJump?
     private var diagnosticSource: URL?
@@ -248,7 +258,15 @@ import UniformTypeIdentifiers
     }
     @Published var syncing = false
     struct PDFJump { let id = UUID(); let location: TeXSync.PDFLocation; var restoring = false }
-    struct SourceJump { enum Highlight { case comment, change }; let id = UUID(); let location: TeXSync.SourceLocation; var marksLine = true; var highlight: Highlight? = nil; var synchronizing = false }
+    struct SourceJump {
+        enum Highlight { case comment, change }
+        let id = UUID()
+        let location: TeXSync.SourceLocation
+        var marksLine = true
+        var highlight: Highlight? = nil
+        var synchronizing = false
+        var restore: MarkdownEditorController.DocumentPosition? = nil
+    }
     private(set) var build: TeXBuild?
     private(set) var compileID = UUID()
     private var syncTask: Task<Void, Never>?
@@ -261,6 +279,7 @@ import UniformTypeIdentifiers
         return bufferHashes
     }
     private var cachedBuild: URL?
+    private var previewCache: TeXCompileJob.Preview?
     private var job: TeXCompileJob?
     private var task: Task<Void, Never>?
     private let historyEnabled: Bool
@@ -514,7 +533,7 @@ import UniformTypeIdentifiers
         }
         files = buffers.keys.sorted()
         openFiles = openFiles.map { moved[$0] ?? $0 }
-        backFiles = backFiles.map { moved[$0] ?? $0 }; forwardFiles = forwardFiles.map { moved[$0] ?? $0 }
+        remapVisits { moved[$0] ?? $0 }
         if let destination = moved[main] { main = destination }
         if let destination = moved[selected] {
             navigating = true; selected = destination; navigating = false
@@ -586,7 +605,7 @@ import UniformTypeIdentifiers
         let available = Set(visible).union(folders)
         if !available.contains(selected) { selected = main }
         openFiles.removeAll { !available.contains($0) }
-        backFiles.removeAll { !available.contains($0) }; forwardFiles.removeAll { !available.contains($0) }
+        backFiles.removeAll { !available.contains($0.file) }; forwardFiles.removeAll { !available.contains($0.file) }
         build = nil; outputCurrent = false; fileRevision += 1
     }
     /// Refresh reviewed disk contents without replacing the editor or its document identity.
@@ -614,7 +633,7 @@ import UniformTypeIdentifiers
             if buffers[source] != nil { selected = source }
         }
         openFiles.removeAll { !treeFiles.contains($0) }
-        backFiles.removeAll { !treeFiles.contains($0) }; forwardFiles.removeAll { !treeFiles.contains($0) }
+        backFiles.removeAll { !treeFiles.contains($0.file) }; forwardFiles.removeAll { !treeFiles.contains($0.file) }
         if groupSnapshot == nil { collections = snapshot.collections }
         citations.invalidate()
         build = nil; outputCurrent = false; fileRevision += 1
@@ -754,29 +773,40 @@ import UniformTypeIdentifiers
                 try await self?.refreshFileTree()
                 guard let buffers = self?.buffers, let filesRevision = self?.fileRevision, self?.compileID == id else { return }
                 if let self { self.diagnosticRevision = (self.editRevision, self.fileRevision, main) }
-                let (result, issue, alternative) = try await Task.detached {
-                    let result = try job.run(root: root, main: main, buffers: buffers, configuration: configuration, output: destination, scratch: scratch, submissionCheck: submissionCheck, usageReview: usageReview)
+                let previous = self?.previewCache
+                let (result, issue, alternative, panel) = try await Task.detached {
+                    let result = try job.run(root: root, main: main, buffers: buffers, configuration: configuration, output: destination, scratch: scratch, submissionCheck: submissionCheck, usageReview: usageReview, incremental: managed, previous: previous)
                     let issue = result.pdf == nil ? TeXSetupIssue.detect(result.log) : nil
                     let alternative = !submissionCheck && alternate == nil && managed && !scratch ? issue.flatMap {
                         job.alternative(for: $0.files, configuration: configuration, buffers: buffers)
                     } : nil
-                    return (result, issue, alternative)
+                    let findings = TeXDiagnostics.parse(result.log) + result.labelFindings
+                    let ordered = TeXDiagnostics.assessed(findings, main: main, source: buffers[main] ?? "")
+                    return (result, issue, alternative, TeXDiagnostics.Panel(ordered: ordered))
                 }.value
                 guard let self, self.compileID == id else { return }
                 self.log = result.log
-                let findings = TeXDiagnostics.parse(result.log) + result.labelFindings
-                self.diagnostics = TeXDiagnostics.assessed(findings, main: main, source: buffers[main] ?? "")
-                let complete = result.success && !self.diagnostics.contains { $0.severity == .error }
+                self.diagnosticPanel = panel
+                let complete = result.success && panel.primaryError == nil
                 var updatedPreview = false
                 if complete || !self.hasCompletedPreview || self.pdf == nil,
                    let data = result.pdf, let document = PDFDocument(data: data), document.pageCount > 0 {
                     let sameFiles = self.fileRevision == filesRevision && self.root == root
                     self.outputCurrent = complete && sameFiles && SourceDigest.same(self.buffers, buffers) && self.main == main
                     self.hasCompletedPreview = complete
-                    self.pdf = document
+                    let folder = result.preview?.output ?? destination
+                    let reused = folder == self.cachedBuild
+                    if !reused || self.pdf == nil { self.pdf = document }
                     updatedPreview = true
-                    TeXCache.discard(self.cachedBuild); self.cachedBuild = managed ? destination : nil; retained = managed
-                    self.build = sameFiles ? TeXBuild(pdf: result.output, source: destination.appendingPathComponent("Source"), executable: URL(fileURLWithPath: configuration.directory).appendingPathComponent("synctex"), buffers: buffers, main: main) : nil
+                    if !reused {
+                        TeXCache.discard(self.cachedBuild)
+                        self.cachedBuild = managed ? destination : nil
+                        retained = managed
+                    }
+                    self.previewCache = complete ? result.preview : nil
+                    let source = folder.appendingPathComponent("Source")
+                    self.diagnosticSource = source
+                    self.build = sameFiles ? TeXBuild(pdf: result.output, source: source, executable: URL(fileURLWithPath: configuration.directory).appendingPathComponent("synctex"), buffers: buffers, main: main) : nil
                 }
                 if complete && updatedPreview {
                     self.message = self.outputCurrent ? nil : "Edited · recompile"
@@ -792,17 +822,20 @@ import UniformTypeIdentifiers
                     self.message = error is CancellationError ? "Compilation stopped" : error.localizedDescription
                     let captured = (try? String(contentsOf: destination.appendingPathComponent("compiler.log"), encoding: .utf8)) ?? ""
                     self.log = String((captured + "\n" + (self.message ?? "Compilation failed")).suffix(150000))
-                    self.diagnostics = TeXDiagnostics.assessed(TeXDiagnostics.parse(self.log), main: main, source: buffers[main] ?? "")
+                    self.diagnosticPanel = .init(ordered: TeXDiagnostics.assessed(TeXDiagnostics.parse(self.log), main: main, source: buffers[main] ?? ""))
                     if !(error is CancellationError) { self.showsLog = submissionCheck || self.pdf == nil; self.setupIssue = TeXSetupIssue.detect(self.log); self.setupNeeded = false; self.showsHistory = false; self.compileFailed = true }
                 }
             }
             self?.compiling = false; self?.job = nil
         }
     }
-    func compareSubmission(compareEmbedded: Bool = true, anonymousReview: Bool = false) {
+    func compareSubmission(mode: TeXSubmissionComparison.Mode = .submission, anonymousReview: Bool = false) {
         guard !compiling else { return }
+        if mode == .copy {
+            guard submission.isCurrent(for: self), submission.rows[0].canEmbed else { return }
+        }
         showsSubmission = true; compiling = true
-        submission.start(project: self, compareEmbedded: compareEmbedded, anonymousReview: anonymousReview) { [weak self] in self?.compiling = false }
+        submission.start(project: self, mode: mode, anonymousReview: anonymousReview) { [weak self] in self?.compiling = false }
     }
     /// Closing a workspace must release previews even if a presentation temporarily retains its model.
     func releaseWorkspaceResources() {
@@ -810,7 +843,7 @@ import UniformTypeIdentifiers
         compileID = UUID(); task?.cancel(); job?.stop(); submission.stop()
         outlineTask?.cancel(); historyTask?.cancel(); historyTask = nil; sourceSaveTask?.cancel(); sourceSaveTask = nil; syncTask?.cancel()
         pdf = nil; hasCompletedPreview = false; build = nil; diagnosticSource = nil
-        TeXCache.discard(cachedBuild); cachedBuild = nil
+        TeXCache.discard(cachedBuild); cachedBuild = nil; previewCache = nil
         editSource = nil; compiling = false; syncing = false
     }
     func releaseEditorAssistance() {
@@ -820,14 +853,49 @@ import UniformTypeIdentifiers
     }
     func stop() { job?.stop(); submission.stop() }
     func visit(file: String, line: Int = 0) {
-        guard buffers[file] != nil else { return }
-        selected = file; sourceJump = SourceJump(location: .init(file: file, line: line))
+        visit(SourceJump(location: .init(file: file, line: line)))
     }
+
+    func visit(_ jump: SourceJump) {
+        guard buffers[jump.location.file] != nil, isComposingSource?() != true else { return }
+        if selected == jump.location.file { rememberSource(selected) }
+        else { selected = jump.location.file }
+        sourceJump = jump
+    }
+
+    private func rememberSource(_ file: String) {
+        let position = sourceEditor.position(in: file)
+        if backFiles.count >= 100 { backFiles.removeFirst() }
+        backFiles.append(SourceVisit(file: file, position: position))
+        forwardFiles.removeAll()
+    }
+
+    private func remapVisits(_ path: (String) -> String) {
+        func mapped(_ visit: SourceVisit) -> SourceVisit {
+            SourceVisit(file: path(visit.file), position: visit.position)
+        }
+        backFiles = backFiles.map(mapped)
+        forwardFiles = forwardFiles.map(mapped)
+    }
+
     func goBack() {
-        guard let file = backFiles.popLast() else { return }; navigating = true; forwardFiles.append(selected); selected = file; navigating = false
+        guard isComposingSource?() != true, let visit = backFiles.popLast() else { return }
+        forwardFiles.append(SourceVisit(file: selected, position: sourceEditor.position(in: selected)))
+        restoreVisit(visit)
     }
     func goForward() {
-        guard let file = forwardFiles.popLast() else { return }; navigating = true; backFiles.append(selected); selected = file; navigating = false
+        guard isComposingSource?() != true, let visit = forwardFiles.popLast() else { return }
+        backFiles.append(SourceVisit(file: selected, position: sourceEditor.position(in: selected)))
+        restoreVisit(visit)
+    }
+
+    private func restoreVisit(_ visit: SourceVisit) {
+        navigating = true
+        selected = visit.file
+        navigating = false
+        if let position = visit.position, buffers[visit.file] != nil {
+            sourceJump = SourceJump(location: .init(file: visit.file, line: 0), restore: position)
+        }
     }
     private func scheduleOutline(delay: Duration = .milliseconds(350)) {
         outlineTask?.cancel()
@@ -1039,10 +1107,11 @@ import UniformTypeIdentifiers
         treeFolders = treeFolders.map(mapped).sorted()
         if mapped(main) != main { main = mapped(main); chooseMain(main) }
         openFiles = openFiles.map(mapped)
+        navigating = true
         selected = mapped(selected)
+        navigating = false
         updateCollections(collections.map { var group = $0; group.paths = group.paths.map(mapped); return group })
-        backFiles = backFiles.map(mapped)
-        forwardFiles = forwardFiles.map(mapped)
+        remapVisits(mapped)
         build = nil
         outputCurrent = false
         fileRevision += 1
@@ -1165,7 +1234,10 @@ import UniformTypeIdentifiers
                 }
                 files.removeAll { removed.contains($0) }; treeFiles.removeAll { $0 == path || $0.hasPrefix(path + "/") }; treeFolders.removeAll { $0 == path || $0.hasPrefix(path + "/") }
                 openFiles.removeAll { $0 == path || $0.hasPrefix(path + "/") }
-                if removed.contains(selected) { selected = main }; backFiles.removeAll { removed.contains($0) }; forwardFiles.removeAll { removed.contains($0) }; build = nil; outputCurrent = false; fileRevision += 1
+                if removed.contains(selected) { selected = main }
+                backFiles.removeAll { removed.contains($0.file) }
+                forwardFiles.removeAll { removed.contains($0.file) }
+                build = nil; outputCurrent = false; fileRevision += 1
                 result.completed.append(path)
             } catch {
                 message = error.localizedDescription
@@ -1510,14 +1582,13 @@ import UniformTypeIdentifiers
         let panel = NSSavePanel(); panel.allowedContentTypes = [.zip]; panel.nameFieldStringValue = displayName + "-submission.zip"
         guard panel.runModal() == .OK, let output = panel.url else { return }
         guard !FileManager.default.fileExists(atPath: output.path) else { report("Choose a new file name for the submission copy."); return }
-        guard submission.isCurrent(for: self), buffers[bundle.file] == nil,
-              !FileManager.default.fileExists(atPath: root.appendingPathComponent(bundle.file).path) else {
-            report("Project files changed. Run Submission check again before exporting."); return
+        guard submission.isCurrent(for: self), submission.bundle?.main == bundle.main else {
+            report("Project files changed. Run the check again."); return
         }
         let root = root
-        let files: [String: String] = {
-            var value = buffers; value[main] = bundle.main; value[bundle.file] = bundle.support; return value
-        }()
+        var sources = buffers
+        sources[main] = bundle.main
+        let files = sources
         Task { @MainActor in
             do {
                 try await Task.detached {
@@ -1559,8 +1630,7 @@ import UniformTypeIdentifiers
                 let destination = TeXSync.relocate(target, from: previous, to: current)
                 self.message = current == previous ? nil : "Approximate position · PDF is from the previous build."
                 self.showsLog = false; self.showsHistory = false
-                self.selected = destination.file
-                self.sourceJump = SourceJump(location: destination, marksLine: destination.range == nil, synchronizing: true)
+                self.visit(SourceJump(location: destination, marksLine: destination.range == nil, synchronizing: true))
             } catch { self?.message = error.localizedDescription }
         }
     }
@@ -1580,7 +1650,7 @@ import UniformTypeIdentifiers
     func reveal(_ diagnostic: TeXDiagnostic) {
         guard let location = diagnosticLocation(diagnostic, allowFileOnly: true) else { return }
         showsHistory = false
-        selected = location.file; sourceJump = SourceJump(location: location, marksLine: diagnostic.line != nil)
+        visit(SourceJump(location: location, marksLine: diagnostic.line != nil))
     }
 
     func exportRendered(_ format: TeXRenderedExport.Format) {

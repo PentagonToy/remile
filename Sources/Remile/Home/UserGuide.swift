@@ -82,7 +82,10 @@ struct UserGuide: View {
     @StateObject private var state: UserGuidePresentation
     @State private var copiedHelp = false
 
-    init(presentation: UserGuidePresentation? = nil) {
+    private let takeTour: () -> Void
+
+    init(presentation: UserGuidePresentation? = nil, takeTour: @escaping () -> Void = {}) {
+        self.takeTour = takeTour
         _state = StateObject(wrappedValue: presentation ?? UserGuidePresentation())
     }
 
@@ -93,7 +96,7 @@ struct UserGuide: View {
                 Spacer()
                 Button("Take the tour") {
                     dismiss()
-                    NotificationCenter.default.post(name: .remileReplayTour, object: nil)
+                    takeTour()
                 }.buttonStyle(RemileActionStyle())
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }

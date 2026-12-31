@@ -83,8 +83,8 @@ struct ReaderSettings: View {
             if !compact {
                 Text(section.rawValue).font(RemileType.pageTitle)
                     .accessibilityAddTraits(.isHeader)
-                    .padding(.horizontal, RemileControl.rowSpacing * 2)
-                    .padding(.bottom, RemileControl.rowSpacing)
+                    .padding(.horizontal, RemileDialogSize.margin)
+                    .padding(.bottom, RemileControl.spacing)
             }
             content.id(section)
         }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -135,11 +135,8 @@ struct ReaderSettings: View {
                 .accessibilityLabel("Interface style")
             PreferenceSection("Display") {
                 colorMode
-                WorkspaceRule(subdued: true)
                 Toggle("Animations", isOn: $animations)
-                WorkspaceRule(subdued: true)
                 Toggle("Workspace artwork", isOn: $sidebarArtwork)
-                WorkspaceRule(subdued: true)
                 Toggle("Elastic scrolling", isOn: $elasticScrolling)
             }
             PreferenceSection("Version & updates") { RemileUpdateSettings() }
@@ -250,9 +247,7 @@ struct LibrarySearchSettings: View {
         PreferencePage {
             PreferenceSection {
                 Toggle("Boost search with Apple Intelligence", isOn: $boostingEnabled)
-                WorkspaceRule(subdued: true)
                 Toggle("Suggest spelling corrections", isOn: $spellingSuggestions)
-                WorkspaceRule(subdued: true)
                 Toggle("Include bibliography matches", isOn: $includeBibliography)
             }
         }

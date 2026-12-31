@@ -39,17 +39,35 @@ enum EditorCompletion {
     private static let commandPrefix = try! NSRegularExpression(pattern: #"(?<!\\)(?:\\\\)*(\\[A-Za-z@]*)$"#)
     private static let environmentPrefix = try! NSRegularExpression(pattern: #"(?<!\\)\\(begin|end)\{([A-Za-z*]*)$"#)
 
-    static func commandRange(_ prefix: String, text: NSString, cursor: Int, explicit: Bool = false) -> NSRange? {
+    static func commandRange(_ prefix: String, cursor: Int) -> NSRange? {
         let length = prefix.utf16.count
         guard let match = commandPrefix.firstMatch(in: prefix, range: NSRange(location: 0, length: length)) else { return nil }
         let commandLength = match.range(at: 1).length
-        guard explicit || commandLength > 1 else { return nil }
-        if cursor < text.length {
-            let next = text.character(at: cursor)
-            if (65...90).contains(next) || (97...122).contains(next) || next == 64 { return nil }
-        }
         return NSRange(location: cursor - commandLength, length: commandLength)
     }
+
+    // Replace a command's remaining letters only when the chosen name preserves them.
+    static func commandTail(_ text: NSString, cursor: Int) -> String {
+        var end = cursor
+        while end < text.length, end - cursor < 240 {
+            let unit = text.character(at: end)
+            guard (65...90).contains(unit) || (97...122).contains(unit) || unit == 64 else { break }
+            end += 1
+        }
+        return text.substring(with: NSRange(location: cursor, length: end - cursor))
+    }
+
+    static func matchesCommand(_ template: String, prefix: String, tail: String) -> Bool {
+        if tail.isEmpty { return template.hasPrefix(prefix) }
+        let name = commandName(template)
+        return prefix != "\\" && name.hasPrefix(prefix) && name.dropFirst(prefix.count).hasSuffix(tail)
+    }
+
+    private static let commonMath = ["frac{}{}", "sqrt{}", "sum", "int", "partial", "nabla", "alpha", "beta"].map { "\\" + $0 }
+    private static let commonText = ["begin{}", "cite{}", "ref{}", "section{}", "label{}", "textbf{}", "emph{}", "includegraphics{}"].map { "\\" + $0 }
+    private static let shortcuts = ["/": "frac{}{}", ".": "cdot", "6": "partial", "8": "infty",
+                                    "a": "alpha", "b": "beta", "g": "gamma", "d": "delta",
+                                    "t": "tau", "l": "lambda", "p": "pi", "s": "sigma"]
 
     static func commandName(_ template: String) -> Substring {
         template.prefix { $0 != "{" && !$0.isWhitespace }
@@ -126,7 +144,7 @@ enum EditorCompletion {
 
     static func context(_ source: String, selection: NSRange, tex: Bool, explicit: Bool = false,
                         checkpoint: TeXMathEditing.Checkpoints.Ticket? = nil,
-                        commandLimit: Int = 8, commandUsage: [String: Int]? = nil) -> Context? {
+                        commandLimit: Int = 8, commandUsage: [String: Int]? = nil, mathOnly: Bool = false) -> Context? {
         let value = source as NSString
         guard selection.length == 0, selection.location > 0, selection.location <= value.length else { return nil }
         let available = tex ? environments : ["align", "aligned", "cases", "matrix", "pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix", "gathered", "smallmatrix"]
@@ -141,9 +159,17 @@ enum EditorCompletion {
             if (i - slash).isMultiple(of: 2) { return nil }
         }
         let environment = environmentPrefix.firstMatch(in: prefix, range: NSRange(location: 0, length: units.count))
-        let command = commandRange(prefix, text: value, cursor: selection.location, explicit: explicit)
+        if prefix.dropLast().last == "@", let key = prefix.last, let name = shortcuts[String(key)],
+           prefix.dropLast(2).last.map({ !$0.isLetter && !$0.isNumber && $0 != "\\" }) ?? true {
+            let range = NSRange(location: selection.location - 2, length: 2)
+            let maths = tex ? TeXMathEditing.isInMath(value, caret: range.location, checkpoint: checkpoint)
+                : mathOnly || (selection.location <= 200_000 && MathCompletion.insideMath(Array(value.substring(to: selection.location).utf16)))
+            guard maths, commandTail(value, cursor: selection.location).isEmpty else { return nil }
+            return Context(range: range, items: [commandItem("\\" + name, text: value, cursor: selection.location)], inMath: true)
+        }
+        let command = commandRange(prefix, cursor: selection.location)
         guard environment != nil || command != nil else { return nil }
-        guard tex || (selection.location <= 200_000 && MathCompletion.insideMath(Array(value.substring(to: selection.location).utf16))) else { return nil }
+        guard tex || mathOnly || (selection.location <= 200_000 && MathCompletion.insideMath(Array(value.substring(to: selection.location).utf16))) else { return nil }
         if let match = environment {
             let raw = prefix as NSString
             let name = raw.substring(with: match.range(at: 2))
@@ -152,25 +178,50 @@ enum EditorCompletion {
             if let context = environmentContext(available, name: name, text: value, cursor: selection.location,
                                                 expand: tex && opening, indent: indent, limit: 8) { return context }
         }
-        guard let command else { return nil }
+        guard let command, !tex || TeXMathEditing.allowsCommand(in: value, caret: command.location, checkpoint: checkpoint) else { return nil }
         let typed = value.substring(with: command)
+        let tail = commandTail(value, cursor: selection.location)
+        let replacement = NSRange(location: command.location, length: command.length + tail.utf16.count)
+        let end = NSMaxRange(replacement)
+        if typed == "\\" {
+            guard tail.isEmpty else { return nil }
+            let math = !tex || TeXMathEditing.isInMath(value, caret: command.location, checkpoint: checkpoint)
+            let choices = (math ? commonMath : commonText).prefix(commandLimit)
+            return Context(range: command, items: choices.map { commandItem($0, text: value, cursor: end) }, inMath: math)
+        }
         let name = typed.dropFirst()
         var items: [Item] = []
-        if "begin".hasPrefix(name), name != "begin" { items.append(Item(label: "\\begin{…}", insertion: selection.location < value.length && value.character(at: selection.location) == 123 ? "\\begin" : "\\begin{}", caret: 7)) }
-        for environment in available where name.count >= 2 && environment.hasPrefix(name) {
+        if "begin".hasPrefix(name), name != "begin", "begin".dropFirst(name.count).hasSuffix(tail) {
+            let item = commandItem("\\begin{}", text: value, cursor: end)
+            items.append(Item(label: "\\begin{…}", insertion: item.insertion, caret: item.caret))
+        }
+        for environment in available where tail.isEmpty && name.count >= 2 && environment.hasPrefix(name) {
             let body = EditorSourceEditing.listEnvironments.contains(environment) ? "    \\item " : "    "
             let insertion = "\\begin{\(environment)}\n" + body + "\n\\end{\(environment)}"
             items.append(Item(label: environment + " block", insertion: insertion, caret: ("\\begin{\(environment)}\n" + body as NSString).length))
         }
         let commands = tex ? texCommands : MathCompletion.commands
-        for template in commands where template.hasPrefix(typed) && template != typed {
-            items.append(commandItem(template, text: value, cursor: selection.location))
+        for template in commands where matchesCommand(template, prefix: typed, tail: tail) && template != typed + tail {
+            items.append(commandItem(template, text: value, cursor: end))
+        }
+        if items.isEmpty, tail.isEmpty, name.count >= (explicit ? 2 : 3), !commands.contains(typed) {
+            // Abbreviations such as \frc are useful only when no literal prefix matches.
+            for template in commands where template.hasPrefix(typed.prefix(2)) {
+                var rest = commandName(template).dropFirst(2)
+                if name.dropFirst().allSatisfy({ letter in
+                    guard let next = rest.firstIndex(of: letter) else { return false }
+                    rest = rest[rest.index(after: next)...]
+                    return true
+                }) {
+                    items.append(commandItem(template, text: value, cursor: end, detail: "Abbreviation"))
+                }
+            }
         }
         guard !items.isEmpty else { return nil }
         let inMath = tex ? mathPreference(for: items, in: value, caret: command.location, checkpoint: checkpoint) : nil
         let usage = tex ? (commandUsage ?? TeXCommandRanking.nearbyUsage(in: value, excluding: command)) : nil
         let ranked = orderedCommands(items, matching: typed, inMath: inMath, usage: usage)
-        return Context(range: command, items: Array(ranked.prefix(commandLimit)), inMath: inMath)
+        return Context(range: replacement, items: Array(ranked.prefix(commandLimit)), inMath: inMath)
     }
 }
 
@@ -196,8 +247,8 @@ enum EditorCompletion {
     func isRefreshing(afterEditIn view: NSTextView) -> Bool {
         visible && self.view === view && source != view.string
     }
-    func show(in view: NSTextView, tex: Bool, custom: EditorCompletion.Context? = nil, checkpoint: TeXMathEditing.Checkpoints.Ticket? = nil, prepare: ((EditorCompletion.Item) throws -> Void)? = nil, failure: ((String) -> Void)? = nil, explicit: Bool = false) {
-        guard view.window?.firstResponder === view, !view.hasMarkedText(), let context = custom ?? EditorCompletion.context(view.string, selection: view.selectedRange(), tex: tex, explicit: explicit, checkpoint: checkpoint), let window = view.window else { dismiss(); return }
+    func show(in view: NSTextView, tex: Bool, custom: EditorCompletion.Context? = nil, checkpoint: TeXMathEditing.Checkpoints.Ticket? = nil, prepare: ((EditorCompletion.Item) throws -> Void)? = nil, failure: ((String) -> Void)? = nil, explicit: Bool = false, mathOnly: Bool = false) {
+        guard view.window?.firstResponder === view, !view.hasMarkedText(), let context = custom ?? EditorCompletion.context(view.string, selection: view.selectedRange(), tex: tex, explicit: explicit, checkpoint: checkpoint, mathOnly: mathOnly), let window = view.window else { dismiss(); return }
         self.prepare = prepare; self.failure = failure
         self.view = view; self.context = context; source = view.string; caret = view.selectedRange(); index = 0
         let panel = self.panel ?? NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)

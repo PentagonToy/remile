@@ -10,7 +10,7 @@ Named Markdown files and local LaTeX projects save as you edit. **Save** (⌘S) 
 
 Navigation sidebars share a responsive starting width across Home, Search, PDF, Markdown, LaTeX and the Overleaf library. Drag a grip to adjust a panel. Narrow windows prioritise the document. LaTeX retains its centred initial source/PDF boundary.
 
-Choose **Take the tour** on Home or in the User guide. Settings lists each workspace in its sidebar. **Appearance** controls the interface style, animation and updates. Reduce Motion suppresses added motion. Decorative motion stops when its window loses focus or its view closes. See [installation and updates](../distribution.md).
+Choose **Help → Take the tour** or open the User guide. Settings lists each workspace in its sidebar. **Appearance** controls the interface style, animation and updates. Reduce Motion suppresses added motion. Decorative motion stops when its window loses focus or its view closes. See [installation and updates](../distribution.md).
 
 ## PDF
 

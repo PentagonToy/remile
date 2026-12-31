@@ -121,6 +121,33 @@ final class RemarkableExtensionTests: XCTestCase {
             at: folder.appendingPathComponent("escape"), withDestinationURL: folder.deletingLastPathComponent())
         XCTAssertThrowsError(try RemarkablePDF.child("escape/other.pdf", in: folder))
     }
+    func testNearbyTextRequiresOneClearLineAndUnchangedOriginal() throws {
+        let pdf = folder.appendingPathComponent("sample.pdf")
+        var box = CGRect(x: 0, y: 0, width: 304, height: 540)
+        let writer = try XCTUnwrap(CGContext(pdf as CFURL, mediaBox: &box, nil))
+        writer.beginPDFPage(nil)
+        let text = NSAttributedString(string: "Conservation of energy", attributes: [.font: CTFontCreateWithName("Helvetica" as CFString, 14, nil)])
+        writer.textPosition = .init(x: 50, y: 290)
+        CTLineDraw(CTLineCreateWithAttributedString(text), writer)
+        writer.endPDFPage()
+        writer.closePDF()
+        let svg = #"<svg xmlns="http://www.w3.org/2000/svg" width="30" height="3"><path d="M0 1 L30 1" stroke="black"/></svg>"#
+        try Data(svg.utf8).write(to: folder.appendingPathComponent("ink.svg"))
+        let data = #"{"ok":true,"background":"sample.pdf","pages":[{"id":"one","backgroundPage":0,"svg":"ink.svg","bounds":[-80,250,30,3]}]}"#
+        let reply = try JSONDecoder().decode(RemarkableCloudReply.self, from: Data(data.utf8))
+        let result = try RemarkablePDF.prepare(reply, in: folder)
+        let document = try XCTUnwrap(PDFDocument(url: result.file))
+        let page = try XCTUnwrap(document.page(at: 0))
+        let context = try XCTUnwrap(result.ink)
+        let ink = try XCTUnwrap(context.bounds[0])
+        XCTAssertEqual(RemarkableInk.nearbyLine(on: page, ink: ink), "Conservation of energy")
+        XCTAssertNil(RemarkableInk.nearbyLine(on: page, ink: box))
+        var previous = RemarkableReference(id: "one", revision: "v1", title: "Test", fileType: "pdf", ink: context)
+        XCTAssertEqual(context.compared(to: previous), context)
+        previous.ink = RemarkableInk(background: "changed", bounds: [:])
+        XCTAssertTrue(context.compared(to: previous).bounds.isEmpty)
+    }
+
     func testMovePreviewPageCountAndBounds() throws {
         let svg =
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"30\" height=\"20\" viewBox=\"0 0 30 20\"><path d=\"M0 0 L30 20\" fill=\"none\" stroke=\"black\"/></svg>"

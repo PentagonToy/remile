@@ -251,25 +251,17 @@ enum DocumentTone {
 struct RemileToolStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     @Environment(\.workspaceVisualTheme) private var theme
+    @Environment(\.colorSchemeContrast) private var contrast
     @RemileMotionDisabled private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(theme.controlFont).imageScale(.medium).symbolRenderingMode(.monochrome).frame(minWidth: RemileControl.toolHit, minHeight: RemileControl.toolHit).contentShape(.interaction, Rectangle())
-            .background(configuration.isPressed ? RemileStyle.ink.opacity(0.09) : Color.clear, in: RoundedRectangle(cornerRadius: theme.controlRadius))
+        configuration.label
+            .font(theme.controlFont).imageScale(.medium).symbolRenderingMode(.monochrome)
+            .frame(minWidth: RemileControl.toolHit, minHeight: RemileControl.toolHit)
+            .contentShape(.interaction, Rectangle())
+            .background(configuration.isPressed ? theme.ink.opacity(0.09) : .clear, in: RoundedRectangle(cornerRadius: theme.controlRadius))
             .modifier(RemilePointerFeedback())
-            .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.4)
+            .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : (contrast == .increased ? 0.6 : 0.45))
             .animation(reduceMotion ? nil : RemileMotion.feedback, value: configuration.isPressed)
-    }
-}
-
-/// Editing controls share the toolbar hit area without shrinking their glyphs.
-struct RemileCompactToolStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var enabled
-    @Environment(\.workspaceVisualTheme) private var theme
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(theme.controlFont).imageScale(.medium).symbolRenderingMode(.monochrome).frame(minWidth: RemileControl.toolHit, minHeight: RemileControl.toolHit).contentShape(Rectangle())
-            .background(configuration.isPressed ? RemileStyle.ink.opacity(0.09) : Color.clear, in: RoundedRectangle(cornerRadius: theme.controlRadius))
-            .modifier(RemilePointerFeedback())
-            .opacity(enabled ? 1 : 0.4)
     }
 }
 

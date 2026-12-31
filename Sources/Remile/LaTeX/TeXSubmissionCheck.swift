@@ -3,16 +3,14 @@ import SwiftUI
 @MainActor final class TeXSubmissionCheck: ObservableObject {
     @Published var rows = [TeXSubmissionComparison.Row(), TeXSubmissionComparison.Row()]
     @Published private(set) var running = false
-    @Published private(set) var stage = 0
+    private(set) var stopped = false
     @Published private(set) var findings: [TeXDiagnostic] = []
     @Published private(set) var anonymousReview = false
-    private(set) var compareEmbedded = true
+    private(set) var mode: TeXSubmissionComparison.Mode = .submission
     private(set) var buffers: [String: String] = [:]
     private var revision: (Int, Int, String)?
-    private(set) var embedded: String?
     private(set) var bundle: TeXSubmissionComparison.Bundle?
     private(set) var bundleIssue: String?
-    @Published private(set) var verificationLog: String?
     private(set) var sourceSnapshot: URL?
     private var job: TeXCompileJob?
     private var task: Task<Void, Never>?
@@ -21,14 +19,19 @@ import SwiftUI
         revision.map { $0 == (project.editRevision, project.fileRevision, project.main) } ?? false
     }
 
-    func start(project: TeXProject, compareEmbedded: Bool, anonymousReview: Bool, completion: @escaping () -> Void) {
+    func start(project: TeXProject, mode: TeXSubmissionComparison.Mode, anonymousReview: Bool, completion: @escaping () -> Void) {
         guard !running else { return }
+        let previous = mode == .copy ? rows[0] : nil
+        let previousFindings = mode == .copy ? findings : nil
         let root = project.root, main = project.main, buffers = project.buffers
-        self.buffers = buffers; embedded = nil; bundle = nil; bundleIssue = nil; verificationLog = nil
-        self.compareEmbedded = compareEmbedded
+        self.buffers = buffers; bundle = nil; bundleIssue = nil
+        self.mode = mode
         self.anonymousReview = anonymousReview
         revision = (project.editRevision, project.fileRevision, main)
-        rows = [.init(), .init()]; findings = []; stage = 0; running = true
+        rows = [previous ?? .init(), .init()]
+        if previous == nil { findings = [] }
+        stopped = false
+        running = true
         let generation = UUID(); self.generation = generation
         let job = TeXCompileJob(); self.job = job
         let configuration = TeXConfiguration.current
@@ -41,9 +44,6 @@ import SwiftUI
             Task { @MainActor [weak self] in
                 guard let self, self.generation == generation, self.running else { return }
                 self.rows[index] = visible
-                if visible.state == "running", visible.detail != "Preparing source…" {
-                    self.stage = max(self.stage, index == 0 ? 1 : 2)
-                }
             }
         }
         task = Task { @MainActor [weak self] in
@@ -52,9 +52,9 @@ import SwiftUI
                 let (result, findings) = try await Task.detached {
                     do {
                         let result = try TeXSubmissionComparison.run(root: root, main: main, buffers: buffers, configuration: configuration,
-                                                                     output: output, job: job, compareEmbedded: compareEmbedded,
+                                                                     output: output, job: job, mode: mode, previous: previous,
                                                                      anonymousReview: anonymousReview, progress: publish)
-                        let findings = result.rows[0].findings()
+                        let findings = previousFindings ?? result.rows[0].findings()
                         try TeXCache.discardImmediately(output)
                         return (result, findings)
                     } catch {
@@ -71,13 +71,20 @@ import SwiftUI
                 self.rows = result.rows.map { row in
                     var row = row; row.logPath = nil; row.pdf = nil; return row
                 }
-                self.findings = findings; self.embedded = result.embedded; self.bundle = result.bundle
-                self.bundleIssue = result.bundleIssue; self.verificationLog = result.verificationLog; self.stage = 3
+                self.findings = findings; self.bundle = result.bundle
+                self.bundleIssue = result.bundleIssue
             } catch {
                 if let self, self.generation == generation {
-                    let pending = self.rows.indices.filter { ["waiting", "running"].contains(self.rows[$0].state) }
-                    for index in pending.isEmpty ? [0] : pending {
-                        self.rows[index] = .init(state: "failed", detail: error is CancellationError ? "Stopped" : error.localizedDescription)
+                    self.stopped = error is CancellationError
+                    let detail = self.stopped ? "Stopped" : error.localizedDescription
+                    let index = mode == .copy || (mode == .comparison && self.rows[1].state != "waiting") ? 1 : 0
+                    if mode == .copy && self.rows[1].state == "passed" {
+                        self.bundleIssue = detail
+                    } else {
+                        self.rows[index] = .init(state: "failed", detail: detail, recheckStarted: self.rows[index].recheckStarted)
+                    }
+                    if self.rows[1].state == "waiting" {
+                        self.rows[1] = .init(state: "skipped", detail: "Not checked")
                     }
                 }
             }
@@ -102,28 +109,70 @@ import SwiftUI
     }
 }
 
+struct TeXSubmissionProgress {
+    enum Status: String {
+        case pending = "Pending", skipped = "Skipped", stopped = "Stopped"
+        case checking = "Checking…", applying = "Applying…", suggested = "Suggested"
+        case failed = "Needs review", passed = "Passed", applied = "Applied", copyPassed = "Copy passed"
+    }
+
+    var original: Status
+    var tools: Status = .pending
+    var recheck: Status = .pending
+    var result: Status = .pending
+
+    init(original: TeXSubmissionComparison.Row, copy: TeXSubmissionComparison.Row?,
+         running: Bool, stopped: Bool, verified: Bool) {
+        let failure: Status = stopped ? .stopped : .failed
+        if let copy {
+            self.original = original.state == "passed" ? .passed : .failed
+            guard copy.recheckStarted else {
+                tools = running ? .applying : failure
+                if !running { recheck = .skipped; result = .skipped }
+                return
+            }
+            tools = .applied
+            guard copy.state == "passed" else {
+                recheck = running ? .checking : failure
+                if !running { result = .skipped }
+                return
+            }
+            recheck = .passed
+            result = running ? .checking : (verified ? .copyPassed : failure)
+        } else if running {
+            self.original = .checking
+        } else if original.state == "passed" {
+            self.original = .passed
+            tools = .skipped
+            recheck = .skipped
+            result = .passed
+        } else {
+            self.original = failure
+            if original.canEmbed && !stopped {
+                tools = .suggested
+            } else {
+                tools = .skipped
+                recheck = .skipped
+                result = .skipped
+            }
+        }
+    }
+}
+
 struct TeXSubmissionReview: View {
     @ObservedObject var project: TeXProject
     @ObservedObject var check: TeXSubmissionCheck
     @Environment(\.workspaceVisualTheme) private var theme
     private var result: TeXSubmissionComparison.Row { check.rows[0] }
     private var sourceChanged: Bool { !check.isCurrent(for: project) }
-    private var currentCheckComplete: Bool {
-        guard result.state == "passed" else { return false }
-        return check.anonymousReview || (result.firstPassCitationFindings?.isEmpty == true && result.firstPassReferenceFindings?.isEmpty == true)
+    private var copy: TeXSubmissionComparison.Row { check.rows[1] }
+    private var checkingCopy: Bool { check.mode == .copy }
+    private var canEmbed: Bool {
+        check.mode == .submission && result.canEmbed && !check.running && !check.stopped && !sourceChanged
     }
     @State private var showsLog = false
     @State private var showsCopyLog = false
     @State private var exportNotice: String?
-    @State private var noteProposal: NoteProposal?
-    @State private var suggestionError: String?
-
-    private struct NoteProposal {
-        let file: String
-        let before: String
-        let after: String
-        let count: Int
-    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -131,40 +180,61 @@ struct TeXSubmissionReview: View {
                 RemileDialogTitle(check.anonymousReview ? "Anonymous review check" : "Submission check")
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+            if !sourceChanged && check.mode != .comparison {
+                progress.padding(RemileDialogSize.margin)
+                WorkspaceRule(subdued: true)
+            }
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    progress
-                    WorkspaceRule(subdued: true)
+                VStack(alignment: .leading, spacing: 16) {
                     if let exportNotice {
                         Text(exportNotice).font(RemileType.caption).foregroundStyle(theme.secondaryInk)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     report
-                }.padding(24).frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.trailing, ScrollContentSpacing.gutter)
+                }.padding([.leading, .vertical], RemileDialogSize.margin)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .scrollContentGutter()
             }.scrollBounceBehavior(.basedOnSize)
             RemileActionBar {
                 HStack(spacing: RemileControl.spacing) {
                     if check.running { Button("Stop") { check.stop() } }
                     else {
-                        Button("Check again") {
+                        Button(checkingCopy ? "Recheck original" : "Check again") {
                             exportNotice = nil
-                            project.compareSubmission(compareEmbedded: check.compareEmbedded, anonymousReview: check.anonymousReview)
+                            project.compareSubmission(mode: check.anonymousReview ? .project : .submission, anonymousReview: check.anonymousReview)
                         }
                         if !result.log.isEmpty || !copyLog.isEmpty {
-                            Button("View log") { showsCopyLog = result.log.isEmpty; showsLog = true }
+                            Button("View log") { showsCopyLog = (checkingCopy || result.log.isEmpty) && !copyLog.isEmpty; showsLog = true }
                         }
                     }
                 }
             } actions: {
                 Button("Close") { project.showsSubmission = false }.keyboardShortcut(.cancelAction)
-                if !check.running, !sourceChanged, check.bundle != nil {
-                    Button("Export submission copy…") { project.exportSubmissionCopy { exportNotice = $0 } }
+                if canEmbed {
+                    Button("Embed references and recheck") {
+                        exportNotice = nil
+                        project.compareSubmission(mode: .copy)
+                    }
+                    .buttonStyle(RemileActionStyle(emphasis: .primary))
+                    .disabled(project.compiling)
+                } else if !check.running, !sourceChanged, let bundle = check.bundle {
+                    Button("Apply to original") {
+                        guard check.isCurrent(for: project), !project.overleafEditingLocked,
+                              let before = check.buffers[project.main],
+                              project.applyTool(file: project.main, before: before, after: bundle.main, name: "Embed references") else {
+                            exportNotice = "Could not apply the changes. Check the original again."
+                            return
+                        }
+                        exportNotice = nil
+                        project.compareSubmission()
+                    }
+                    .disabled(project.overleafEditingLocked || project.compiling)
+                    Button("Export ZIP…") { project.exportSubmissionCopy { exportNotice = $0 } }
                         .buttonStyle(RemileActionStyle(emphasis: .primary))
                 }
             }
         }.font(theme.controlFont).foregroundStyle(theme.ink).background(theme.canvas)
-            .remileDialogSize(.browser, height: 560)
+            .remileDialogSize(.browser, height: 480)
             .remileSheet(isPresented: $showsLog) {
                 VStack(spacing: 0) {
                     WorkspaceCommandBar {
@@ -173,7 +243,7 @@ struct TeXSubmissionReview: View {
                     }
                     if !result.log.isEmpty && !copyLog.isEmpty {
                         RemileSegmentedControl(title: "Log", selection: $showsCopyLog, options: [false, true],
-                                               label: { $0 ? (check.verificationLog == nil ? "Reference check" : "Submission copy") : "Current source" })
+                                               label: { $0 ? (checkingCopy ? "Submission copy" : "Reference check") : "Current source" })
                             .padding(16)
                         WorkspaceRule(subdued: true)
                     }
@@ -190,174 +260,110 @@ struct TeXSubmissionReview: View {
             }
     }
 
-    private var copyLog: String { check.verificationLog ?? check.rows[1].log }
-
-    private func progressStatus(_ index: Int) -> String {
-        if index < check.stage { return "Completed" }
-        if index > check.stage { return "Not started" }
-        if check.running { return "In progress" }
-        if check.stage == 3 { return "Completed" }
-        if check.rows.contains(where: { $0.detail == "Stopped" }) { return "Stopped" }
-        if check.rows.contains(where: { $0.state == "failed" }) { return "Interrupted" }
-        return "Not started"
-    }
+    private var copyLog: String { copy.log }
 
     private var progress: some View {
-        HStack(alignment: .top, spacing: 8) {
-            ForEach(Array(["Prepare", "Compile", "References", "Report"].enumerated()), id: \.offset) { index, title in
-                let status = progressStatus(index)
-                let interrupted = status == "Stopped" || status == "Interrupted"
-                VStack(spacing: 8) {
-                    Capsule().fill(interrupted ? RemileStyle.warning : index <= check.stage ? theme.accent : theme.secondaryInk.opacity(0.2)).frame(height: 3)
-                    VStack(spacing: 2) {
-                        Text(title).font(RemileType.caption.weight(index == check.stage ? .semibold : .regular))
-                        if index == 1, !check.anonymousReview {
-                            Text("(pdfLaTeX)").font(RemileType.small).foregroundStyle(theme.secondaryInk)
-                        }
-                        if interrupted {
-                            Text(status).font(RemileType.small).foregroundStyle(RemileStyle.warning)
-                        }
-                    }.foregroundStyle(index == check.stage ? theme.ink : theme.secondaryInk)
-                }.frame(maxWidth: .infinity, alignment: .top)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("\(title), \(status)" + (index == 1 && !check.anonymousReview ? ", pdfLaTeX" : ""))
+        let steps = TeXSubmissionProgress(original: result, copy: checkingCopy ? copy : nil,
+                                          running: check.running, stopped: check.stopped, verified: check.bundle != nil)
+        return HStack(alignment: .top, spacing: 8) {
+            step("Original", steps.original)
+            if check.mode != .project {
+                step("Writing tools", steps.tools)
+                step("Recheck", steps.recheck)
             }
+            step("Result", steps.result)
         }
+    }
+
+    private func step(_ title: String, _ status: TeXSubmissionProgress.Status) -> some View {
+        let color: Color = switch status {
+        case .failed: RemileStyle.deletion
+        case .pending, .skipped, .stopped: theme.secondaryInk.opacity(0.2)
+        default: theme.accent
+        }
+        return VStack(spacing: 4) {
+            Capsule().fill(color).frame(height: 3).padding(.bottom, 4)
+            Text(title).font(RemileType.caption.weight(.semibold))
+            Text(status.rawValue).font(RemileType.small)
+                .foregroundStyle(status == .failed ? RemileStyle.deletion : theme.secondaryInk)
+        }
+        .frame(maxWidth: .infinity, alignment: .top)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue(status.rawValue)
     }
 
     @ViewBuilder private var report: some View {
         if check.running {
             HStack(spacing: 10) {
                 RemileProgress().controlSize(.small)
-                Text(check.rows.first(where: { $0.state == "running" })?.detail ?? "Preparing source…")
+                Text(check.rows.first(where: { $0.state == "running" })?.detail
+                     ?? (checkingCopy ? (copy.state == "passed" ? "Verifying PDF text…" : "Preparing copy…") : "Preparing source…"))
             }
-            Text("The check uses a temporary copy of this project.")
-                .font(RemileType.caption).foregroundStyle(theme.secondaryInk)
         } else if sourceChanged {
             Text("Project changed. Check again.").font(theme.panelHeadingFont)
-        } else if let proposal = noteProposal {
-            noteReview(proposal)
+        } else if check.stopped {
+            Text("Check stopped").font(theme.panelHeadingFont)
         } else {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(check.bundle == nil ? (currentCheckComplete ? "Check complete" : "Review needed") : "Submission copy ready")
-                    .font(theme.panelHeadingFont)
-                Text(check.bundle == nil ? result.detail : "First-pass citations resolved. The final PDF text matches the normal build.")
-                    .foregroundStyle(theme.secondaryInk).fixedSize(horizontal: false, vertical: true)
-                if check.bundle != nil {
-                    Text("The copy uses one additional bibliography file. Your project stays unchanged.")
-                        .font(RemileType.caption).foregroundStyle(theme.secondaryInk)
-                    if let matches = check.bundle?.firstPassPDFMatches {
-                        Text(matches ? "First-pass PDF text matches the normal build." : "First-pass PDF text differs from the normal build. Review the PDF and journal requirements.")
-                            .font(RemileType.caption).foregroundStyle(theme.secondaryInk)
-                            .fixedSize(horizontal: false, vertical: true)
-                    } else {
-                        Text("First-pass PDF text could not be compared.")
-                            .font(RemileType.caption).foregroundStyle(theme.secondaryInk)
-                    }
-                } else if let citations = result.firstPassCitationFindings, !check.anonymousReview {
-                    Text(citations.isEmpty ? "No undefined citations were reported on the first pass." : "Some citations were undefined on the first pass.")
-                        .font(RemileType.caption).foregroundStyle(theme.secondaryInk)
+            if checkingCopy {
+                copyReport
+                WorkspaceRule(subdued: true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Original unchanged").font(theme.panelHeadingFont)
+                    Text(result.detail).font(RemileType.caption).foregroundStyle(theme.secondaryInk)
                 }
-                if let issue = check.bundleIssue {
-                    Text(issue).font(RemileType.caption).foregroundStyle(theme.secondaryInk)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else if check.compareEmbedded, ["failed", "unavailable"].contains(check.rows[1].state) {
-                    Text("Submission copy: \(check.rows[1].detail)")
-                        .font(RemileType.caption).foregroundStyle(theme.secondaryInk)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if !check.anonymousReview {
-                    if let references = check.bundle?.firstPassReferenceFindings ?? result.firstPassReferenceFindings {
-                        Text(references.isEmpty
-                             ? "No undefined cross-references were reported on the first pass."
-                             : "Some cross-references were undefined on the first pass. Another pass may be needed.")
-                            .font(RemileType.caption).foregroundStyle(theme.secondaryInk)
+            } else {
+                VStack(alignment: .leading, spacing: RemileControl.spacing) {
+                    let passed = result.state == "passed"
+                    let subject = check.anonymousReview ? "Anonymous review" : "Original"
+                    SymbolLabel(subject + (passed ? " passed" : " needs review"),
+                                systemImage: passed ? "checkmark.circle" : "exclamationmark.triangle")
+                        .font(theme.dialogHeadingFont)
+                    if !passed || check.anonymousReview {
+                        Text(result.detail).font(RemileType.callout)
                     } else {
-                        Text("First-pass cross-references could not be checked.")
-                            .font(RemileType.caption).foregroundStyle(theme.secondaryInk)
+                        Text(result.neededRerun ? "References resolved after multiple pdfLaTeX passes." : "References resolved with pdfLaTeX.")
+                            .font(RemileType.callout)
                     }
+                }
+            }
+            if canEmbed {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Writing tools").font(theme.controlFont.weight(.semibold))
+                    Text("Embed references in a temporary copy of \(project.main).")
+                        .font(RemileType.callout).fixedSize(horizontal: false, vertical: true)
                 }
             }
             if !check.findings.isEmpty {
-                if check.bundle != nil {
-                    DisclosureGroup("Current source findings") { findingList }
-                } else {
-                    Text("Needs attention").font(theme.controlFont.weight(.semibold))
-                    findingList
-                }
-            }
-            if !check.anonymousReview {
-                WorkspaceRule(subdued: true)
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Writing suggestions").font(theme.controlFont.weight(.semibold))
-                    Text("Review optional changes before applying them.")
-                        .font(RemileType.caption).foregroundStyle(theme.secondaryInk)
-                    Button("Review notes in current file") { prepareNotes() }
-                        .disabled(project.overleafEditingLocked)
-                    if let suggestionError { Text(suggestionError).font(RemileType.caption).foregroundStyle(theme.secondaryInk) }
-                }
+                let subject = checkingCopy ? "Original issues" : "Source issues"
+                DisclosureGroup("\(subject) (\(check.findings.count))") { findingList }
             }
         }
     }
 
-    private func prepareNotes() {
-        let file = project.selected
-        guard let before = project.buffers[file] else { suggestionError = "Select a source file first."; return }
-        do {
-            let edit = try TeXTools.prepare("strip-notes", project: project, file: file)
-            guard edit.count > 0 else { suggestionError = "No author notes in this file."; return }
-            noteProposal = NoteProposal(file: file, before: before, after: edit.source, count: edit.count)
-            suggestionError = nil
-        } catch { suggestionError = error.localizedDescription }
-    }
-
-    private func noteReview(_ proposal: NoteProposal) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Review \(proposal.count) author note\(proposal.count == 1 ? "" : "s")")
-                .font(theme.panelHeadingFont)
-            Text(proposal.file).font(RemileType.caption).foregroundStyle(theme.secondaryInk)
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .top, spacing: 16) {
-                    notePreview("Before", proposal.before).frame(minWidth: 220)
-                    notePreview("After", proposal.after).frame(minWidth: 220)
+    private var copyReport: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let bundle = check.bundle {
+                let multiple = copy.neededRerun || bundle.firstPassPDFMatches == false
+                SymbolLabel("Submission copy passed",
+                            systemImage: "checkmark.circle").font(theme.dialogHeadingFont)
+                Text("References embedded. Final PDF text matches the normal build.")
+                    .font(RemileType.callout)
+                if multiple {
+                    SymbolLabel("Requires multiple pdfLaTeX passes.", systemImage: "exclamationmark.triangle")
+                        .font(theme.controlFont.weight(.semibold))
+                } else if bundle.firstPassPDFMatches == nil {
+                    Text("First-pass PDF text could not be compared.").font(RemileType.caption)
                 }
-                VStack(spacing: 16) {
-                    notePreview("Before", proposal.before)
-                    notePreview("After", proposal.after)
-                }
+            } else {
+                SymbolLabel("Copy needs review", systemImage: "exclamationmark.triangle").font(theme.dialogHeadingFont)
+                Text(check.bundleIssue ?? copy.detail).font(RemileType.callout)
             }
-            if proposal.before.count > 150_000 || proposal.after.count > 150_000 {
-                Text("Each preview shows at most the first 150,000 characters.")
-                    .font(RemileType.caption).foregroundStyle(theme.secondaryInk)
-            }
-            HStack {
-                Button("Back") { noteProposal = nil }
-                Spacer()
-                Button("Remove notes") {
-                    guard !project.overleafEditingLocked, check.isCurrent(for: project), project.buffers[proposal.file] == proposal.before else {
-                        noteProposal = nil; suggestionError = "The source changed. Check again."; return
-                    }
-                    if project.applyTool(file: proposal.file, before: proposal.before, after: proposal.after, name: "Remove author notes") {
-                        noteProposal = nil
-                    } else { suggestionError = project.message }
-                }.buttonStyle(RemileActionStyle(emphasis: .primary))
-            }
-            if let suggestionError { Text(suggestionError).font(RemileType.caption).foregroundStyle(theme.secondaryInk) }
-        }
-    }
-
-    private func notePreview(_ title: String, _ source: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(RemileType.caption.weight(.semibold)).foregroundStyle(theme.secondaryInk)
-            ScrollView([.horizontal, .vertical]) {
-                Text(verbatim: String(source.prefix(150_000))).font(.system(size: 12, design: .monospaced))
-                    .textSelection(.enabled).fixedSize().frame(maxWidth: .infinity, alignment: .topLeading)
-            }.frame(maxHeight: 180)
-        }.frame(maxWidth: .infinity, alignment: .topLeading)
+        }.fixedSize(horizontal: false, vertical: true)
     }
 
     private var findingList: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(check.findings) { entry in
                 if entry.id != check.findings.first?.id { WorkspaceRule() }
                 if let location = project.diagnosticLocation(entry, snapshot: check.sourceSnapshot) {
@@ -380,7 +386,7 @@ struct TeXSubmissionReview: View {
     }
 
     private func finding(_ entry: TeXDiagnostic, location: TeXSync.SourceLocation?) -> some View {
-        let label = findingLabel(entry, hasLocation: location != nil)
+        let label = findingLabel(entry)
         return VStack(alignment: .leading, spacing: 4) {
             Text(label).font(RemileType.callout).fixedSize(horizontal: false, vertical: true)
             if let location {
@@ -390,10 +396,10 @@ struct TeXSubmissionReview: View {
         }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, RemileControl.rowSpacing)
     }
 
-    private func findingLabel(_ entry: TeXDiagnostic, hasLocation: Bool) -> String {
+    private func findingLabel(_ entry: TeXDiagnostic) -> String {
         let message = entry.displayMessage
-        guard hasLocation, entry.severity == .warning else { return message }
-        let unresolved = #"^(?:[^:]+: )?(Citation|Reference) [\x60'‘](.+?)['’](?: on page \S+)? undefined(?: on input line \d+)?\.?$"#
+        guard entry.severity == .warning else { return message }
+        let unresolved = #"^(?:[^:]+: )?(Citation|Reference) [\x60'‘](.+?)['’](?: on page \S+)? undefined.*$"#
         return message.replacingOccurrences(of: unresolved, with: "$1 “$2” is undefined", options: .regularExpression)
     }
 }
